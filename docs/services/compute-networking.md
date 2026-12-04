@@ -155,9 +155,8 @@ A tag that no firewall rule names has no group and needs none. This is how
 
 **API conventions**
 
-- **Batch requests are not served.** `gcloud` sends a command that names several resources,
-  such as `gcloud compute firewall-rules delete a b`, through the batch endpoint: run one
-  command per resource.
+- Batch requests are served at `/batch` and `/batch/compute/v1`, with at most 100 calls and
+  4 MiB per batch, run in order. `gcloud` uses them for commands that name several resources.
 - The `filter` parameter of list methods is ignored; `gcloud` filters on its side as well.
 - Operations are not stored: there is no `operations.list`, and an operation carries no
   timestamps. `wait` holds the call for up to 20 seconds, and at most eight calls per caller at

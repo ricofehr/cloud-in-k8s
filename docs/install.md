@@ -126,7 +126,9 @@ What the API does and how it differs from Google Cloud is in
 
 ## Using it
 
-See the [README](../README.md#use-it-with-gcloud-and-terraform) for the client configuration.
+See the [README](../README.md#provision-services-with-gcloud) for the client configuration and
+a `gcloud` example for every service. The gateway lists its own REST methods at `/openapi.json`
+and renders them at `/swagger`; [DEEP.md](../DEEP.md) explains how the platform is built.
 
 ## What runs with which rights
 

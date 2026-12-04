@@ -16,6 +16,7 @@ import (
 	"github.com/ricofehr/gcp-in-k8s/internal/application/iam"
 	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
 	domainiam "github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi/computev1"
 )
 
@@ -301,6 +302,27 @@ func TestWaitIsBoundedPerCaller(t *testing.T) {
 		t.Errorf("another caller's call must be held: HTTP %d after %s", other.status, time.Since(before))
 	}
 	waiting.Wait()
+}
+
+func TestWaitsOfOneBatchShareOneBound(t *testing.T) {
+	h := newHarness(t)
+	started := h.ok(http.MethodPost, project+"/global/networks", `{"name":"net-a"}`)
+	path := project + "/global/operations/" + started.str("name") + "/wait"
+	// A batch gives its calls one deadline; the harness holds a call for 400 ms.
+	deadline := time.Now().Add(400 * time.Millisecond)
+	before := time.Now()
+	for range 3 {
+		request := httptest.NewRequest(http.MethodPost, path, nil)
+		request = request.WithContext(httpapi.WithHoldUntil(auth.WithPrincipal(request.Context(), owner), deadline))
+		recorder := httptest.NewRecorder()
+		h.handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"status":"RUNNING"`) {
+			t.Fatalf("wait in a batch: HTTP %d %s", recorder.Code, recorder.Body.String())
+		}
+	}
+	if elapsed := time.Since(before); elapsed < 350*time.Millisecond || elapsed > 700*time.Millisecond {
+		t.Errorf("three waits of one batch must take one bound together, took %s", elapsed)
+	}
 }
 
 func TestQuotaExceeded(t *testing.T) {

@@ -133,9 +133,13 @@ func (h *Handler) waitOperation(r *http.Request, at scope, name string) (any, er
 	if interval == 0 {
 		interval = DefaultWaitInterval
 	}
+	if until, bounded := httpapi.HoldUntil(r.Context()); bounded {
+		// The call is one of a batch, whose calls share one bound.
+		timeout = max(min(timeout, time.Until(until)), 0)
+	}
 	caller := httpapi.Caller(r).UniqueID
 	if !h.enterWait(caller) {
-		timeout = interval
+		timeout = min(timeout, interval)
 	}
 	defer h.leaveWait(caller)
 

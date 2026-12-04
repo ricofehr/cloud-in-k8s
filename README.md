@@ -43,7 +43,8 @@ load balancers and Certificate Manager are on the [roadmap](#roadmap).
 
 Supported APIs and their differences from Google Cloud:
 [IAM](docs/services/iam.md), [Resource Manager](docs/services/resource-manager.md),
-[Compute Engine networking](docs/services/compute-networking.md).
+[Compute Engine networking](docs/services/compute-networking.md). How the platform is designed
+and how the code implements it: [DEEP.md](DEEP.md).
 
 ## Quick start on kind
 
@@ -65,45 +66,126 @@ kubectl -n gcp-in-k8s port-forward service/gcp-in-k8s-gateway 8080:80 &
 
 For a real cluster, see [docs/install.md](docs/install.md).
 
-## Use it with gcloud and Terraform
+## Provision services with gcloud
 
-`gcloud`, in a configuration of its own so your Google accounts are left alone:
+Every block below runs as written against the quick start above; replace the URL with your
+gateway's. These are the commands the end-to-end suite runs with the real `gcloud`, see
+[`test/e2e/run.sh`](test/e2e/run.sh). What each service supports and how it differs from Google
+Cloud is in [docs/services](docs/services); every REST method is listed in [DEEP.md](DEEP.md).
+
+### Configure gcloud
+
+`gcloud` gets a configuration of its own, so your Google accounts are left alone, and one
+endpoint override per service:
 
 ```sh
 export CLOUDSDK_CONFIG="$PWD/.gcloud"
-export CLOUDSDK_API_ENDPOINT_OVERRIDES_IAM=http://127.0.0.1:8080/iam/
 export CLOUDSDK_API_ENDPOINT_OVERRIDES_CLOUDRESOURCEMANAGER=http://127.0.0.1:8080/cloudresourcemanager/
+export CLOUDSDK_API_ENDPOINT_OVERRIDES_IAM=http://127.0.0.1:8080/iam/
+export CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE=http://127.0.0.1:8080/compute/v1/
 
 gcloud auth activate-service-account --key-file=admin.json
-gcloud projects create demo-project --no-enable-cloud-apis
-gcloud iam service-accounts create builder --project=demo-project
+```
+
+### Projects (Resource Manager)
+
+```sh
+gcloud projects create demo-project --name="Demo" --labels=env=dev --no-enable-cloud-apis
+gcloud projects describe demo-project
+gcloud projects list
+```
+
+`--no-enable-cloud-apis` is required: the Service Usage API it would otherwise call is not part
+of the platform.
+
+### Service accounts, keys and roles (IAM)
+
+```sh
+gcloud iam service-accounts create builder --project=demo-project --display-name="Builder"
 gcloud projects add-iam-policy-binding demo-project --role=roles/owner --condition=None \
   --member=serviceAccount:builder@demo-project.iam.gserviceaccount.com
 gcloud iam service-accounts keys create builder.json \
   --iam-account=builder@demo-project.iam.gserviceaccount.com
+gcloud iam service-accounts list --project=demo-project
+gcloud iam service-accounts keys list --iam-account=builder@demo-project.iam.gserviceaccount.com
+gcloud iam roles describe roles/compute.networkAdmin
+
+# From here on, work as the project's own account rather than as the platform administrator.
+gcloud auth activate-service-account --key-file=builder.json
 ```
 
-With the [network backend](docs/install.md#network-backend) enabled:
+### Regions and zones (Compute Engine)
 
 ```sh
-export CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE=http://127.0.0.1:8080/compute/v1/
+gcloud compute regions list --project=demo-project
+gcloud compute zones list --project=demo-project
+```
 
+### VPC networks and subnetworks (Compute Engine)
+
+Networking needs the [network backend](docs/install.md#network-backend); without it these
+commands answer that it is not supported.
+
+```sh
 gcloud compute networks create demo-net --project=demo-project --subnet-mode=custom
 gcloud compute networks subnets create demo-sub --project=demo-project --region=us-central1 \
   --network=demo-net --range=10.10.0.0/24
+gcloud compute networks subnets create demo-sub-b --project=demo-project --region=us-central1 \
+  --network=demo-net --range=10.10.1.0/24
+gcloud compute networks list --project=demo-project
+gcloud compute networks subnets list --project=demo-project --network=demo-net
+gcloud compute networks subnets describe demo-sub --project=demo-project --region=us-central1
+
+# An auto mode network gets one subnetwork per region by itself.
+gcloud compute networks create demo-auto --project=demo-project
+```
+
+### Firewall rules (Compute Engine)
+
+```sh
 gcloud compute firewall-rules create allow-ssh --project=demo-project --network=demo-net \
   --allow=tcp:22 --source-ranges=10.10.0.0/24
+gcloud compute firewall-rules create deny-web --project=demo-project --network=demo-net \
+  --action=deny --rules=tcp:80,tcp:8080-8090 --priority=900 --source-tags=batch --target-tags=web
+gcloud compute firewall-rules update allow-ssh --project=demo-project --source-ranges=10.20.0.0/24
+gcloud compute firewall-rules describe allow-ssh --project=demo-project
+gcloud compute firewall-rules list --project=demo-project
+```
+
+### Cloud Router and Cloud NAT (Compute Engine)
+
+```sh
 gcloud compute routers create demo-router --project=demo-project --region=us-central1 --network=demo-net
 gcloud compute routers nats create demo-nat --project=demo-project --region=us-central1 \
   --router=demo-router --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
+gcloud compute routers nats describe demo-nat --project=demo-project --region=us-central1 --router=demo-router
+# The address outbound connections leave from.
+gcloud compute routers get-status demo-router --project=demo-project --region=us-central1
 ```
 
-Terraform:
+### Clean up
+
+Resources are deleted before what they depend on. A command may name several resources:
+`gcloud` then sends one batch request.
+
+```sh
+gcloud compute routers nats delete demo-nat --project=demo-project --region=us-central1 --router=demo-router
+gcloud compute routers delete demo-router --project=demo-project --region=us-central1
+gcloud compute firewall-rules delete allow-ssh deny-web --project=demo-project
+gcloud compute networks subnets delete demo-sub demo-sub-b --project=demo-project --region=us-central1
+gcloud compute networks delete demo-net demo-auto --project=demo-project
+
+gcloud auth activate-service-account --key-file=admin.json
+gcloud projects delete demo-project
+```
+
+## Use it with Terraform
 
 ```hcl
 provider "google" {
   credentials = file("builder.json")
   project     = "demo-project"
+  region      = "us-central1"
 
   # Provider 7.x sends service account calls through the "beta" setting: set both.
   iam_custom_endpoint              = "http://127.0.0.1:8080/iam/v1/"
@@ -121,9 +203,45 @@ resource "google_project_iam_member" "app_viewer" {
   role    = "roles/viewer"
   member  = google_service_account.app.member
 }
+
+resource "google_compute_network" "main" {
+  name                    = "tf-net"
+  auto_create_subnetworks = false
+}
+
+resource "google_compute_subnetwork" "main" {
+  name          = "tf-sub"
+  network       = google_compute_network.main.id
+  ip_cidr_range = "10.30.0.0/24"
+}
+
+resource "google_compute_firewall" "allow_web" {
+  name          = "tf-allow-web"
+  network       = google_compute_network.main.name
+  source_ranges = ["10.30.0.0/24"]
+
+  allow {
+    protocol = "tcp"
+    ports    = ["443"]
+  }
+}
 ```
 
-These are the commands the end-to-end suite runs; see [`test/e2e/run.sh`](test/e2e/run.sh).
+The suite's own configuration, with a router and Cloud NAT, is in
+[`test/e2e/terraform`](test/e2e/terraform).
+
+## Explore the API
+
+The gateway describes itself, without a credential:
+
+- `GET /openapi.json` is an OpenAPI 3 document listing every method of every service, with the
+  IAM permission each requires.
+- `GET /swagger` renders it with Swagger UI. The page loads Swagger UI from a public CDN, so the
+  browser needs internet access; the document itself does not.
+
+```sh
+curl --silent http://127.0.0.1:8080/openapi.json | jq --raw-output '.paths | keys[]'
+```
 
 ## Development
 

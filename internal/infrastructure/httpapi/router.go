@@ -31,18 +31,34 @@ type Router struct {
 	Authenticator Authenticator
 	// Ready reports whether the gateway can serve, that is, whether it reaches the cluster API.
 	Ready func(ctx context.Context) error
+	// Description is the OpenAPI document served at /openapi.json; without one, neither it
+	// nor the page that renders it is served.
+	Description []byte
+	// BatchHold bounds how long the calls of one batch may together hold it waiting; zero
+	// means DefaultHold.
+	BatchHold time.Duration
 }
 
 // ServeHTTP dispatches a request.
 func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rt.serveLogged(w, r, rt.route)
+}
+
+// serveLogged serves a request and logs it. The calls of a batch are logged one by one this
+// way, like direct calls.
+func (rt *Router) serveLogged(w http.ResponseWriter, r *http.Request, serve http.HandlerFunc) {
 	started := time.Now()
 	recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-	rt.route(recorder, r)
+	serve(recorder, r)
 	slog.InfoContext(r.Context(), "request", "method", r.Method, "path", r.URL.Path,
 		"status", recorder.status, "duration", time.Since(started).String())
 }
 
 func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
+	if isBatchPath(r.URL.Path) {
+		rt.batch(w, r)
+		return
+	}
 	switch r.URL.Path {
 	case "/healthz":
 		WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -50,6 +66,8 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 		rt.readiness(w, r)
 	case "/token":
 		rt.token(w, r)
+	case openAPIPath, swaggerPath, swaggerInitPath:
+		rt.description(w, r)
 	default:
 		rt.service(w, r)
 	}

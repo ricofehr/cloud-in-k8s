@@ -6,7 +6,9 @@
 package e2e
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,12 +16,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
 	"github.com/ricofehr/gcp-in-k8s/internal/wiring"
@@ -88,6 +92,50 @@ func TestWithRealClients(t *testing.T) {
 		gatewayLog, _ := os.ReadFile(logPath)
 		t.Fatalf("end-to-end suite failed: %v\n--- gateway log ---\n%s", err, gatewayLog)
 	}
+	for _, call := range undescribedCalls(t, logPath) {
+		t.Errorf("the clients made a call the gateway served and the API description does not list: %s", call)
+	}
+}
+
+// undescribedCalls returns the API calls the gateway served during the suite that match no
+// method of the description. The real clients are the best enumeration there is of what the
+// gateway serves: this is what keeps the description from falling behind the handlers.
+func undescribedCalls(t *testing.T, logPath string) []string {
+	t.Helper()
+	logFile, err := os.Open(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = logFile.Close() }()
+	routes := wiring.Routes()
+	seen := map[string]bool{}
+	var undescribed []string
+	scanner := bufio.NewScanner(logFile)
+	scanner.Buffer(make([]byte, 0, 1<<20), 1<<20)
+	for scanner.Scan() {
+		var record struct {
+			Message string `json:"msg"`
+			Method  string `json:"method"`
+			Path    string `json:"path"`
+			Status  int    `json:"status"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &record) != nil || record.Message != "request" {
+			continue
+		}
+		service, _, _ := strings.Cut(strings.TrimPrefix(record.Path, "/"), "/")
+		// Paths outside the services (the token endpoint, batch requests, whose calls are
+		// logged one by one) are not methods of an API; an unknown method is reported by the
+		// suite itself, and a method the platform names but does not implement is not listed.
+		if routes[service] == nil || record.Status == http.StatusNotFound || record.Status == http.StatusNotImplemented {
+			continue
+		}
+		call := record.Method + " " + record.Path
+		if _, _, described := httpapi.MatchRoute(routes, record.Method, record.Path); !described && !seen[call] {
+			seen[call] = true
+			undescribed = append(undescribed, call)
+		}
+	}
+	return undescribed
 }
 
 // finalizeNamespaces plays the part of the namespace controller, which the test API server
