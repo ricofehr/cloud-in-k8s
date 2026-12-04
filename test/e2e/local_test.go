@@ -1,0 +1,103 @@
+//go:build e2e
+
+// Package e2e runs the end-to-end suite without a cluster: the gateway and the controllers run
+// in this process against a local test API server, and run.sh drives them with the real gcloud
+// and Terraform. Run it with `make e2e-local`.
+package e2e
+
+import (
+	"context"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/gcp-in-k8s/internal/wiring"
+)
+
+const namespaceSweepInterval = 500 * time.Millisecond
+
+func TestWithRealClients(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	workDir := t.TempDir()
+
+	logPath := filepath.Join(workDir, "gateway.log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = logFile.Close() }()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logFile, nil)))
+
+	env := kubetest.Start(t)
+	env.StartControllers(t)
+	go finalizeNamespaces(ctx, env)
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatewayURL := "http://" + listener.Addr().String()
+	config := wiring.Config{ExternalURL: gatewayURL, Namespace: kubetest.PlatformNamespace}
+	handler, err := wiring.NewGateway(ctx, env.Client, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = server.Serve(listener) }()
+	defer func() { _ = server.Close() }()
+
+	if err := wiring.NewBootstrapper(env.Client, config, time.Minute).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	secret := &corev1.Secret{}
+	secretKey := client.ObjectKey{Namespace: kubetest.PlatformNamespace, Name: store.AdminKeySecret}
+	if err := env.Client.Get(ctx, secretKey, secret); err != nil {
+		t.Fatal(err)
+	}
+	adminKeyPath := filepath.Join(workDir, "admin.json")
+	if err := os.WriteFile(adminKeyPath, secret.Data["key.json"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	suite := exec.CommandContext(ctx, "./run.sh", gatewayURL, adminKeyPath)
+	suite.Env = append(os.Environ(), "GATEWAY_LOG_CMD=cat "+logPath)
+	suite.Stdout, suite.Stderr = os.Stdout, os.Stderr
+	if err := suite.Run(); err != nil {
+		gatewayLog, _ := os.ReadFile(logPath)
+		t.Fatalf("end-to-end suite failed: %v\n--- gateway log ---\n%s", err, gatewayLog)
+	}
+}
+
+// finalizeNamespaces plays the part of the namespace controller, which the test API server
+// lacks, so that project deletion completes as it does on a real cluster.
+func finalizeNamespaces(ctx context.Context, env *kubetest.Env) {
+	ticker := time.NewTicker(namespaceSweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		namespaces := &corev1.NamespaceList{}
+		if err := env.Client.List(ctx, namespaces); err != nil {
+			continue
+		}
+		for i := range namespaces.Items {
+			if !namespaces.Items[i].DeletionTimestamp.IsZero() {
+				_ = env.FinalizeNamespace(ctx, namespaces.Items[i].Name)
+			}
+		}
+	}
+}

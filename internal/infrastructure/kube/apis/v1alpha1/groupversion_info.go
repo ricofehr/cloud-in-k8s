@@ -1,0 +1,59 @@
+// Package v1alpha1 defines the custom resources that are the platform's datastore.
+// +kubebuilder:object:generate=true
+// +groupName=gcpk8s.dev
+package v1alpha1
+
+import (
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+var (
+	// GroupVersion identifies the API group and version of the platform's resources.
+	GroupVersion = schema.GroupVersion{Group: "gcpk8s.dev", Version: "v1alpha1"}
+
+	schemeBuilder = runtime.NewSchemeBuilder(addKnownTypes)
+
+	// AddToScheme registers the platform's resources in a scheme.
+	AddToScheme = schemeBuilder.AddToScheme
+)
+
+func addKnownTypes(scheme *runtime.Scheme) error {
+	scheme.AddKnownTypes(GroupVersion,
+		&Project{}, &ProjectList{},
+		&IAMServiceAccount{}, &IAMServiceAccountList{},
+		&IAMServiceAccountKey{}, &IAMServiceAccountKeyList{},
+		&IAMPolicy{}, &IAMPolicyList{},
+	)
+	metav1.AddToGroupVersion(scheme, GroupVersion)
+	return nil
+}
+
+const (
+	// ProjectIDLabel marks a namespace with the project it belongs to.
+	ProjectIDLabel = "gcpk8s.dev/project-id"
+	// ServiceAccountLabel marks a key with the account id of its service account.
+	ServiceAccountLabel = "gcpk8s.dev/service-account"
+	// ProjectPolicyName is the name of the one IAMPolicy of a project namespace.
+	ProjectPolicyName = "project"
+	// PlatformPolicyName is the name of the administrator IAMPolicy in the platform namespace.
+	PlatformPolicyName = "platform"
+	// ConditionReady is the condition type reporting that a resource is provisioned.
+	ConditionReady = "Ready"
+	// ReasonNamespaceConflict marks a project that can never be provisioned because a namespace
+	// of its name already exists and is not its own.
+	ReasonNamespaceConflict = "NamespaceConflict"
+
+	namespacePrefix = "gcp-"
+)
+
+// ProjectNamespace returns the name of the namespace dedicated to a project.
+func ProjectNamespace(projectID string) string { return namespacePrefix + projectID }
+
+// ProjectOfNamespace returns the project id whose namespace would be the given one, if any.
+func ProjectOfNamespace(namespace string) (string, bool) {
+	return strings.CutPrefix(namespace, namespacePrefix)
+}

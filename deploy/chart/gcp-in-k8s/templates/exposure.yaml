@@ -1,0 +1,61 @@
+{{- $type := .Values.exposure.type }}
+{{- if not (has $type (list "none" "ingress" "httpRoute")) }}
+{{- fail (printf "exposure.type must be none, ingress or httpRoute, got %q" $type) }}
+{{- end }}
+{{- if eq $type "ingress" }}
+{{- $ingress := .Values.exposure.ingress }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gcp-in-k8s.labels" . | nindent 4 }}
+  {{- if or $ingress.annotations $ingress.tls.clusterIssuer }}
+  annotations:
+    {{- with $ingress.tls.clusterIssuer }}
+    cert-manager.io/cluster-issuer: {{ . | quote }}
+    {{- end }}
+    {{- with $ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+spec:
+  {{- with $ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if $ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ include "gcp-in-k8s.host" . | quote }}
+      secretName: {{ $ingress.tls.secretName | default (printf "%s-tls" .Release.Name) }}
+  {{- end }}
+  rules:
+    - host: {{ include "gcp-in-k8s.host" . | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-gateway
+                port:
+                  name: http
+{{- else if eq $type "httpRoute" }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .Release.Name }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gcp-in-k8s.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    {{- required "exposure.httpRoute.parentRefs is required when exposure.type is httpRoute" .Values.exposure.httpRoute.parentRefs | toYaml | nindent 4 }}
+  hostnames:
+    - {{ include "gcp-in-k8s.host" . | quote }}
+  rules:
+    - backendRefs:
+        - name: {{ .Release.Name }}-gateway
+          port: 80
+{{- end }}

@@ -1,0 +1,68 @@
+version: "2"
+
+run:
+  build-tags:
+    - e2e
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - errorlint
+    - gosec
+    - misspell
+    - nilerr
+    - unconvert
+    - unparam
+  settings:
+    gosec:
+      excludes:
+        # "Potential hardcoded credentials" fires on any constant named after a key, token or
+        # grant; none of ours holds a secret.
+        - G101
+    depguard:
+      rules:
+        # Clean Architecture: dependencies point inward only.
+        domain:
+          files:
+            - "**/internal/domain/**"
+          deny:
+            - pkg: k8s.io
+              desc: the domain must not depend on Kubernetes
+            - pkg: sigs.k8s.io
+              desc: the domain must not depend on Kubernetes
+            - pkg: net/http
+              desc: the domain must not depend on a transport
+            - pkg: github.com/ricofehr/gcp-in-k8s/internal/application
+              desc: the domain must not depend on the application layer
+            - pkg: github.com/ricofehr/gcp-in-k8s/internal/infrastructure
+              desc: the domain must not depend on infrastructure
+        application:
+          files:
+            - "**/internal/application/**"
+            - "!$test"
+          deny:
+            - pkg: k8s.io
+              desc: use cases must not depend on Kubernetes
+            - pkg: sigs.k8s.io
+              desc: use cases must not depend on Kubernetes
+            - pkg: net/http
+              desc: use cases must not depend on a transport
+            - pkg: github.com/ricofehr/gcp-in-k8s/internal/infrastructure
+              desc: use cases must depend on ports, not on adapters
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+          - bodyclose
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/ricofehr/gcp-in-k8s

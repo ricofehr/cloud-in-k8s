@@ -1,0 +1,45 @@
+{{- $selector := include "gcp-in-k8s.selector" (dict "Release" .Release "component" "controller") }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gcp-in-k8s.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  replicas: {{ .Values.controller.replicas }}
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $selector | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-controller
+      automountServiceAccountToken: true
+      {{- include "gcp-in-k8s.podSecurity" . | nindent 6 }}
+      containers:
+        - name: controller
+          image: {{ include "gcp-in-k8s.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - controller
+            - --health-address=:8081
+          env:
+            {{- include "gcp-in-k8s.namespaceEnv" . | nindent 12 }}
+          ports:
+            - name: health
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          resources:
+            {{- toYaml .Values.controller.resources | nindent 12 }}
+          {{- include "gcp-in-k8s.containerSecurity" . | nindent 10 }}

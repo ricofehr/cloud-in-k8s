@@ -1,0 +1,9 @@
+/bin/
+/dist/
+*.test
+coverage.out
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+/test/e2e/.work/

@@ -1,0 +1,62 @@
+{{- $selector := include "gcp-in-k8s.selector" (dict "Release" .Release "component" "gateway") }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gcp-in-k8s.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels:
+      {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $selector | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-gateway
+      automountServiceAccountToken: true
+      {{- include "gcp-in-k8s.podSecurity" . | nindent 6 }}
+      containers:
+        - name: gateway
+          image: {{ include "gcp-in-k8s.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - gateway
+            - --listen=:{{ .Values.gateway.port }}
+            - --external-url={{ include "gcp-in-k8s.externalURL" . }}
+          env:
+            {{- include "gcp-in-k8s.namespaceEnv" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.gateway.port }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+          {{- include "gcp-in-k8s.containerSecurity" . | nindent 10 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gcp-in-k8s.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  selector:
+    {{- $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

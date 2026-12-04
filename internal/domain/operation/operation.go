@@ -1,0 +1,83 @@
+// Package operation models long-running operations without storing them: an operation name
+// carries a reference to its target, and its state is derived from the target's current state.
+package operation
+
+import (
+	"encoding/base64"
+	"encoding/json"
+
+	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
+)
+
+// Verb is the change an operation tracks.
+type Verb string
+
+const (
+	VerbCreate Verb = "create"
+	VerbDelete Verb = "delete"
+)
+
+// Ref identifies the target of an operation and the change applied to it.
+type Ref struct {
+	Verb      Verb   `json:"v"`
+	Kind      string `json:"k"`
+	Namespace string `json:"ns,omitempty"`
+	Name      string `json:"n"`
+	// UID pins the operation to one incarnation of the target.
+	UID string `json:"u"`
+}
+
+// Encode returns the opaque identifier of the operation.
+func (r Ref) Encode() string {
+	// Marshalling a struct of strings cannot fail.
+	raw, _ := json.Marshal(r)
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// Decode parses an operation identifier. Anything the platform could not have issued is NOT_FOUND.
+func Decode(id string) (Ref, error) {
+	notFound := apierror.New(apierror.NotFound, "operation not found")
+	raw, err := base64.RawURLEncoding.DecodeString(id)
+	if err != nil {
+		return Ref{}, notFound
+	}
+	var ref Ref
+	if err := json.Unmarshal(raw, &ref); err != nil {
+		return Ref{}, notFound
+	}
+	if (ref.Verb != VerbCreate && ref.Verb != VerbDelete) || ref.Kind == "" || ref.Name == "" || ref.UID == "" {
+		return Ref{}, notFound
+	}
+	return ref, nil
+}
+
+// Snapshot is the state of an operation's target at polling time.
+type Snapshot struct {
+	Exists bool
+	UID    string
+	Ready  bool
+	// Failure is set when the platform gave up applying the change.
+	Failure *apierror.Error
+}
+
+// State is the outcome of polling an operation.
+type State struct {
+	Done bool
+	Err  *apierror.Error
+}
+
+// Derive computes the state of an operation from a snapshot of its target.
+func Derive(ref Ref, target Snapshot) (State, error) {
+	sameIncarnation := target.Exists && target.UID == ref.UID
+	if ref.Verb == VerbDelete {
+		return State{Done: !sameIncarnation}, nil
+	}
+	if !sameIncarnation {
+		return State{}, apierror.New(apierror.NotFound, "operation not found")
+	}
+	if target.Failure != nil {
+		//nolint:nilerr // The failure is the outcome of the operation, not of polling it.
+		return State{Done: true, Err: target.Failure}, nil
+	}
+	return State{Done: target.Ready}, nil
+}
