@@ -1,7 +1,14 @@
 package wiring_test
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,6 +147,169 @@ func (p *platform) backendOf(projectID, network string) string {
 	}
 	// The VPC and the base security group of a network share one name.
 	return object.Status.SecurityGroup
+}
+
+// batchPart is the answer to one call of a batch.
+type batchPart struct {
+	status int
+	body   map[string]any
+}
+
+// batch sends API calls in one batch request and returns the answer to each.
+func (p *platform) batch(bearer, path string, calls ...string) []batchPart {
+	p.t.Helper()
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	for i, call := range calls {
+		part, err := writer.CreatePart(textproto.MIMEHeader{
+			"Content-Type": {"application/http"}, "Content-ID": {fmt.Sprintf("<call-%d>", i)},
+		})
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		_, _ = part.Write([]byte(call + " HTTP/1.1\r\n\r\n"))
+	}
+	_ = writer.Close()
+	request, err := http.NewRequest(http.MethodPost, p.url+path, body)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "multipart/mixed; boundary="+writer.Boundary())
+	request.Header.Set("Authorization", "Bearer "+bearer)
+	reply, err := http.DefaultClient.Do(request)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	defer func() { _ = reply.Body.Close() }()
+	_, parameters, err := mime.ParseMediaType(reply.Header.Get("Content-Type"))
+	if reply.StatusCode != http.StatusOK || err != nil {
+		p.t.Fatalf("batch: HTTP %d, content type %q", reply.StatusCode, reply.Header.Get("Content-Type"))
+	}
+	var parts []batchPart
+	reader := multipart.NewReader(reply.Body, parameters["boundary"])
+	for {
+		part, err := reader.NextPart()
+		if err != nil {
+			break
+		}
+		if want := fmt.Sprintf("<response-call-%d>", len(parts)); part.Header.Get("Content-ID") != want {
+			p.t.Errorf("part %d answers %q, want %q", len(parts), part.Header.Get("Content-ID"), want)
+		}
+		response, err := http.ReadResponse(bufio.NewReader(part), nil)
+		if err != nil {
+			p.t.Fatalf("part %d is not an HTTP response: %v", len(parts), err)
+		}
+		answer := batchPart{status: response.StatusCode}
+		if err := json.NewDecoder(response.Body).Decode(&answer.body); err != nil {
+			p.t.Fatalf("part %d does not hold JSON: %v", len(parts), err)
+		}
+		parts = append(parts, answer)
+	}
+	return parts
+}
+
+// TestAPIDescription checks the description against the gateway it describes: it is served
+// without a credential, and every method it lists is one the gateway serves.
+func TestAPIDescription(t *testing.T) {
+	env := kubetest.Start(t, kubetest.WithNetworkBackend())
+	env.StartSimulator(t)
+	p := startPlatformOn(t, env, kubetest.Topology(true))
+	admin := p.token(p.adminKey())
+
+	document := p.call("", http.MethodGet, "/openapi.json", nil)
+	paths, _ := document.body["paths"].(map[string]any)
+	networks, _ := paths["/compute/v1/projects/{project}/global/networks"].(map[string]any)
+	create, _ := networks["post"].(map[string]any)
+	firewalls, _ := paths["/compute/v1/projects/{project}/global/firewalls"].(map[string]any)
+	createRule, _ := firewalls["post"].(map[string]any)
+	if document.status != http.StatusOK || len(networks) != 2 || fmt.Sprint(create["x-required-permissions"]) != "[compute.networks.create]" ||
+		fmt.Sprint(createRule["x-required-permissions"]) != "[compute.firewalls.create compute.networks.updatePolicy]" {
+		t.Fatalf("description: HTTP %d, networks %v, firewall creation %v", document.status, networks, createRule)
+	}
+	page, err := http.Get(p.url + "/swagger")
+	if err != nil || page.StatusCode != http.StatusOK || page.Header.Get("Content-Security-Policy") == "" {
+		t.Errorf("Swagger page: %v", err)
+	}
+	if page != nil {
+		_ = page.Body.Close()
+	}
+
+	listed := 0
+	for service, routes := range wiring.Routes() {
+		for _, route := range routes {
+			listed++
+			path := "/" + service + route.Example()
+			if got, _ := paths["/"+service+route.Path].(map[string]any); got[strings.ToLower(route.Method)] == nil {
+				t.Errorf("%s %s is missing from the description", route.Method, path)
+			}
+			var body any
+			if route.Method != http.MethodGet && route.Method != http.MethodDelete {
+				body = map[string]any{}
+			}
+			answer := p.call(admin, route.Method, path, body)
+			detail, _ := answer.body["error"].(map[string]any)
+			if message, _ := detail["message"].(string); strings.HasPrefix(message, "no method matches") {
+				t.Errorf("the description lists %s %s, which the gateway does not serve", route.Method, path)
+			}
+		}
+	}
+	if listed < 50 {
+		t.Errorf("only %d methods listed", listed)
+	}
+}
+
+func TestBatchRequests(t *testing.T) {
+	env := kubetest.Start(t, kubetest.WithNetworkBackend())
+	env.StartSimulator(t)
+	p := startPlatformOn(t, env, kubetest.Topology(true))
+	admin := p.token(p.adminKey())
+	p.createProject(admin, "batch-project")
+	projectAPI := computeAPI + "/projects/batch-project"
+	for _, name := range []string{"net-a", "net-b", "net-c"} {
+		p.finished(admin, p.call(admin, http.MethodPost, projectAPI+"/global/networks", map[string]any{"name": name, "autoCreateSubnetworks": false}))
+	}
+
+	t.Run("a failing call among others", func(t *testing.T) {
+		parts := p.batch(admin, "/batch/compute/v1", "GET "+projectAPI+"/global/networks/net-a", "GET "+projectAPI+"/global/networks/net-none")
+		if len(parts) != 2 || parts[0].status != http.StatusOK || parts[0].body["name"] != "net-a" || parts[1].status != http.StatusNotFound {
+			t.Errorf("parts: %+v", parts)
+		}
+	})
+
+	t.Run("a batch gives no access a direct call would not give", func(t *testing.T) {
+		viewerKey := p.newAccountKey(admin, "batch-project", "viewer")
+		policyAPI := crmAPI + "/projects/batch-project"
+		policy := p.call(admin, http.MethodPost, policyAPI+":getIamPolicy", nil)
+		bindings, _ := policy.body["bindings"].([]any)
+		policy.body["bindings"] = append(bindings, map[string]any{"role": "roles/viewer", "members": []string{"serviceAccount:" + viewerKey.ClientEmail}})
+		if bound := p.call(admin, http.MethodPost, policyAPI+":setIamPolicy", map[string]any{"policy": policy.body}); bound.status != http.StatusOK {
+			t.Fatalf("bind: %d %v", bound.status, bound.body)
+		}
+		viewer := p.token(viewerKey)
+		parts := p.batch(viewer, "/batch", "GET "+projectAPI+"/global/networks", "DELETE "+projectAPI+"/global/networks/net-a")
+		if len(parts) != 2 || parts[0].status != http.StatusOK || parts[1].status != http.StatusForbidden {
+			t.Errorf("parts: %+v", parts)
+		}
+		if still := p.call(admin, http.MethodGet, projectAPI+"/global/networks/net-a", nil); still.status != http.StatusOK {
+			t.Errorf("a refused call of a batch deleted the network: %d", still.status)
+		}
+	})
+
+	t.Run("several deletions", func(t *testing.T) {
+		parts := p.batch(admin, "/batch/compute/v1", "DELETE "+projectAPI+"/global/networks/net-b", "DELETE "+projectAPI+"/global/networks/net-c")
+		if len(parts) != 2 {
+			t.Fatalf("parts: %+v", parts)
+		}
+		for _, part := range parts {
+			if part.status != http.StatusOK || part.body["operationType"] != "delete" {
+				t.Errorf("part: %+v", part)
+			}
+			p.finished(admin, response(part))
+		}
+		for _, name := range []string{"net-b", "net-c"} {
+			p.want(name+" after the batch", p.call(admin, http.MethodGet, projectAPI+"/global/networks/"+name, nil), http.StatusNotFound, "NOT_FOUND")
+		}
+	})
 }
 
 func TestComputeNetworking(t *testing.T) {

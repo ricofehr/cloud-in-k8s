@@ -235,18 +235,10 @@ remove_networking() {
   step "gcloud: delete the router, the firewall rules, the subnetworks and the networks"
   gcloud compute routers nats delete e2e-nat --project="${project}" --region="${REGION}" --router=e2e-router
   gcloud compute routers delete e2e-router --project="${project}" --region="${REGION}"
-  # One resource per command: gcloud sends several through the batch endpoint, which the
-  # platform does not implement.
-  local name
-  for name in e2e-allow-ssh e2e-deny-web e2e-allow-dns; do
-    gcloud compute firewall-rules delete "${name}" --project="${project}"
-  done
-  for name in e2e-sub e2e-sub-b; do
-    gcloud compute networks subnets delete "${name}" --project="${project}" --region="${REGION}"
-  done
-  for name in e2e-net e2e-auto; do
-    gcloud compute networks delete "${name}" --project="${project}"
-  done
+  # Several resources per command: gcloud sends them in one batch request.
+  gcloud compute firewall-rules delete e2e-allow-ssh e2e-deny-web e2e-allow-dns --project="${project}"
+  gcloud compute networks subnets delete e2e-sub e2e-sub-b --project="${project}" --region="${REGION}"
+  gcloud compute networks delete e2e-net e2e-auto --project="${project}"
   [[ -z "$(gcloud compute networks list --project="${project}" --format='value(name)')" ]] ||
     fail "networks remain after their deletion"
 }

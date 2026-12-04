@@ -128,6 +128,10 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 		// The platform's own namespace must never double as a project's.
 		projects.ReservedIDs = []string{shadowed}
 	}
+	description, err := httpapi.OpenAPI(apiTitle, apiVersion, Routes())
+	if err != nil {
+		return nil, err
+	}
 	return &httpapi.Router{
 		Services: map[string]http.Handler{
 			iamv1.ServiceName: &iamv1.Handler{IAM: iamService},
@@ -138,7 +142,21 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 		},
 		Authenticator: authentication,
 		Ready:         ClusterReachable(kubeClient),
+		Description:   description,
 	}, nil
+}
+
+const (
+	apiTitle = "gcp-in-k8s"
+	// apiVersion is the version of the API description, not of the Google APIs it lists.
+	apiVersion = "v1alpha1"
+)
+
+// Routes returns the methods every service of the gateway implements, by service name.
+func Routes() map[string][]httpapi.Route {
+	return map[string][]httpapi.Route{
+		iamv1.ServiceName: iamv1.Routes(), crmv1.ServiceName: crmv1.Routes(), computev1.ServiceName: computev1.Routes(),
+	}
 }
 
 // NewBootstrapper builds the bootstrap of the platform administrator.

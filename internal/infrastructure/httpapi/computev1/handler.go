@@ -25,7 +25,7 @@ const (
 	apiVersion = "v1"
 	// DefaultWaitTimeout and DefaultWaitInterval bound the wait method of operations: clients
 	// call it in a loop, so it must hold the call while the operation runs.
-	DefaultWaitTimeout  = 20 * time.Second
+	DefaultWaitTimeout  = httpapi.DefaultHold
 	DefaultWaitInterval = 500 * time.Millisecond
 	// maxWaitInterval caps the growing pause between two looks at a waited operation, and
 	// maxWaitsPerCaller the calls one caller may have held at a time.
