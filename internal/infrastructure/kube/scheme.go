@@ -5,14 +5,19 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubeovn"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/nad"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 )
 
-// NewScheme returns a scheme knowing the built-in and the platform resources.
+// NewScheme returns a scheme knowing the built-in resources, the platform's own and the
+// third-party kinds of the network backend.
 func NewScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	// Registering built-in and generated types cannot fail.
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = v1alpha1.AddToScheme(scheme)
+	_ = kubeovn.AddToScheme(scheme)
+	_ = nad.AddToScheme(scheme)
 	return scheme
 }

@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
@@ -62,12 +63,18 @@ func (r response) errorStatus() string {
 
 func startPlatform(t *testing.T) *platform {
 	t.Helper()
-	env := kubetest.Start(t)
-	env.StartControllers(t)
+	return startPlatformOn(t, kubetest.Start(t), kubetest.Topology(false))
+}
+
+// startPlatformOn starts the controllers and a gateway of an installation with the given
+// topology on a test API server.
+func startPlatformOn(t *testing.T, env *kubetest.Env, topology compute.Topology) *platform {
+	t.Helper()
+	env.StartControllers(t, topology)
 	var handler http.Handler
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(server.Close)
-	p := &platform{t: t, env: env, url: server.URL, config: wiring.Config{ExternalURL: server.URL, Namespace: kubetest.PlatformNamespace}}
+	p := &platform{t: t, env: env, url: server.URL, config: wiring.Config{ExternalURL: server.URL, Namespace: kubetest.PlatformNamespace, Topology: topology}}
 	var err error
 	if handler, err = wiring.NewGateway(ctx, env.Client, p.config); err != nil {
 		t.Fatal(err)
@@ -317,7 +324,7 @@ func TestGateway(t *testing.T) {
 	})
 
 	t.Run("routing and errors", func(t *testing.T) {
-		p.want("unknown service", p.call(admin, http.MethodGet, "/compute/v1/projects/x/zones", nil), http.StatusNotFound, "NOT_FOUND")
+		p.want("unknown service", p.call(admin, http.MethodGet, "/storage/v1/b", nil), http.StatusNotFound, "NOT_FOUND")
 		p.want("unknown path", p.call(admin, http.MethodGet, iamAPI+"/nothing", nil), http.StatusNotFound, "NOT_FOUND")
 		p.want("unknown method", p.call(admin, http.MethodDelete, iamAPI+"/roles", nil), http.StatusNotFound, "NOT_FOUND")
 		p.want("project id that cannot name an object", p.call(admin, http.MethodGet, crmAPI+"/projects/a%25b", nil), http.StatusNotFound, "NOT_FOUND")

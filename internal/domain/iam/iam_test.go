@@ -63,6 +63,7 @@ func TestRoleCatalogue(t *testing.T) {
 		"roles/owner", "roles/editor", "roles/viewer", "roles/iam.serviceAccountAdmin",
 		"roles/iam.serviceAccountKeyAdmin", "roles/iam.serviceAccountUser",
 		"roles/resourcemanager.projectIamAdmin", "roles/resourcemanager.projectCreator",
+		"roles/compute.networkAdmin", "roles/compute.securityAdmin", "roles/compute.networkViewer",
 	}
 	for _, name := range required {
 		role, ok := LookupRole(name)
@@ -83,6 +84,52 @@ func TestRoleCatalogue(t *testing.T) {
 	}
 	if !slices.IsSortedFunc(Roles(), func(a, b Role) int { return strings.Compare(a.Name, b.Name) }) {
 		t.Error("catalogue is not sorted by name")
+	}
+}
+
+func TestComputeNetworkingRoles(t *testing.T) {
+	holds := func(roleName, permission string) bool {
+		role, _ := LookupRole(roleName)
+		return slices.Contains(role.Permissions, permission)
+	}
+	writes := []string{
+		PermNetworksCreate, PermNetworksDelete, PermNetworksUpdatePolicy, PermSubnetworksCreate, PermSubnetworksDelete,
+		PermFirewallsCreate, PermFirewallsUpdate, PermFirewallsDelete, PermRoutersCreate, PermRoutersUpdate, PermRoutersDelete,
+	}
+	reads := slices.Concat(computeLocationRead, computeNetworkRead)
+	firewallWrites := []string{PermFirewallsCreate, PermFirewallsUpdate, PermFirewallsDelete}
+
+	for _, permission := range slices.Concat(reads, writes) {
+		for _, role := range []string{"roles/owner", "roles/editor"} {
+			if !holds(role, permission) {
+				t.Errorf("%s lacks %s", role, permission)
+			}
+		}
+	}
+	for _, permission := range reads {
+		for _, role := range []string{"roles/viewer", "roles/compute.networkViewer", "roles/compute.networkAdmin"} {
+			if !holds(role, permission) {
+				t.Errorf("%s lacks %s", role, permission)
+			}
+		}
+	}
+	for _, permission := range writes {
+		isFirewallWrite := slices.Contains(firewallWrites, permission)
+		if holds("roles/compute.networkViewer", permission) {
+			t.Errorf("networkViewer holds write permission %s", permission)
+		}
+		if holds("roles/compute.networkAdmin", permission) == isFirewallWrite {
+			t.Errorf("networkAdmin: unexpected grant state of %s", permission)
+		}
+		wantSecurity := isFirewallWrite || permission == PermNetworksUpdatePolicy
+		if holds("roles/compute.securityAdmin", permission) != wantSecurity {
+			t.Errorf("securityAdmin: unexpected grant state of %s", permission)
+		}
+	}
+	for _, permission := range []string{PermSubnetworksGet, PermRoutersGet} {
+		if holds("roles/compute.securityAdmin", permission) {
+			t.Errorf("securityAdmin holds %s", permission)
+		}
 	}
 }
 

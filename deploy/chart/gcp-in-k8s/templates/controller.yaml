@@ -16,6 +16,9 @@ spec:
     metadata:
       labels:
         {{- $selector | nindent 8 }}
+      annotations:
+        # A change of configuration restarts the pods, which read it once.
+        checksum/config: {{ include "gcp-in-k8s.config" . | sha256sum }}
     spec:
       serviceAccountName: {{ .Release.Name }}-controller
       automountServiceAccountToken: true
@@ -27,6 +30,7 @@ spec:
           args:
             - controller
             - --health-address=:8081
+            - --config=/etc/gcp-in-k8s/config.json
           env:
             {{- include "gcp-in-k8s.namespaceEnv" . | nindent 12 }}
           ports:
@@ -43,3 +47,7 @@ spec:
           resources:
             {{- toYaml .Values.controller.resources | nindent 12 }}
           {{- include "gcp-in-k8s.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            {{- include "gcp-in-k8s.configVolumeMount" . | nindent 12 }}
+      volumes:
+        {{- include "gcp-in-k8s.configVolume" . | nindent 8 }}

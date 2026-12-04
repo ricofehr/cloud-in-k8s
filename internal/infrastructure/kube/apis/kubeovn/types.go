@@ -1,0 +1,307 @@
+// Package kubeovn mirrors the Kube-OVN kinds the platform drives, with only the fields it
+// reads or writes. The CRDs themselves belong to Kube-OVN; the version the mirror was written
+// against is the one vendored under test/crds.
+// +kubebuilder:object:generate=true
+package kubeovn
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+var (
+	// GroupVersion identifies the Kube-OVN API.
+	GroupVersion = schema.GroupVersion{Group: "kubeovn.io", Version: "v1"}
+
+	schemeBuilder = runtime.NewSchemeBuilder(addKnownTypes)
+
+	// AddToScheme registers the mirrored kinds in a scheme.
+	AddToScheme = schemeBuilder.AddToScheme
+)
+
+func addKnownTypes(scheme *runtime.Scheme) error {
+	scheme.AddKnownTypes(GroupVersion,
+		&Vpc{}, &VpcList{}, &Subnet{}, &SubnetList{}, &SecurityGroup{}, &SecurityGroupList{},
+		&VpcNatGateway{}, &VpcNatGatewayList{}, &IptablesEIP{}, &IptablesEIPList{},
+		&IptablesSnatRule{}, &IptablesSnatRuleList{},
+	)
+	metav1.AddToGroupVersion(scheme, GroupVersion)
+	return nil
+}
+
+const (
+	// ConditionReady is the condition type Kube-OVN sets on a subnet it has realised, and
+	// ConditionValidated the one it sets to False on a subnet it refuses.
+	ConditionReady     = "Ready"
+	ConditionValidated = "Validated"
+	ConditionTrue      = "True"
+	ConditionFalse     = "False"
+
+	RemoteTypeAddress       = "address"
+	RemoteTypeSecurityGroup = "securityGroup"
+	PolicyAllow             = "allow"
+	PolicyDrop              = "drop"
+	IPVersion4              = "ipv4"
+	ProtocolIPv4            = "IPv4"
+	// RoutePolicyDestination routes on the destination of a packet.
+	RoutePolicyDestination = "policyDst"
+	PolicyActionAllow      = "allow"
+	PolicyActionDrop       = "drop"
+)
+
+// StaticRoute is a route of a VPC's logical router.
+type StaticRoute struct {
+	CIDR      string `json:"cidr"`
+	NextHopIP string `json:"nextHopIP"`
+	// +optional
+	Policy string `json:"policy,omitempty"`
+}
+
+// PolicyRoute is a policy of a VPC's logical router: what matches is allowed on its way or
+// dropped, whatever the routes say.
+type PolicyRoute struct {
+	Priority int    `json:"priority"`
+	Match    string `json:"match"`
+	Action   string `json:"action"`
+}
+
+// VpcSpec is the desired state of a VPC.
+type VpcSpec struct {
+	// +optional
+	StaticRoutes []StaticRoute `json:"staticRoutes,omitempty"`
+	// +optional
+	PolicyRoutes []PolicyRoute `json:"policyRoutes,omitempty"`
+}
+
+// VpcStatus is the observed state of a VPC.
+type VpcStatus struct {
+	// Router names the logical router, once Kube-OVN created it.
+	// +optional
+	Router string `json:"router,omitempty"`
+}
+
+// Vpc is an isolated virtual network with its own logical router.
+// +kubebuilder:object:root=true
+type Vpc struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   VpcSpec   `json:"spec,omitempty"`
+	Status VpcStatus `json:"status,omitempty"`
+}
+
+// VpcList is a list of VPCs.
+// +kubebuilder:object:root=true
+type VpcList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Vpc `json:"items"`
+}
+
+// SubnetSpec is the desired state of a subnet.
+type SubnetSpec struct {
+	Vpc        string   `json:"vpc"`
+	Protocol   string   `json:"protocol"`
+	CIDRBlock  string   `json:"cidrBlock"`
+	Gateway    string   `json:"gateway"`
+	ExcludeIPs []string `json:"excludeIps,omitempty"`
+	// Provider ties the subnet to a NetworkAttachmentDefinition: "<name>.<namespace>.ovn".
+	Provider string `json:"provider"`
+}
+
+// SubnetCondition is a condition of a subnet.
+type SubnetCondition struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+	// +optional
+	Reason string `json:"reason,omitempty"`
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// SubnetStatus is the observed state of a subnet.
+type SubnetStatus struct {
+	// +optional
+	Conditions []SubnetCondition `json:"conditions,omitempty"`
+	// +optional
+	V4UsingIPs float64 `json:"v4usingIPs,omitempty"`
+	// +optional
+	V4AvailableIPs float64 `json:"v4availableIPs,omitempty"`
+}
+
+// Subnet is a range of a VPC.
+// +kubebuilder:object:root=true
+type Subnet struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   SubnetSpec   `json:"spec,omitempty"`
+	Status SubnetStatus `json:"status,omitempty"`
+}
+
+// SubnetList is a list of subnets.
+// +kubebuilder:object:root=true
+type SubnetList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Subnet `json:"items"`
+}
+
+// SecurityGroupRule is one rule of a security group.
+type SecurityGroupRule struct {
+	IPVersion string `json:"ipVersion"`
+	Protocol  string `json:"protocol"`
+	Priority  int    `json:"priority"`
+	// +optional
+	RemoteType string `json:"remoteType,omitempty"`
+	// +optional
+	RemoteAddress string `json:"remoteAddress,omitempty"`
+	// +optional
+	RemoteSecurityGroup string `json:"remoteSecurityGroup,omitempty"`
+	// +optional
+	PortRangeMin int `json:"portRangeMin,omitempty"`
+	// +optional
+	PortRangeMax int    `json:"portRangeMax,omitempty"`
+	Policy       string `json:"policy"`
+}
+
+// SecurityGroupSpec is the desired state of a security group.
+type SecurityGroupSpec struct {
+	// +optional
+	IngressRules []SecurityGroupRule `json:"ingressRules,omitempty"`
+	// +optional
+	EgressRules []SecurityGroupRule `json:"egressRules,omitempty"`
+	// +optional
+	AllowSameGroupTraffic bool `json:"allowSameGroupTraffic,omitempty"`
+}
+
+// SecurityGroupStatus is the observed state of a security group.
+type SecurityGroupStatus struct {
+	// +optional
+	PortGroup string `json:"portGroup,omitempty"`
+	// +optional
+	IngressMd5 string `json:"ingressMd5,omitempty"`
+	// +optional
+	EgressMd5 string `json:"egressMd5,omitempty"`
+	// +optional
+	IngressLastSyncSuccess bool `json:"ingressLastSyncSuccess,omitempty"`
+	// +optional
+	EgressLastSyncSuccess bool `json:"egressLastSyncSuccess,omitempty"`
+}
+
+// SecurityGroup is a set of rules applied to the ports that join it.
+// +kubebuilder:object:root=true
+type SecurityGroup struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   SecurityGroupSpec   `json:"spec,omitempty"`
+	Status SecurityGroupStatus `json:"status,omitempty"`
+}
+
+// SecurityGroupList is a list of security groups.
+// +kubebuilder:object:root=true
+type SecurityGroupList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []SecurityGroup `json:"items"`
+}
+
+// VpcNatGatewaySpec is the desired state of a NAT gateway.
+type VpcNatGatewaySpec struct {
+	Vpc    string `json:"vpc"`
+	Subnet string `json:"subnet"`
+	LanIP  string `json:"lanIp"`
+	// +optional
+	ExternalSubnets []string `json:"externalSubnets,omitempty"`
+	// +optional
+	NoDefaultEIP bool `json:"noDefaultEIP,omitempty"`
+}
+
+// VpcNatGatewayStatus is the observed state of a NAT gateway.
+type VpcNatGatewayStatus struct {
+	// +optional
+	Ready bool `json:"ready,omitempty"`
+}
+
+// VpcNatGateway is a gateway pod giving a VPC outbound access.
+// +kubebuilder:object:root=true
+type VpcNatGateway struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   VpcNatGatewaySpec   `json:"spec,omitempty"`
+	Status VpcNatGatewayStatus `json:"status,omitempty"`
+}
+
+// VpcNatGatewayList is a list of NAT gateways.
+// +kubebuilder:object:root=true
+type VpcNatGatewayList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []VpcNatGateway `json:"items"`
+}
+
+// IptablesEIPSpec is the desired state of an external address of a NAT gateway.
+type IptablesEIPSpec struct {
+	NatGwDp string `json:"natGwDp"`
+	// +optional
+	ExternalSubnet string `json:"externalSubnet,omitempty"`
+}
+
+// IptablesEIPStatus is the observed state of an external address.
+type IptablesEIPStatus struct {
+	// +optional
+	Ready bool `json:"ready,omitempty"`
+	// +optional
+	IP string `json:"ip,omitempty"`
+}
+
+// IptablesEIP is an external address allocated to a NAT gateway.
+// +kubebuilder:object:root=true
+type IptablesEIP struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   IptablesEIPSpec   `json:"spec,omitempty"`
+	Status IptablesEIPStatus `json:"status,omitempty"`
+}
+
+// IptablesEIPList is a list of external addresses.
+// +kubebuilder:object:root=true
+type IptablesEIPList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []IptablesEIP `json:"items"`
+}
+
+// IptablesSnatRuleSpec is the desired state of a source NAT rule.
+type IptablesSnatRuleSpec struct {
+	EIP          string `json:"eip"`
+	InternalCIDR string `json:"internalCIDR"`
+}
+
+// IptablesSnatRuleStatus is the observed state of a source NAT rule.
+type IptablesSnatRuleStatus struct {
+	// +optional
+	Ready bool `json:"ready,omitempty"`
+}
+
+// IptablesSnatRule sends the connections of a range out through an external address.
+// +kubebuilder:object:root=true
+type IptablesSnatRule struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   IptablesSnatRuleSpec   `json:"spec,omitempty"`
+	Status IptablesSnatRuleStatus `json:"status,omitempty"`
+}
+
+// IptablesSnatRuleList is a list of source NAT rules.
+// +kubebuilder:object:root=true
+type IptablesSnatRuleList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []IptablesSnatRule `json:"items"`
+}

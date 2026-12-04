@@ -4,9 +4,9 @@ A private cloud that speaks the **Google Cloud API** on top of a Kubernetes clus
 `gcloud` or the Terraform Google provider at it with endpoint overrides and they work
 unmodified; behind the API, resources become Kubernetes objects.
 
-**Status: foundation.** Projects, IAM and authentication are implemented. Compute Engine,
-VPC, Cloud SQL, Cloud Run, Pub/Sub, load balancers and Certificate Manager are on the
-[roadmap](#roadmap).
+**Status: foundation and networking.** Projects, IAM, authentication, VPC networks, firewall
+rules and Cloud NAT are implemented. Compute Engine instances, Cloud SQL, Cloud Run, Pub/Sub,
+load balancers and Certificate Manager are on the [roadmap](#roadmap).
 
 ## How it works
 
@@ -18,6 +18,7 @@ VPC, Cloud SQL, Cloud Run, Pub/Sub, load balancers and Certificate Manager are o
  | gateway        /token                            |
  |                /iam/v1/...                       |
  |                /cloudresourcemanager/v1/...      |
+ |                /compute/v1/...                   |
  |  authenticate -> authorize (IAM) -> use case     |
  +--------------------------------------------------+
               |  custom resources (the only datastore)
@@ -25,18 +26,24 @@ VPC, Cloud SQL, Cloud Run, Pub/Sub, load balancers and Certificate Manager are o
  +--------------------------------------------------+
  | controller     Project -> namespace gcp-<id>     |
  |                         + initial IAM policy     |
+ |                networks, subnetworks, firewall   |
+ |                rules, routers -> Kube-OVN        |
  +--------------------------------------------------+
 ```
 
 - One binary, three commands: `gateway`, `controller`, `bootstrap`.
-- State lives in four custom resources (`Project`, `IAMServiceAccount`,
-  `IAMServiceAccountKey`, `IAMPolicy`, group `gcpk8s.dev`). No database.
+- State lives in custom resources of group `gcpk8s.dev` (`Project`, `IAMServiceAccount`,
+  `IAMServiceAccountKey`, `IAMPolicy`, `ComputeNetwork`, `ComputeSubnetwork`,
+  `ComputeFirewall`, `ComputeRouter`). No database.
 - A Google project is a Kubernetes namespace.
+- A VPC network is a Kube-OVN VPC, next to the cluster's own pod network. This part is optional:
+  it needs Kube-OVN and Multus on the cluster and is off by default.
 - Callers authenticate with ordinary service account key files whose `token_uri` points at
   the platform. See [docs/authentication.md](docs/authentication.md).
 
 Supported APIs and their differences from Google Cloud:
-[IAM](docs/services/iam.md), [Resource Manager](docs/services/resource-manager.md).
+[IAM](docs/services/iam.md), [Resource Manager](docs/services/resource-manager.md),
+[Compute Engine networking](docs/services/compute-networking.md).
 
 ## Quick start on kind
 
@@ -76,6 +83,21 @@ gcloud iam service-accounts keys create builder.json \
   --iam-account=builder@demo-project.iam.gserviceaccount.com
 ```
 
+With the [network backend](docs/install.md#network-backend) enabled:
+
+```sh
+export CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE=http://127.0.0.1:8080/compute/v1/
+
+gcloud compute networks create demo-net --project=demo-project --subnet-mode=custom
+gcloud compute networks subnets create demo-sub --project=demo-project --region=us-central1 \
+  --network=demo-net --range=10.10.0.0/24
+gcloud compute firewall-rules create allow-ssh --project=demo-project --network=demo-net \
+  --allow=tcp:22 --source-ranges=10.10.0.0/24
+gcloud compute routers create demo-router --project=demo-project --region=us-central1 --network=demo-net
+gcloud compute routers nats create demo-nat --project=demo-project --region=us-central1 \
+  --router=demo-router --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
+```
+
 Terraform:
 
 ```hcl
@@ -87,6 +109,7 @@ provider "google" {
   iam_custom_endpoint              = "http://127.0.0.1:8080/iam/v1/"
   iam_beta_custom_endpoint         = "http://127.0.0.1:8080/iam/v1/"
   resource_manager_custom_endpoint = "http://127.0.0.1:8080/cloudresourcemanager/v1/"
+  compute_custom_endpoint          = "http://127.0.0.1:8080/compute/v1/"
 }
 
 resource "google_service_account" "app" {
@@ -112,7 +135,9 @@ make tools        # code generators and the test API server binaries
 make lint         # go vet + golangci-lint, including the layering rules
 make test         # unit and integration tests against a local test API server
 make chart-lint   # helm lint + schema validation of the rendered manifests
-make e2e-local    # real gcloud and Terraform against an in-process gateway, no cluster needed
+make e2e-local    # real gcloud and Terraform against an in-process gateway and a simulated
+                  # network backend, no cluster needed
+make e2e-network  # packet-level checks with probe pods; needs a cluster with Kube-OVN and Multus
 make generate     # after changing the custom resource types
 ```
 
@@ -133,8 +158,7 @@ handler package in `infrastructure/httpapi`, its resources and reconciler in
 
 | Service | Backing |
 |---|---|
-| Compute Engine and Images | KubeVirt and CDI; micro and small machine types; Debian and Ubuntu images |
-| VPC and firewall rules | Kube-OVN networks through Multus; firewall rules as OVN ACLs |
+| Compute Engine and Images | KubeVirt and CDI; micro and small machine types; Debian and Ubuntu images; instances attached to the VPC networks |
 | Cloud SQL | CloudNativePG, PostgreSQL only |
 | Cloud Run | Deployment, Service and HTTPRoute |
 | Pub/Sub | NATS JetStream |

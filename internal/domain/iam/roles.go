@@ -28,7 +28,42 @@ const (
 	PermServiceAccountKeysGet    = "iam.serviceAccountKeys.get"
 	PermServiceAccountKeysList   = "iam.serviceAccountKeys.list"
 	PermServiceAccountKeysDelete = "iam.serviceAccountKeys.delete"
+
+	PermRegionsGet  = "compute.regions.get"
+	PermRegionsList = "compute.regions.list"
+	PermZonesGet    = "compute.zones.get"
+	PermZonesList   = "compute.zones.list"
+
+	PermNetworksCreate       = "compute.networks.create"
+	PermNetworksGet          = "compute.networks.get"
+	PermNetworksList         = "compute.networks.list"
+	PermNetworksDelete       = "compute.networks.delete"
+	PermNetworksUpdatePolicy = "compute.networks.updatePolicy"
+
+	PermSubnetworksCreate = "compute.subnetworks.create"
+	PermSubnetworksGet    = "compute.subnetworks.get"
+	PermSubnetworksList   = "compute.subnetworks.list"
+	PermSubnetworksDelete = "compute.subnetworks.delete"
+
+	PermFirewallsCreate = "compute.firewalls.create"
+	PermFirewallsGet    = "compute.firewalls.get"
+	PermFirewallsList   = "compute.firewalls.list"
+	PermFirewallsUpdate = "compute.firewalls.update"
+	PermFirewallsDelete = "compute.firewalls.delete"
+
+	PermRoutersCreate = "compute.routers.create"
+	PermRoutersGet    = "compute.routers.get"
+	PermRoutersList   = "compute.routers.list"
+	PermRoutersUpdate = "compute.routers.update"
+	PermRoutersDelete = "compute.routers.delete"
 )
+
+var computeLocationRead = []string{PermRegionsGet, PermRegionsList, PermZonesGet, PermZonesList}
+
+var computeNetworkRead = []string{
+	PermNetworksGet, PermNetworksList, PermSubnetworksGet, PermSubnetworksList,
+	PermFirewallsGet, PermFirewallsList, PermRoutersGet, PermRoutersList,
+}
 
 var allPermissions = []string{
 	PermProjectsCreate, PermProjectsGet, PermProjectsList, PermProjectsUpdate, PermProjectsDelete,
@@ -36,6 +71,11 @@ var allPermissions = []string{
 	PermServiceAccountsCreate, PermServiceAccountsGet, PermServiceAccountsList, PermServiceAccountsUpdate,
 	PermServiceAccountsDelete, PermServiceAccountsEnable, PermServiceAccountsDisable, PermServiceAccountsActAs,
 	PermServiceAccountKeysCreate, PermServiceAccountKeysGet, PermServiceAccountKeysList, PermServiceAccountKeysDelete,
+	PermRegionsGet, PermRegionsList, PermZonesGet, PermZonesList,
+	PermNetworksCreate, PermNetworksGet, PermNetworksList, PermNetworksDelete, PermNetworksUpdatePolicy,
+	PermSubnetworksCreate, PermSubnetworksGet, PermSubnetworksList, PermSubnetworksDelete,
+	PermFirewallsCreate, PermFirewallsGet, PermFirewallsList, PermFirewallsUpdate, PermFirewallsDelete,
+	PermRoutersCreate, PermRoutersGet, PermRoutersList, PermRoutersUpdate, PermRoutersDelete,
 }
 
 // Role is a named set of permissions.
@@ -101,6 +141,27 @@ var roles = []Role{
 	{
 		Name: "roles/resourcemanager.projectCreator", Title: "Project Creator", Description: "Create new projects.",
 		Permissions: []string{PermProjectsCreate},
+	},
+	{
+		Name: "roles/compute.networkAdmin", Title: "Compute Network Admin",
+		Description: "Create and manage networks, subnetworks and routers; read firewall rules.",
+		Permissions: slices.Concat(computeLocationRead, computeNetworkRead, []string{
+			PermProjectsGet, PermNetworksCreate, PermNetworksDelete, PermNetworksUpdatePolicy,
+			PermSubnetworksCreate, PermSubnetworksDelete, PermRoutersCreate, PermRoutersUpdate, PermRoutersDelete,
+		}),
+	},
+	{
+		Name: "roles/compute.securityAdmin", Title: "Compute Security Admin",
+		Description: "Create and manage firewall rules; read networks.",
+		Permissions: slices.Concat(computeLocationRead, []string{
+			PermProjectsGet, PermNetworksGet, PermNetworksList, PermNetworksUpdatePolicy,
+			PermFirewallsCreate, PermFirewallsGet, PermFirewallsList, PermFirewallsUpdate, PermFirewallsDelete,
+		}),
+	},
+	{
+		Name: "roles/compute.networkViewer", Title: "Compute Network Viewer",
+		Description: "Read networks, subnetworks, firewall rules and routers.",
+		Permissions: slices.Concat(computeLocationRead, computeNetworkRead, []string{PermProjectsGet}),
 	},
 }
 

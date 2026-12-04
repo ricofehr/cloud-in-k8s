@@ -1,0 +1,14 @@
+gateway:
+  externalURL: https://cloud.example.test
+compute:
+  regions:
+    - name: us-central1
+      zones: [us-central1-a, us-central1-b]
+      autoSubnetCidr: 10.128.0.0/20
+    - name: europe-west1
+      zones: [europe-west1-b]
+      autoSubnetCidr: 10.132.0.0/20
+  reservedRanges: [10.244.0.0/16, 10.96.0.0/12]
+networkBackend:
+  enabled: true
+  externalSubnet: ovn-vpc-external-network

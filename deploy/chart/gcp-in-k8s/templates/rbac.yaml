@@ -56,6 +56,11 @@ rules:
   - apiGroups: ["gcpk8s.dev"]
     resources: ["iampolicies"]
     verbs: ["get", "update"]
+  {{- if .Values.networkBackend.enabled }}
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  {{- end }}
 ---
 # It creates the token signing key on first start, then only reads it.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -97,6 +102,30 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch", "create", "delete"]
+  {{- if .Values.networkBackend.enabled }}
+  # With a network backend it also turns networks, subnetworks, firewall rules and routers into
+  # Kube-OVN objects and Multus attachments, and only ever changes those it made itself.
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters"]
+    verbs: ["get", "list", "watch", "update"]
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["computesubnetworks"]
+    verbs: ["create", "delete"]
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["computenetworks/status", "computesubnetworks/status", "computefirewalls/status", "computerouters/status"]
+    verbs: ["update"]
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["computenetworks/finalizers", "computesubnetworks/finalizers", "computefirewalls/finalizers", "computerouters/finalizers"]
+    verbs: ["update"]
+  # Backend objects are changed by patch, never replaced: Kube-OVN writes fields of its own
+  # into them.
+  - apiGroups: ["kubeovn.io"]
+    resources: ["vpcs", "subnets", "security-groups", "vpc-nat-gateways", "iptables-eips", "iptables-snat-rules"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  - apiGroups: ["k8s.cni.cncf.io"]
+    resources: ["network-attachment-definitions"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

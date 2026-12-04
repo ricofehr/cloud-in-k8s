@@ -23,15 +23,35 @@ variable "project" {
   type        = string
 }
 
+variable "region" {
+  description = "Region of the installation to create regional resources in."
+  type        = string
+  default     = "us-central1"
+}
+
+variable "network_backend" {
+  description = "Whether the installation has a network backend. Without one, no networking resource is created."
+  type        = bool
+  default     = false
+}
+
+variable "web_port" {
+  description = "Port the web firewall rule allows. Changing it updates the rule in place."
+  type        = number
+  default     = 443
+}
+
 provider "google" {
   credentials = file(var.credentials_file)
   project     = var.project
+  region      = var.region
 
   # Provider 7.x sends service account and key calls through the "beta" IAM endpoint setting,
   # so both must point at the gateway.
   iam_custom_endpoint              = "${var.gateway_url}/iam/v1/"
   iam_beta_custom_endpoint         = "${var.gateway_url}/iam/v1/"
   resource_manager_custom_endpoint = "${var.gateway_url}/cloudresourcemanager/v1/"
+  compute_custom_endpoint          = "${var.gateway_url}/compute/v1/"
 }
 
 resource "google_service_account" "viewer" {
@@ -64,4 +84,66 @@ output "viewer_key" {
   description = "Base64 key file of the viewer account."
   value       = google_service_account_key.viewer.private_key
   sensitive   = true
+}
+
+resource "google_compute_network" "main" {
+  count                   = var.network_backend ? 1 : 0
+  name                    = "tf-net"
+  description             = "Created by Terraform"
+  auto_create_subnetworks = false
+}
+
+resource "google_compute_subnetwork" "main" {
+  count         = var.network_backend ? 1 : 0
+  name          = "tf-sub"
+  region        = var.region
+  network       = google_compute_network.main[0].id
+  ip_cidr_range = "10.30.0.0/24"
+}
+
+resource "google_compute_firewall" "allow_web" {
+  count         = var.network_backend ? 1 : 0
+  name          = "tf-allow-web"
+  network       = google_compute_network.main[0].name
+  source_ranges = ["10.30.0.0/24"]
+  target_tags   = ["web"]
+
+  allow {
+    protocol = "tcp"
+    ports    = [tostring(var.web_port)]
+  }
+}
+
+resource "google_compute_firewall" "deny_out" {
+  count              = var.network_backend ? 1 : 0
+  name               = "tf-deny-out"
+  network            = google_compute_network.main[0].self_link
+  direction          = "EGRESS"
+  priority           = 900
+  destination_ranges = ["198.51.100.0/24"]
+
+  deny {
+    protocol = "all"
+  }
+}
+
+resource "google_compute_router" "main" {
+  count   = var.network_backend ? 1 : 0
+  name    = "tf-router"
+  region  = var.region
+  network = google_compute_network.main[0].id
+}
+
+resource "google_compute_router_nat" "main" {
+  count                              = var.network_backend ? 1 : 0
+  name                               = "tf-nat"
+  router                             = google_compute_router.main[0].name
+  region                             = var.region
+  nat_ip_allocate_option             = "AUTO_ONLY"
+  source_subnetwork_ip_ranges_to_nat = "LIST_OF_SUBNETWORKS"
+
+  subnetwork {
+    name                    = google_compute_subnetwork.main[0].id
+    source_ip_ranges_to_nat = ["ALL_IP_RANGES"]
+  }
 }

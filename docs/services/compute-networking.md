@@ -1,0 +1,165 @@
+# Compute Engine: networking
+
+The gateway serves a subset of the Google **Compute Engine v1** REST API under `/compute/`:
+regions and zones, VPC networks, subnetworks, firewall rules, and Cloud Routers with Cloud NAT.
+Instances and images are not served yet.
+
+Regions and zones are served by every installation. Networks, subnetworks, firewall rules and
+routers need the **network backend** (Kube-OVN and Multus, see [install.md](../install.md));
+without it those calls answer `501 UNIMPLEMENTED`.
+
+## Client configuration
+
+```sh
+export CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE=https://cloud.example.com/compute/v1/
+```
+
+```hcl
+provider "google" {
+  compute_custom_endpoint = "https://cloud.example.com/compute/v1/"
+}
+```
+
+Supported Terraform resources: `google_compute_network`, `google_compute_subnetwork`,
+`google_compute_firewall`, `google_compute_router`, `google_compute_router_nat`.
+
+## Supported methods
+
+Paths come after `/compute/v1/projects/{project}`. Every method needs the Google permission of
+the same name on the project, such as `compute.networks.create`; list methods need the `list`
+permission.
+
+| Resource | Methods | Path |
+|---|---|---|
+| Regions | `list`, `get` | `/regions`, `/regions/{region}` |
+| Zones | `list`, `get` | `/zones`, `/zones/{zone}` |
+| Networks | `insert`, `list`, `get`, `delete` | `/global/networks` |
+| Subnetworks | `insert`, `list`, `get`, `delete`, `aggregatedList` | `/regions/{region}/subnetworks`, `/aggregated/subnetworks` |
+| Firewall rules | `insert`, `list`, `get`, `patch`, `update`, `delete` | `/global/firewalls` |
+| Routers | `insert`, `list`, `get`, `patch`, `update`, `delete`, `getRouterStatus` | `/regions/{region}/routers` |
+| Operations | `get`, `wait` | `/global/operations`, `/regions/{region}/operations` |
+
+Creating, changing or deleting a firewall rule also needs `compute.networks.updatePolicy`. An
+operation is readable by whoever may read the resource it targets.
+
+The roles `roles/compute.networkAdmin`, `roles/compute.securityAdmin` and
+`roles/compute.networkViewer` are in the [role catalogue](iam.md#predefined-roles).
+
+## How it maps to the cluster
+
+| Resource | Backed by |
+|---|---|
+| Network | a Kube-OVN `Vpc`, and the `SecurityGroup`s that carry its firewall rules |
+| Subnetwork | a Kube-OVN `Subnet` in that VPC and a `NetworkAttachmentDefinition` in the project namespace |
+| Firewall rule | rules inside the security groups of its network |
+| Router with a NAT | a `VpcNatGateway` pod, an `IptablesEIP`, one `IptablesSnatRule` per covered range, and the default route of the VPC |
+
+Backend objects are named `gcp-<12 hex digits>` after the unique id of the resource they were
+made for, never after its name, and are labelled `gcpk8s.dev/project-id` and
+`gcpk8s.dev/owner-uid`. A resource created again under the same name gets objects of its own.
+The platform never adopts an object it did not create: if the name is taken, the operation ends
+with an error.
+
+### Attaching a workload
+
+Nothing attaches to a network through the API until instances exist. The contract instances
+will use, and that a pod in the project namespace can use today, is published in the status of
+the custom resources:
+
+```sh
+kubectl -n gcp-<project> get computesubnetwork <region>.<name> -o jsonpath='{.status.attachment}'
+kubectl -n gcp-<project> get computenetwork <name> -o jsonpath='{.status.securityGroup}'
+kubectl -n gcp-<project> get computenetwork <name> -o jsonpath='{.status.tagSecurityGroups}'
+```
+
+A pod joins a subnetwork, and is subject to the firewall rules of its network, with these
+annotations, where `<attachment>` is the value published by the subnetwork:
+
+```yaml
+metadata:
+  namespace: gcp-<project>
+  annotations:
+    k8s.v1.cni.cncf.io/networks: gcp-<project>/<attachment>
+    <attachment>.gcp-<project>.ovn.kubernetes.io/port_security: "true"
+    # The group of the network, then the group of each network tag the workload carries.
+    <attachment>.gcp-<project>.ovn.kubernetes.io/security_groups: <securityGroup>,<tag group>
+    # What the pod reaches through the network rather than through the cluster's pod network.
+    <attachment>.gcp-<project>.ovn.kubernetes.io/routes: '[{"dst":"10.10.0.0/16","gw":"<gatewayAddress>"}]'
+```
+
+A tag that no firewall rule names has no group and needs none. This is how
+[`test/e2e/network/run.sh`](../../test/e2e/network/run.sh) attaches its probes.
+
+## Differences from Google Cloud
+
+**Locations**
+
+- Regions and zones are names taken from the installation's configuration. Every zone is the
+  same cluster; nothing is spread across them.
+
+**Networks and subnetworks**
+
+- **A new project has no `default` network.** A firewall rule or an instance must name one.
+- **Auto mode** creates one subnetwork per configured region, with the range the installation
+  assigns to that region, not Google's worldwide plan.
+- A network cannot be changed after its creation: `patch` and switching to custom mode answer
+  `501`. So do `GLOBAL` routing mode, IPv6 and dual stack, secondary ranges, range expansion,
+  Private Google Access, flow logs and purposes other than `PRIVATE`.
+- The MTU of a network is stored and returned; it is not applied to the cluster network.
+- A subnetwork range must not overlap the ranges the installation reserves for the cluster, its
+  external network, or the special-purpose blocks `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`,
+  `224.0.0.0/4` and `240.0.0.0/4`.
+- Nothing can be created in a network whose deletion has started.
+- No VPC peering, Shared VPC or cross-project references, routes, VPN or Interconnect.
+- Deletion is refused, with reason `resourceInUseByAnotherResource`, while something depends on
+  the resource: a network that still has firewall rules, routers or subnetworks (those an auto
+  mode network made for itself go with it); a subnetwork that hosts a NAT gateway, is named by a
+  NAT, or has addresses in use.
+
+**Firewall rules**
+
+- Protocols are `tcp`, `udp`, `icmp` and `all` (and their numbers 6, 17 and 1). Others answer
+  `501`.
+- **At most 99 distinct priority values per network.** The backend ranks rules on 200 levels;
+  each priority takes two, so that a deny rule wins over an allow rule of the same priority.
+- **Size limits.** One rule holds at most 32 protocol entries with 32 ports each, 256 source
+  or destination ranges, 30 source tags and 70 target tags, and at most 512 combinations of port
+  range and source or destination. One network's rules name at most 64 distinct tags and expand
+  to at most 2000 backend rules for the same workloads. Google's limits are higher.
+- No service-account sources or targets, no IPv6 ranges, no logging, no firewall policies.
+- Source ranges are not accepted on egress rules, nor destination ranges on ingress rules.
+- Rules take effect on a workload through the security groups it joins (see above).
+
+**Cloud Router and Cloud NAT**
+
+- **One NAT per network**, across all its routers. Google allows one per region.
+- NAT addresses are allocated automatically from the cluster's external network
+  (`natIpAllocateOption: AUTO_ONLY`). Reserved addresses, NAT rules, logging and private NAT
+  answer `501`. The address is reported by `routers.getRouterStatus`.
+- A NAT covers all subnetworks of its region (`ALL_SUBNETWORKS_ALL_IP_RANGES`) or a list of them
+  (`LIST_OF_SUBNETWORKS`, with `ALL_IP_RANGES`). Subnetworks the NAT does not cover are kept from
+  leaving the network at all.
+- Port counts, timeouts and the other NAT settings are stored and returned as written; they are
+  not enforced. The same holds for the `bgp` block of a router. BGP peers and interfaces answer
+  `501`.
+- On an installation without an external network, the operation that adds a NAT ends with a
+  `FAILED_PRECONDITION` error.
+
+**Quotas**
+
+- A project holds at most 15 networks, 100 subnetworks, 200 firewall rules and 10 routers,
+  unless the installation sets other values (`compute.quotas`). Past a quota the API answers
+  `429` with reason `quotaExceeded`. Every network is a router in the cluster's shared network
+  and every NAT takes an address from its external network: quotas keep one project from
+  taking them all.
+
+**API conventions**
+
+- **Batch requests are not served.** `gcloud` sends a command that names several resources,
+  such as `gcloud compute firewall-rules delete a b`, through the batch endpoint: run one
+  command per resource.
+- The `filter` parameter of list methods is ignored; `gcloud` filters on its side as well.
+- Operations are not stored: there is no `operations.list`, and an operation carries no
+  timestamps. `wait` holds the call for up to 20 seconds, and at most eight calls per caller at
+  a time: one more is answered at once with the current state.
+- A project the caller cannot see answers `403`, whether it exists or not.

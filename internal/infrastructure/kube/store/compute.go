@@ -1,0 +1,319 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"strconv"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+)
+
+// Compute stores the resources of one Compute collection as custom resources in their project
+// namespace. Build one with NewNetworks, NewSubnetworks, NewFirewalls or NewRouters.
+type Compute[T any, O client.Object] struct {
+	client client.Client
+	label  string
+	// newObject and newList return empty values of the custom resource and of its list.
+	newObject func() O
+	newList   func() client.ObjectList
+	// region returns the region of a resource, empty for a global one, and meta its metadata.
+	region func(T) string
+	meta   func(*T) *domain.Meta
+	// write copies the desired state of a resource into its custom resource, and read builds
+	// the resource from it, metadata excepted.
+	write func(T, O)
+	read  func(O) T
+	// status returns the status every Compute custom resource shares.
+	status func(O) v1alpha1.ComputeStatus
+}
+
+func (s *Compute[T, O]) resourceLabel(name string) string { return fmt.Sprintf("%s %q", s.label, name) }
+
+func (s *Compute[T, O]) Create(ctx context.Context, resource T) (T, error) {
+	var zero T
+	meta := s.meta(&resource)
+	if !validNames(meta.ProjectID) {
+		return zero, notFound(projectLabel(meta.ProjectID))
+	}
+	object := s.newObject()
+	object.SetNamespace(v1alpha1.ProjectNamespace(meta.ProjectID))
+	object.SetName(domain.ObjectKey(s.region(resource), meta.Name))
+	s.write(resource, object)
+	if err := s.client.Create(ctx, object); err != nil {
+		if apierrors.IsNotFound(err) {
+			// Creation only reports "not found" for the namespace, that is, for the project.
+			return zero, mapError(err, projectLabel(meta.ProjectID))
+		}
+		return zero, mapError(err, s.resourceLabel(meta.Name))
+	}
+	return s.fromObject(meta.ProjectID, object), nil
+}
+
+func (s *Compute[T, O]) Get(ctx context.Context, projectID, region, name string) (T, error) {
+	object, err := s.get(ctx, projectID, region, name)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return s.fromObject(projectID, object), nil
+}
+
+func (s *Compute[T, O]) List(ctx context.Context, projectID string) ([]T, error) {
+	if !validNames(projectID) {
+		return []T{}, nil
+	}
+	list := s.newList()
+	if err := s.client.List(ctx, list, client.InNamespace(v1alpha1.ProjectNamespace(projectID))); err != nil {
+		return nil, mapError(err, fmt.Sprintf("%ss of project %q", s.label, projectID))
+	}
+	resources := make([]T, 0, apimeta.LenList(list))
+	// The callback never fails, so neither does the iteration.
+	_ = apimeta.EachListItem(list, func(item runtime.Object) error {
+		resources = append(resources, s.fromObject(projectID, item.(O)))
+		return nil
+	})
+	return resources, nil
+}
+
+func (s *Compute[T, O]) Update(ctx context.Context, projectID, region, name string, mutate func(*T) error) (T, error) {
+	var zero T
+	object, err := s.get(ctx, projectID, region, name)
+	if err != nil {
+		return zero, err
+	}
+	resource := s.fromObject(projectID, object)
+	if err := mutate(&resource); err != nil {
+		return zero, err
+	}
+	s.write(resource, object)
+	if err := s.client.Update(ctx, object); err != nil {
+		return zero, mapError(err, s.resourceLabel(name))
+	}
+	return s.fromObject(projectID, object), nil
+}
+
+func (s *Compute[T, O]) Delete(ctx context.Context, projectID, region, name string) error {
+	object, err := s.get(ctx, projectID, region, name)
+	if err != nil {
+		return err
+	}
+	return mapError(s.client.Delete(ctx, object), s.resourceLabel(name))
+}
+
+func (s *Compute[T, O]) get(ctx context.Context, projectID, region, name string) (O, error) {
+	object := s.newObject()
+	if !validNames(projectID) || !domain.ValidName(name) || (region != "" && !domain.ValidName(region)) {
+		return object, notFound(s.resourceLabel(name))
+	}
+	key := client.ObjectKey{Namespace: v1alpha1.ProjectNamespace(projectID), Name: domain.ObjectKey(region, name)}
+	if err := s.client.Get(ctx, key, object); err != nil {
+		return object, mapError(err, s.resourceLabel(name))
+	}
+	return object, nil
+}
+
+// fromObject builds a resource from its custom resource. A resource being deleted is still
+// returned: it exists until its finalizer has released what it holds.
+func (s *Compute[T, O]) fromObject(projectID string, object O) T {
+	resource := s.read(object)
+	status := s.status(object)
+	meta := s.meta(&resource)
+	_, meta.Name = domain.SplitObjectKey(object.GetName())
+	meta.ProjectID = projectID
+	meta.CreationTime = object.GetCreationTimestamp().Time
+	meta.UID = string(object.GetUID())
+	meta.Deleting = !object.GetDeletionTimestamp().IsZero()
+	meta.Generation, meta.ObservedGeneration = object.GetGeneration(), status.ObservedGeneration
+	if ready := apimeta.FindStatusCondition(status.Conditions, v1alpha1.ConditionReady); ready != nil {
+		meta.Ready = ready.Status == metav1.ConditionTrue
+		if ready.Reason == v1alpha1.ReasonBackendFailed || ready.Reason == v1alpha1.ReasonBackendConflict {
+			meta.Failure = ready.Message
+		}
+	}
+	return resource
+}
+
+func formatID(id uint64) string { return strconv.FormatUint(id, 10) }
+
+// parseID reads an id the CRD schema guarantees to be a decimal number.
+func parseID(raw string) uint64 {
+	id, _ := strconv.ParseUint(raw, 10, 64)
+	return id
+}
+
+// NewNetworks returns the store of VPC networks.
+func NewNetworks(kubeClient client.Client) *Compute[domain.Network, *v1alpha1.ComputeNetwork] {
+	return &Compute[domain.Network, *v1alpha1.ComputeNetwork]{
+		client: kubeClient, label: "network",
+		newObject: func() *v1alpha1.ComputeNetwork { return &v1alpha1.ComputeNetwork{} },
+		newList:   func() client.ObjectList { return &v1alpha1.ComputeNetworkList{} },
+		region:    func(domain.Network) string { return "" },
+		meta:      func(network *domain.Network) *domain.Meta { return &network.Meta },
+		status:    func(object *v1alpha1.ComputeNetwork) v1alpha1.ComputeStatus { return object.Status.ComputeStatus },
+		write: func(network domain.Network, object *v1alpha1.ComputeNetwork) {
+			object.Spec = v1alpha1.ComputeNetworkSpec{
+				ID: formatID(network.ID), Description: network.Description, AutoCreateSubnetworks: network.AutoCreateSubnetworks,
+				RoutingMode: network.RoutingMode, MTU: int32(network.MTU), //nolint:gosec // The MTU was validated to fit.
+			}
+		},
+		read: func(object *v1alpha1.ComputeNetwork) domain.Network {
+			return domain.Network{
+				Meta:                  domain.Meta{ID: parseID(object.Spec.ID), Description: object.Spec.Description},
+				AutoCreateSubnetworks: object.Spec.AutoCreateSubnetworks, RoutingMode: object.Spec.RoutingMode, MTU: int(object.Spec.MTU),
+			}
+		},
+	}
+}
+
+// NewSubnetworks returns the store of subnetworks.
+func NewSubnetworks(kubeClient client.Client) *Compute[domain.Subnetwork, *v1alpha1.ComputeSubnetwork] {
+	return &Compute[domain.Subnetwork, *v1alpha1.ComputeSubnetwork]{
+		client: kubeClient, label: "subnetwork",
+		newObject: func() *v1alpha1.ComputeSubnetwork { return &v1alpha1.ComputeSubnetwork{} },
+		newList:   func() client.ObjectList { return &v1alpha1.ComputeSubnetworkList{} },
+		region:    func(subnetwork domain.Subnetwork) string { return subnetwork.Region },
+		meta:      func(subnetwork *domain.Subnetwork) *domain.Meta { return &subnetwork.Meta },
+		status:    func(object *v1alpha1.ComputeSubnetwork) v1alpha1.ComputeStatus { return object.Status.ComputeStatus },
+		write: func(subnetwork domain.Subnetwork, object *v1alpha1.ComputeSubnetwork) {
+			object.Spec = v1alpha1.ComputeSubnetworkSpec{
+				ID: formatID(subnetwork.ID), Name: subnetwork.Name, Region: subnetwork.Region, Network: subnetwork.Network,
+				IPCIDRRange: subnetwork.Range.String(), Description: subnetwork.Description, Automatic: subnetwork.Automatic,
+			}
+		},
+		read: func(object *v1alpha1.ComputeSubnetwork) domain.Subnetwork {
+			// The range was validated before it was stored.
+			ipRange, _ := netip.ParsePrefix(object.Spec.IPCIDRRange)
+			return domain.Subnetwork{
+				Meta:   domain.Meta{ID: parseID(object.Spec.ID), Description: object.Spec.Description},
+				Region: object.Spec.Region, Network: object.Spec.Network, Range: ipRange,
+				Automatic: object.Spec.Automatic, AddressesInUse: int(object.Status.AddressesInUse),
+			}
+		},
+	}
+}
+
+func toProtocolPorts(entries []domain.ProtocolPorts) []v1alpha1.FirewallProtocolPorts {
+	var converted []v1alpha1.FirewallProtocolPorts
+	for _, entry := range entries {
+		converted = append(converted, v1alpha1.FirewallProtocolPorts{Protocol: entry.Protocol, Ports: entry.Ports})
+	}
+	return converted
+}
+
+func fromProtocolPorts(entries []v1alpha1.FirewallProtocolPorts) []domain.ProtocolPorts {
+	var converted []domain.ProtocolPorts
+	for _, entry := range entries {
+		converted = append(converted, domain.ProtocolPorts{Protocol: entry.Protocol, Ports: entry.Ports})
+	}
+	return converted
+}
+
+// FirewallFromObject builds a firewall rule from the desired state of its custom resource.
+func FirewallFromObject(object *v1alpha1.ComputeFirewall) domain.Firewall {
+	return domain.Firewall{
+		Meta:    domain.Meta{Name: object.Name, ID: parseID(object.Spec.ID), Description: object.Spec.Description},
+		Network: object.Spec.Network, Direction: domain.Direction(object.Spec.Direction), Priority: int(object.Spec.Priority),
+		Allowed: fromProtocolPorts(object.Spec.Allowed), Denied: fromProtocolPorts(object.Spec.Denied),
+		SourceRanges: object.Spec.SourceRanges, DestinationRanges: object.Spec.DestinationRanges,
+		SourceTags: object.Spec.SourceTags, TargetTags: object.Spec.TargetTags, Disabled: object.Spec.Disabled,
+	}
+}
+
+// NewFirewalls returns the store of firewall rules.
+func NewFirewalls(kubeClient client.Client) *Compute[domain.Firewall, *v1alpha1.ComputeFirewall] {
+	return &Compute[domain.Firewall, *v1alpha1.ComputeFirewall]{
+		client: kubeClient, label: "firewall rule",
+		newObject: func() *v1alpha1.ComputeFirewall { return &v1alpha1.ComputeFirewall{} },
+		newList:   func() client.ObjectList { return &v1alpha1.ComputeFirewallList{} },
+		region:    func(domain.Firewall) string { return "" },
+		meta:      func(firewall *domain.Firewall) *domain.Meta { return &firewall.Meta },
+		status:    func(object *v1alpha1.ComputeFirewall) v1alpha1.ComputeStatus { return object.Status },
+		write: func(firewall domain.Firewall, object *v1alpha1.ComputeFirewall) {
+			object.Spec = v1alpha1.ComputeFirewallSpec{
+				ID: formatID(firewall.ID), Network: firewall.Network, Description: firewall.Description,
+				Direction: string(firewall.Direction), Priority: int32(firewall.Priority), //nolint:gosec // The priority was validated to fit.
+				Allowed: toProtocolPorts(firewall.Allowed), Denied: toProtocolPorts(firewall.Denied),
+				SourceRanges: firewall.SourceRanges, DestinationRanges: firewall.DestinationRanges,
+				SourceTags: firewall.SourceTags, TargetTags: firewall.TargetTags, Disabled: firewall.Disabled,
+			}
+		},
+		read: FirewallFromObject,
+	}
+}
+
+// RouterFromObject builds a router from its custom resource, metadata excepted.
+func RouterFromObject(object *v1alpha1.ComputeRouter) domain.Router {
+	router := domain.Router{
+		Meta:   domain.Meta{Name: object.Spec.Name, ID: parseID(object.Spec.ID), Description: object.Spec.Description},
+		Region: object.Spec.Region, Network: object.Spec.Network, BGP: object.Spec.BGP,
+		NATAddress: object.Status.NATAddress, NATSubnetwork: object.Status.NATSubnetwork,
+	}
+	for _, nat := range object.Spec.NATs {
+		router.NATs = append(router.NATs, domain.NAT{
+			Name: nat.Name, AllSubnetworks: nat.AllSubnetworks, Subnetworks: nat.Subnetworks, Settings: nat.Settings,
+		})
+	}
+	return router
+}
+
+// NewRouters returns the store of routers.
+func NewRouters(kubeClient client.Client) *Compute[domain.Router, *v1alpha1.ComputeRouter] {
+	return &Compute[domain.Router, *v1alpha1.ComputeRouter]{
+		client: kubeClient, label: "router",
+		newObject: func() *v1alpha1.ComputeRouter { return &v1alpha1.ComputeRouter{} },
+		newList:   func() client.ObjectList { return &v1alpha1.ComputeRouterList{} },
+		region:    func(router domain.Router) string { return router.Region },
+		meta:      func(router *domain.Router) *domain.Meta { return &router.Meta },
+		status:    func(object *v1alpha1.ComputeRouter) v1alpha1.ComputeStatus { return object.Status.ComputeStatus },
+		write: func(router domain.Router, object *v1alpha1.ComputeRouter) {
+			object.Spec = v1alpha1.ComputeRouterSpec{
+				ID: formatID(router.ID), Name: router.Name, Region: router.Region, Network: router.Network,
+				Description: router.Description, BGP: router.BGP,
+			}
+			for _, nat := range router.NATs {
+				object.Spec.NATs = append(object.Spec.NATs, v1alpha1.RouterNAT{
+					Name: nat.Name, AllSubnetworks: nat.AllSubnetworks, Subnetworks: nat.Subnetworks, Settings: nat.Settings,
+				})
+			}
+		},
+		read: RouterFromObject,
+	}
+}
+
+// Unavailable is the store of a Compute collection on an installation without the backend
+// that collection needs: every call answers UNIMPLEMENTED.
+type Unavailable[T any] struct {
+	// Reason says what is missing.
+	Reason string
+}
+
+func (s Unavailable[T]) err() error {
+	return unimplemented(s.Reason)
+}
+
+func (s Unavailable[T]) Create(context.Context, T) (T, error) {
+	var zero T
+	return zero, s.err()
+}
+
+func (s Unavailable[T]) Get(context.Context, string, string, string) (T, error) {
+	var zero T
+	return zero, s.err()
+}
+
+func (s Unavailable[T]) List(context.Context, string) ([]T, error) { return nil, s.err() }
+
+func (s Unavailable[T]) Update(context.Context, string, string, string, func(*T) error) (T, error) {
+	var zero T
+	return zero, s.err()
+}
+
+func (s Unavailable[T]) Delete(context.Context, string, string, string) error { return s.err() }

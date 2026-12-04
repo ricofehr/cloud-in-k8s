@@ -49,6 +49,8 @@ func (s Status) RPCCode() int { return statusCodes[s].rpc }
 type Error struct {
 	Status  Status
 	Message string
+	// Reason refines the status for the APIs that report a reason of their own; empty otherwise.
+	Reason string
 	// Cause is the underlying failure, kept for logs and never sent to clients.
 	Cause error
 }

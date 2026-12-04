@@ -1,0 +1,218 @@
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+)
+
+const (
+	// computeFinalizer keeps a Compute resource until the backend objects made for it are gone.
+	computeFinalizer = "gcpk8s.dev/compute"
+
+	// Backend objects are cluster-scoped, so they cannot be owned through owner references:
+	// these labels and annotations tie each one to the resource it was made for.
+	ownerUIDLabel            = "gcpk8s.dev/owner-uid"
+	ownerKindLabel           = "gcpk8s.dev/owner-kind"
+	ownerNamespaceAnnotation = "gcpk8s.dev/owner-namespace"
+	ownerNameAnnotation      = "gcpk8s.dev/owner-name"
+
+	backendPrefix     = "gcp-"
+	backendNameDigits = 12
+	suffixDigits      = 8
+
+	// backendRecheck is how long a reconciler waits before looking again at something the
+	// backend is still working on and whose progress no watch reports.
+	backendRecheck = 2 * time.Second
+	// failureRecheck is how long a reconciler waits before trying again something the backend
+	// refused: what failed may be put right outside the resource.
+	failureRecheck = 30 * time.Second
+)
+
+// errBackendConflict reports that the name of a backend object is taken by an object the
+// platform did not make for the resource being reconciled. Nothing is ever adopted.
+var errBackendConflict = errors.New("backend object conflict")
+
+// backendName derives the name of the backend objects of a resource from its UID, so that a
+// resource created again under the same name never meets what its predecessor left.
+func backendName(owner client.Object) string {
+	return backendPrefix + strings.ReplaceAll(string(owner.GetUID()), "-", "")[:backendNameDigits]
+}
+
+// suffixedName names one of several backend objects of the same kind made for one resource.
+func suffixedName(owner client.Object, discriminator string) string {
+	digest := sha256.Sum256([]byte(discriminator))
+	return backendName(owner) + "-" + hex.EncodeToString(digest[:])[:suffixDigits]
+}
+
+func ownerKind(owner client.Object) string {
+	return strings.TrimPrefix(fmt.Sprintf("%T", owner), "*v1alpha1.")
+}
+
+func ownerSelector(owner client.Object) client.MatchingLabels {
+	return client.MatchingLabels{ownerUIDLabel: string(owner.GetUID())}
+}
+
+// ensure creates a backend object of a resource, or brings an existing one to its desired
+// state. mutate sets the desired state on the object, which holds the current state when it
+// exists already. An existing object is changed by a patch of the fields that differ, never
+// replaced: the Go types mirror only part of each kind, and the backend writes fields of its own
+// into these objects.
+func ensure(ctx context.Context, kubeClient client.Client, owner, object client.Object, mutate func()) error {
+	err := kubeClient.Get(ctx, client.ObjectKeyFromObject(object), object)
+	if apierrors.IsNotFound(err) {
+		markOwned(owner, object)
+		mutate()
+		return kubeClient.Create(ctx, object)
+	}
+	if err != nil {
+		return err
+	}
+	if object.GetLabels()[ownerUIDLabel] != string(owner.GetUID()) {
+		return fmt.Errorf("%w: %T %s exists and was not made for %s %s/%s",
+			errBackendConflict, object, object.GetName(), ownerKind(owner), owner.GetNamespace(), owner.GetName())
+	}
+	before := object.DeepCopyObject().(client.Object)
+	markOwned(owner, object)
+	mutate()
+	if equality.Semantic.DeepEqual(before, object) {
+		return nil
+	}
+	return kubeClient.Patch(ctx, object, client.MergeFrom(before))
+}
+
+// markOwned ties a backend object to the resource it is made for.
+func markOwned(owner, object client.Object) {
+	labels := object.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	project, _ := v1alpha1.ProjectOfNamespace(owner.GetNamespace())
+	labels[v1alpha1.ProjectIDLabel], labels[ownerUIDLabel], labels[ownerKindLabel] = project, string(owner.GetUID()), ownerKind(owner)
+	object.SetLabels(labels)
+	annotations := object.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[ownerNamespaceAnnotation], annotations[ownerNameAnnotation] = owner.GetNamespace(), owner.GetName()
+	object.SetAnnotations(annotations)
+}
+
+// ownerRequest maps a backend object to the reconcile request of the resource it was made for.
+func ownerRequest(kind string) func(context.Context, client.Object) []reconcile.Request {
+	return func(_ context.Context, object client.Object) []reconcile.Request {
+		annotations := object.GetAnnotations()
+		if object.GetLabels()[ownerKindLabel] != kind || annotations[ownerNameAnnotation] == "" {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{
+			Namespace: annotations[ownerNamespaceAnnotation], Name: annotations[ownerNameAnnotation],
+		}}}
+	}
+}
+
+// removeOwned deletes the backend objects of the listed kind made for a resource, and reports
+// whether none is left.
+func removeOwned(ctx context.Context, kubeClient client.Client, owner client.Object, list client.ObjectList, keep func(client.Object) bool) (gone bool, err error) {
+	if err := kubeClient.List(ctx, list, ownerSelector(owner)); err != nil {
+		return false, err
+	}
+	gone = true
+	err = apimeta.EachListItem(list, func(item runtime.Object) error {
+		object := item.(client.Object)
+		if keep != nil && keep(object) {
+			return nil
+		}
+		gone = false
+		if !object.GetDeletionTimestamp().IsZero() {
+			return nil
+		}
+		return client.IgnoreNotFound(kubeClient.Delete(ctx, object))
+	})
+	return gone, err
+}
+
+// computeObject is a Compute custom resource, as the reconcilers see it.
+type computeObject interface {
+	client.Object
+	StatusRef() *v1alpha1.ComputeStatus
+}
+
+// setCondition records the outcome of acting on the current generation of a resource. It
+// reports whether the status changed.
+func setCondition(object computeObject, status metav1.ConditionStatus, reason, message string) bool {
+	state := object.StatusRef()
+	changed := state.ObservedGeneration != object.GetGeneration()
+	state.ObservedGeneration = object.GetGeneration()
+	return apimeta.SetStatusCondition(&state.Conditions, metav1.Condition{
+		Type: v1alpha1.ConditionReady, Status: status, Reason: reason, Message: message, ObservedGeneration: object.GetGeneration(),
+	}) || changed
+}
+
+func markReady(object computeObject, message string) bool {
+	return setCondition(object, metav1.ConditionTrue, v1alpha1.ReasonProvisioned, message)
+}
+
+func markProvisioning(object computeObject, message string) bool {
+	return setCondition(object, metav1.ConditionFalse, v1alpha1.ReasonProvisioning, message)
+}
+
+// markFailed records that the backend cannot serve the resource as it is. The reconciler
+// keeps trying: what failed may be put right outside the resource.
+func markFailed(object computeObject, cause error) bool {
+	reason := v1alpha1.ReasonBackendFailed
+	if errors.Is(cause, errBackendConflict) {
+		reason = v1alpha1.ReasonBackendConflict
+	}
+	return setCondition(object, metav1.ConditionFalse, reason, cause.Error())
+}
+
+// backendFailure is a failure of the backend that the resource reports to its caller.
+type backendFailure struct{ message string }
+
+func (f backendFailure) Error() string { return f.message }
+
+func failf(format string, args ...any) error {
+	return backendFailure{message: fmt.Sprintf(format, args...)}
+}
+
+// reportable tells whether an error says something about the resource, to be recorded on it,
+// rather than about a call that may simply be retried.
+func reportable(err error) bool {
+	var failure backendFailure
+	return errors.Is(err, errBackendConflict) || errors.As(err, &failure) ||
+		apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsBadRequest(err)
+}
+
+// settle records on a resource what provisioning it gave: in force, still waited for (and
+// what for), or refused by the backend. It returns how long to wait before looking at the
+// resource again, and the error when it is one of a call that is simply to be retried.
+func settle(object computeObject, waitingFor string, err error) (time.Duration, error) {
+	switch {
+	case err != nil && !reportable(err):
+		return 0, err
+	case err != nil:
+		markFailed(object, err)
+		return failureRecheck, nil
+	case waitingFor != "":
+		markProvisioning(object, "waiting for "+waitingFor)
+		return backendRecheck, nil
+	}
+	markReady(object, "provisioned")
+	return 0, nil
+}

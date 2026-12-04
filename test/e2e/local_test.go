@@ -1,8 +1,8 @@
 //go:build e2e
 
 // Package e2e runs the end-to-end suite without a cluster: the gateway and the controllers run
-// in this process against a local test API server, and run.sh drives them with the real gcloud
-// and Terraform. Run it with `make e2e-local`.
+// in this process against a local test API server, with a simulated network backend, and
+// run.sh drives them with the real gcloud and Terraform. Run it with `make e2e-local`.
 package e2e
 
 import (
@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -39,8 +40,18 @@ func TestWithRealClients(t *testing.T) {
 	defer func() { _ = logFile.Close() }()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(logFile, nil)))
 
-	env := kubetest.Start(t)
-	env.StartControllers(t)
+	// E2E_LOCAL_NETWORK_BACKEND=false runs the suite as on an installation without a network
+	// backend, which is how the chart installs by default.
+	networkBackend := os.Getenv("E2E_LOCAL_NETWORK_BACKEND") != "false"
+	var env *kubetest.Env
+	if networkBackend {
+		env = kubetest.Start(t, kubetest.WithNetworkBackend())
+		env.StartSimulator(t)
+	} else {
+		env = kubetest.Start(t)
+	}
+	topology := kubetest.Topology(networkBackend)
+	env.StartControllers(t, topology)
 	go finalizeNamespaces(ctx, env)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -48,7 +59,7 @@ func TestWithRealClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	gatewayURL := "http://" + listener.Addr().String()
-	config := wiring.Config{ExternalURL: gatewayURL, Namespace: kubetest.PlatformNamespace}
+	config := wiring.Config{ExternalURL: gatewayURL, Namespace: kubetest.PlatformNamespace, Topology: topology}
 	handler, err := wiring.NewGateway(ctx, env.Client, config)
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +82,7 @@ func TestWithRealClients(t *testing.T) {
 	}
 
 	suite := exec.CommandContext(ctx, "./run.sh", gatewayURL, adminKeyPath)
-	suite.Env = append(os.Environ(), "GATEWAY_LOG_CMD=cat "+logPath)
+	suite.Env = append(os.Environ(), "GATEWAY_LOG_CMD=cat "+logPath, "E2E_NETWORK_BACKEND="+strconv.FormatBool(networkBackend), "E2E_REGION="+kubetest.Region)
 	suite.Stdout, suite.Stderr = os.Stdout, os.Stderr
 	if err := suite.Run(); err != nil {
 		gatewayLog, _ := os.ReadFile(logPath)
