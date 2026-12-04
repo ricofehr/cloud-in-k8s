@@ -46,7 +46,7 @@ func readyProject(t *testing.T, env *kubetest.Env, name string) *v1alpha1.Projec
 
 func TestProjectReconciler(t *testing.T) {
 	env := kubetest.Start(t)
-	env.StartControllers(t)
+	env.StartControllers(t, kubetest.Topology(false))
 
 	for _, name := range []string{"project-one", "project-two"} {
 		project := &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.ProjectSpec{Creator: creator, CreatorUniqueID: creatorUniqueID}}

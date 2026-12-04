@@ -26,6 +26,10 @@ func notFound(resource string) error {
 	return apierror.New(apierror.NotFound, "%s not found", resource)
 }
 
+func unimplemented(reason string) error {
+	return apierror.New(apierror.Unimplemented, "%s are not supported", reason)
+}
+
 // mapError translates a Kubernetes API error about the named resource into an API error.
 // Anything unexpected becomes UNAVAILABLE and keeps its cause for the logs only.
 func mapError(err error, resource string) error {

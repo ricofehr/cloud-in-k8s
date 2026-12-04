@@ -27,6 +27,10 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&IAMServiceAccount{}, &IAMServiceAccountList{},
 		&IAMServiceAccountKey{}, &IAMServiceAccountKeyList{},
 		&IAMPolicy{}, &IAMPolicyList{},
+		&ComputeNetwork{}, &ComputeNetworkList{},
+		&ComputeSubnetwork{}, &ComputeSubnetworkList{},
+		&ComputeFirewall{}, &ComputeFirewallList{},
+		&ComputeRouter{}, &ComputeRouterList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

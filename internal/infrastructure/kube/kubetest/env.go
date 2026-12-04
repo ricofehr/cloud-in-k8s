@@ -5,7 +5,9 @@ import (
 	"context"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,29 +16,56 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
+	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/controller"
 )
 
-// PlatformNamespace is the namespace the tests use as the platform's own.
-const PlatformNamespace = "gcp-in-k8s"
+const (
+	// PlatformNamespace is the namespace the tests use as the platform's own.
+	PlatformNamespace = "gcp-in-k8s"
+	// SecurityGroupSettle is how long the test controllers wait for a security group's report
+	// to settle: long enough to see the simulator answer, short enough for tests.
+	SecurityGroupSettle = 300 * time.Millisecond
+)
 
 // Env is a running test API server.
 type Env struct {
 	Config *rest.Config
 	Client client.Client
 	Scheme *k8sruntime.Scheme
+
+	// simulatorPaused stops the simulated backend from answering, as a backend that is slow
+	// or down would.
+	simulatorPaused atomic.Bool
+}
+
+// Option adjusts the test API server.
+type Option func(*envtest.Environment)
+
+func repoPath(elements ...string) string {
+	_, thisFile, _, _ := runtime.Caller(0)
+	return filepath.Join(append([]string{filepath.Dir(thisFile), "..", "..", "..", ".."}, elements...)...)
+}
+
+// WithNetworkBackend installs the CRDs of the network backend as well, as a cluster running
+// Kube-OVN and Multus has them. Nothing acts on them unless the test starts the Simulator.
+func WithNetworkBackend() Option {
+	return func(environment *envtest.Environment) {
+		environment.CRDDirectoryPaths = append(environment.CRDDirectoryPaths, repoPath("test", "crds"))
+	}
 }
 
 // Start launches an API server with the CRDs installed and the platform namespace created.
 // It needs KUBEBUILDER_ASSETS, which `make test` sets.
-func Start(t testing.TB) *Env {
+func Start(t testing.TB, options ...Option) *Env {
 	t.Helper()
-	_, thisFile, _, _ := runtime.Caller(0)
-	repoRoot := filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "..")
 	environment := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join(repoRoot, "deploy", "chart", "gcp-in-k8s", "templates", "crds")},
+		CRDDirectoryPaths:     []string{repoPath("deploy", "chart", "gcp-in-k8s", "templates", "crds")},
 		ErrorIfCRDPathMissing: true,
+	}
+	for _, option := range options {
+		option(environment)
 	}
 	config, err := environment.Start()
 	if err != nil {
@@ -56,10 +85,13 @@ func Start(t testing.TB) *Env {
 	return &Env{Config: config, Client: kubeClient, Scheme: scheme}
 }
 
-// StartControllers runs the platform's reconcilers against the test API server until the test ends.
-func (e *Env) StartControllers(t testing.TB) {
+// StartControllers runs the platform's reconcilers against the test API server until the test
+// ends. The networking reconcilers run when the topology says the installation has a backend.
+func (e *Env) StartControllers(t testing.TB, topology compute.Topology) {
 	t.Helper()
-	manager, err := controller.NewManager(e.Config, controller.Options{Scheme: e.Scheme, AllowDuplicateNames: true})
+	manager, err := controller.NewManager(e.Config, controller.Options{
+		Scheme: e.Scheme, AllowDuplicateNames: true, Topology: topology, SecurityGroupSettle: SecurityGroupSettle,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,8 +19,8 @@ helm install gcp-in-k8s deploy/chart/gcp-in-k8s \
   --wait
 ```
 
-The chart installs four CustomResourceDefinitions (group `gcpk8s.dev`), the gateway, the
-controller, and a bootstrap Job.
+The chart installs eight CustomResourceDefinitions (group `gcpk8s.dev`), the gateway, the
+controller, a bootstrap Job and a ConfigMap holding the installation's configuration.
 
 ### Values
 
@@ -35,6 +35,14 @@ controller, and a bootstrap Job.
 | `exposure.ingress.tls.clusterIssuer` | `""` | cert-manager ClusterIssuer that issues the certificate. |
 | `exposure.httpRoute.parentRefs` | `[]` | Gateways the HTTPRoute attaches to. |
 | `bootstrap.enabled` | `true` | Create the platform administrator after install. |
+| `compute.regions` | `us-central1` with zone `us-central1-a` and `autoSubnetCidr` `10.128.0.0/20` | Regions and zones the Compute API exposes. They are names: every zone is this cluster. A zone is named `<region>-<suffix>`; `autoSubnetCidr` is the range an auto mode network gets in the region. |
+| `compute.reservedRanges` | `[]` | Ranges no subnetwork may overlap. Required with the network backend. |
+| `compute.quotas` | 15 networks, 100 subnetworks, 200 firewall rules, 10 routers | How many resources of each kind one project may hold. |
+| `networkBackend.enabled` | `false` | Back networks, subnetworks, firewall rules and Cloud NAT with Kube-OVN and Multus. See [Network backend](#network-backend). |
+| `networkBackend.externalSubnet` | `""` | Kube-OVN Subnet that Cloud NAT takes its addresses from. Empty: no Cloud NAT. |
+
+The chart refuses to render a configuration with no region, a region or zone listed twice, an
+invalid or overlapping range, or the network backend enabled without reserved ranges.
 
 `gateway.externalURL` must not change after the first key file is handed out: existing key
 files would point at the old token endpoint.
@@ -59,6 +67,63 @@ the Secret object itself, or the next upgrade issues a new key.
 If the key is lost: delete the `IAMServiceAccountKey` objects in namespace
 `gcp-platform-system`, delete the Secret, and run `helm upgrade` to get a fresh one.
 
+## Network backend
+
+Without a network backend the platform serves projects, IAM, regions and zones, and answers
+`501 UNIMPLEMENTED` on networks, subnetworks, firewall rules and routers. To serve them, the
+cluster must run, before `networkBackend.enabled` is set:
+
+- **Multus**, so that pods can have more than one interface.
+- **Kube-OVN in non-primary mode** (`cni.nonPrimaryCNI=true` in its chart), next to the
+  cluster's own CNI, which keeps the pod network. The platform is tested against Kube-OVN
+  `v1.17.2`.
+- For **Cloud NAT**, optional: Kube-OVN's VPC NAT gateway enabled, and an **external network**,
+  that is a Kube-OVN `Subnet` with free addresses that can reach outside the cluster, attached
+  through a `NetworkAttachmentDefinition` (Kube-OVN documents this as the external network of
+  a VPC gateway). Its name goes in `networkBackend.externalSubnet`. The attachment must be
+  **without an `ipam` section**: the platform creates its NAT gateways without a default
+  address (`noDefaultEIP`), and Kube-OVN leaves such a gateway in `ContainerCreating` when the
+  attachment asks it for one.
+
+Installing these is the job of whatever provisions the cluster, not of this chart. If the
+backend is enabled on a cluster that lacks its kinds, the controller refuses to start and its
+log names them.
+
+Then:
+
+```sh
+helm upgrade gcp-in-k8s deploy/chart/gcp-in-k8s --namespace gcp-in-k8s --reuse-values \
+  --set networkBackend.enabled=true \
+  --set networkBackend.externalSubnet=<external subnet> \
+  --set-json 'compute.reservedRanges=["<pod range>","<service range>","<node range>","<external range>"]'
+```
+
+`compute.reservedRanges` is required with the backend: name the pod and service ranges of the
+cluster, the range of its nodes and that of the external network. A pod or a NAT gateway attached
+to a subnetwork that overlaps one of them can no longer tell the two apart. The platform also
+refuses, on its own, a subnetwork that overlaps the external network it is configured with.
+
+**Hardening.** Tenants reach the platform through its API only and cannot create pods. Whoever
+else can create pods on the cluster is not held by project networks:
+
+- Multus lets a pod name an attachment of another namespace unless its `namespaceIsolation`
+  option is on.
+- Firewall rules apply to a pod only through the `port_security` and `security_groups`
+  annotations it carries (see [services/compute-networking.md](services/compute-networking.md)).
+  A pod attached without them is not firewalled, and one that names the security group of
+  another network joins it.
+
+If project networks must be closed to other users of the cluster, turn `namespaceIsolation` on
+and restrict, with an admission policy, who may set the `k8s.v1.cni.cncf.io/networks` annotation
+to an attachment of a `gcp-*` namespace or set those two annotations.
+
+**Disabling the backend again.** Delete the networks, subnetworks, firewall rules and routers of
+every project first. With the backend off nothing releases them, and their projects could no
+longer be deleted.
+
+What the API does and how it differs from Google Cloud is in
+[services/compute-networking.md](services/compute-networking.md).
+
 ## Using it
 
 See the [README](../README.md#use-it-with-gcloud-and-terraform) for the client configuration.
@@ -67,8 +132,8 @@ See the [README](../README.md#use-it-with-gcloud-and-terraform) for the client c
 
 | Component | Cluster access |
 |---|---|
-| gateway | reads and writes the platform's custom resources in every namespace; creates and reads its signing-key Secret |
-| controller | reads Projects; creates and deletes namespaces (it only deletes a namespace it owns); creates each project's initial IAM policy |
+| gateway | reads and writes the platform's custom resources in every namespace (the networking ones only with the network backend); creates and reads its signing-key Secret |
+| controller | reads Projects; creates and deletes namespaces (it only deletes a namespace it owns); creates each project's initial IAM policy. With the network backend: reads the networking resources, and creates, updates and deletes Kube-OVN objects and Multus attachments (it only changes those it made) |
 | bootstrap | creates the system project, the administrator account, its key and the admin Secret |
 
 All pods run as non-root with a read-only root filesystem and satisfy the `restricted` Pod
@@ -88,23 +153,23 @@ release or the Application does not delete them. To remove everything:
 ```sh
 kubectl delete projects.gcpk8s.dev --all        # removes every gcp-* namespace
 kubectl delete crd projects.gcpk8s.dev iamserviceaccounts.gcpk8s.dev \
-  iamserviceaccountkeys.gcpk8s.dev iampolicies.gcpk8s.dev
+  iamserviceaccountkeys.gcpk8s.dev iampolicies.gcpk8s.dev computenetworks.gcpk8s.dev \
+  computesubnetworks.gcpk8s.dev computefirewalls.gcpk8s.dev computerouters.gcpk8s.dev
 kubectl delete namespace gcp-in-k8s
 ```
 
 Delete the projects **before** uninstalling the chart: the controller is what removes their
-namespaces.
+namespaces and, with the network backend, what they hold in Kube-OVN.
 
 ## Prerequisites for the services to come
 
-This release provides projects, IAM and authentication only. The next services rely on
+This release provides projects, IAM, authentication and networking. The next services rely on
 operators that the cluster must already run; installing them is the job of whatever provisions
 the cluster, not of this chart:
 
 | Service | Needs |
 |---|---|
 | Compute Engine, Images | KubeVirt and CDI, hardware virtualization on the worker nodes, a default block StorageClass |
-| VPC, firewall rules | Multus and Kube-OVN as a secondary network |
 | Cloud SQL | CloudNativePG |
 | Pub/Sub | NATS with JetStream |
 | Load balancers | a `LoadBalancer` implementation (for example Cilium LB-IPAM with L2 announcements) and Gateway API |

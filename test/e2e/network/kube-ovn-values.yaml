@@ -1,0 +1,30 @@
+# Values of the Kube-OVN chart for the dataplane job of CI: non-primary mode next to the
+# cluster's own CNI, sized for a single small node. Not a recommendation for a real cluster.
+cni:
+  nonPrimaryCNI: true
+  # The cluster's own CNI keeps the pod network: Kube-OVN's configuration must sort after it.
+  configPriority: "90"
+central:
+  resources:
+    requests:
+      cpu: 50m
+ovsOvn:
+  resources:
+    requests:
+      cpu: 50m
+controller:
+  resources:
+    requests:
+      cpu: 50m
+agent:
+  resources:
+    requests:
+      cpu: 50m
+pinger:
+  resources:
+    requests:
+      cpu: 10m
+monitor:
+  resources:
+    requests:
+      cpu: 10m

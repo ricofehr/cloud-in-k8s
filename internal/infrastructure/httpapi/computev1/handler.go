@@ -1,0 +1,259 @@
+// Package computev1 serves the subset of the Compute Engine v1 REST API the platform
+// implements: regions and zones, VPC networks, subnetworks, firewall rules, routers and the
+// operations that track their changes.
+package computev1
+
+import (
+	"encoding/json"
+	"hash/fnv"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ricofehr/gcp-in-k8s/internal/application/compute"
+	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
+	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
+)
+
+// ServiceName is the path prefix and endpoint-override name of the API.
+const ServiceName = "compute"
+
+const (
+	apiVersion = "v1"
+	// DefaultWaitTimeout and DefaultWaitInterval bound the wait method of operations: clients
+	// call it in a loop, so it must hold the call while the operation runs.
+	DefaultWaitTimeout  = 20 * time.Second
+	DefaultWaitInterval = 500 * time.Millisecond
+	// maxWaitInterval caps the growing pause between two looks at a waited operation, and
+	// maxWaitsPerCaller the calls one caller may have held at a time.
+	maxWaitInterval   = 4 * time.Second
+	maxWaitsPerCaller = 8
+)
+
+// Handler serves Compute Engine v1.
+type Handler struct {
+	Compute *compute.Service
+	// ExternalURL is the public base URL of the gateway, without trailing slash.
+	ExternalURL string
+	// WaitTimeout and WaitInterval tune the wait method of operations; zero means the defaults.
+	WaitTimeout  time.Duration
+	WaitInterval time.Duration
+
+	waitMutex sync.Mutex
+	// waiting counts, per caller, the wait calls being held.
+	waiting map[string]int
+}
+
+type endpoint func(w http.ResponseWriter, r *http.Request) (any, error)
+
+// ServeHTTP routes a request whose path no longer carries the service prefix.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	handle := h.match(r)
+	if handle == nil {
+		httpapi.WriteUnmatchedWithReason(w, r, reason)
+		return
+	}
+	body, err := handle(w, r)
+	if err != nil {
+		httpapi.WriteErrorWithReason(w, r, err, reason)
+		return
+	}
+	httpapi.WriteJSON(w, http.StatusOK, body)
+}
+
+var reasons = map[apierror.Status]string{
+	apierror.InvalidArgument:    "invalid",
+	apierror.FailedPrecondition: "failedPrecondition",
+	apierror.Unauthenticated:    "required",
+	apierror.PermissionDenied:   "forbidden",
+	apierror.NotFound:           "notFound",
+	apierror.AlreadyExists:      "alreadyExists",
+	apierror.Aborted:            "conditionNotMet",
+	apierror.ResourceExhausted:  "quotaExceeded",
+	apierror.Internal:           "internalError",
+	apierror.Unimplemented:      "notImplemented",
+	apierror.Unavailable:        "backendError",
+}
+
+// reason gives the Compute reason of an error.
+func reason(err *apierror.Error) string {
+	if err.Reason != "" {
+		return err.Reason
+	}
+	return reasons[err.Status]
+}
+
+// scope is where a request addresses resources: a project and, for regional ones, a region.
+type scope struct {
+	project string
+	region  string
+}
+
+func (h *Handler) match(r *http.Request) endpoint {
+	segments, verb := httpapi.SplitPath(r.URL.Path)
+	if len(segments) < 4 || segments[0] != apiVersion || segments[1] != "projects" || verb != "" {
+		return nil
+	}
+	at, rest := scope{project: segments[2]}, segments[3:]
+	switch {
+	case rest[0] == "zones":
+		return h.matchZones(r.Method, at, rest[1:])
+	case rest[0] == "aggregated" && len(rest) == 2 && rest[1] == string(domain.Subnetworks) && r.Method == http.MethodGet:
+		return func(_ http.ResponseWriter, r *http.Request) (any, error) { return h.aggregatedSubnetworks(r, at) }
+	case rest[0] == "global" && len(rest) >= 2:
+		return h.matchCollection(r.Method, at, rest[1], rest[2:])
+	case rest[0] == "regions" && len(rest) <= 2:
+		return h.matchRegions(r.Method, at, rest[1:])
+	case rest[0] == "regions":
+		at.region = rest[1]
+		return h.matchCollection(r.Method, at, rest[2], rest[3:])
+	}
+	return nil
+}
+
+// matchCollection routes a call on a collection, on one of its resources (rest holds its name)
+// or on an action of a resource (rest holds its name and the action).
+func (h *Handler) matchCollection(method string, at scope, collection string, rest []string) endpoint {
+	regional := at.region != ""
+	switch {
+	case collection == "operations":
+		return h.matchOperations(method, at, rest)
+	case collection == string(domain.Networks) && !regional:
+		return h.matchNetworks(method, at, rest)
+	case collection == string(domain.Firewalls) && !regional:
+		return h.matchFirewalls(method, at, rest)
+	case collection == string(domain.Subnetworks) && regional:
+		return h.matchSubnetworks(method, at, rest)
+	case collection == string(domain.Routers) && regional:
+		return h.matchRouters(method, at, rest)
+	}
+	return nil
+}
+
+func unsupported(feature string) endpoint {
+	return func(http.ResponseWriter, *http.Request) (any, error) { return nil, httpapi.Unimplemented(feature) }
+}
+
+// projectURL is the selfLink of a project, the root of every other link.
+func (h *Handler) projectURL(project string) string {
+	return h.ExternalURL + "/" + ServiceName + "/" + apiVersion + "/projects/" + project
+}
+
+func (h *Handler) regionURL(project, region string) string {
+	return h.projectURL(project) + "/regions/" + region
+}
+
+// scopeURL is the link of a scope: a region, or the global scope of a project.
+func (h *Handler) scopeURL(at scope) string {
+	if at.region == "" {
+		return h.projectURL(at.project) + "/global"
+	}
+	return h.regionURL(at.project, at.region)
+}
+
+func (h *Handler) collectionURL(at scope, collection domain.Collection) string {
+	return h.scopeURL(at) + "/" + string(collection)
+}
+
+func (h *Handler) resourceURL(at scope, collection domain.Collection, name string) string {
+	return h.collectionURL(at, collection) + "/" + name
+}
+
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func formatID(id uint64) string { return strconv.FormatUint(id, 10) }
+
+// stableID derives the numeric id of something that has a name and no stored id.
+func stableID(name string) string {
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte(name))
+	return formatID(hash.Sum64() >> 1)
+}
+
+// list is the envelope of a Compute list response.
+type list[T any] struct {
+	Kind          string `json:"kind"`
+	ID            string `json:"id"`
+	Items         []T    `json:"items,omitempty"`
+	SelfLink      string `json:"selfLink"`
+	NextPageToken string `json:"nextPageToken,omitempty"`
+}
+
+// page renders one page of the collection at the given URL, whose items are ordered already.
+func page[D, T any](h *Handler, r *http.Request, kind, collectionURL string, items []D, render func(D) T) (any, error) {
+	selected, next, err := httpapi.PaginateBy(items, r.URL.Query(), "maxResults")
+	if err != nil {
+		return nil, err
+	}
+	rendered := make([]T, 0, len(selected))
+	for _, item := range selected {
+		rendered = append(rendered, render(item))
+	}
+	id := strings.TrimPrefix(collectionURL, h.ExternalURL+"/"+ServiceName+"/"+apiVersion+"/")
+	return list[T]{Kind: kind, ID: id, Items: rendered, SelfLink: collectionURL, NextPageToken: next}, nil
+}
+
+// fields is a JSON object whose keys tell which fields a request body states.
+type fields map[string]json.RawMessage
+
+func decodeFields(w http.ResponseWriter, r *http.Request) (fields, error) {
+	body := fields{}
+	if err := httpapi.DecodeJSON(w, r, &body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// read decodes a field into target when the body states it.
+func (f fields) read(name string, target any) error {
+	raw, stated := f[name]
+	if !stated || string(raw) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		return apierror.New(apierror.InvalidArgument, "field %q has an invalid value", name)
+	}
+	return nil
+}
+
+// refuse answers UNIMPLEMENTED when the body sets one of the named fields to something other
+// than the value that leaves the feature off.
+func (f fields) refuse(features map[string]string) error {
+	for name, feature := range features {
+		raw, stated := f[name]
+		if !stated {
+			continue
+		}
+		switch strings.TrimSpace(string(raw)) {
+		case "null", "false", `""`, "[]", "{}", "0":
+		default:
+			return httpapi.Unimplemented(feature)
+		}
+	}
+	return nil
+}
+
+// accept answers UNIMPLEMENTED when the body sets a field to a value other than those listed.
+func (f fields) accept(name, feature string, values ...string) error {
+	var stated string
+	if err := f.read(name, &stated); err != nil {
+		return err
+	}
+	if stated == "" {
+		return nil
+	}
+	for _, value := range values {
+		if stated == value {
+			return nil
+		}
+	}
+	return httpapi.Unimplemented(feature + " " + stated)
+}

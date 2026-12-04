@@ -5,6 +5,8 @@ IMAGE ?= gcp-in-k8s:dev
 CHART := deploy/chart/gcp-in-k8s
 CRD_DIR := $(CHART)/templates/crds
 API_PATHS := ./internal/infrastructure/kube/apis/...
+# CRDs are generated for the platform's own kinds only: the other packages mirror third-party kinds.
+CRD_PATHS := ./internal/infrastructure/kube/apis/v1alpha1/...
 ENVTEST_K8S_VERSION ?= 1.37.x
 CONTROLLER_GEN_VERSION ?= v0.23.0
 SETUP_ENVTEST_VERSION ?= release-0.25
@@ -14,7 +16,7 @@ CHART_URL := https://cloud.example.test
 CRD_SCHEMAS := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
 KUBECONFORM := kubeconform -strict -summary -skip CustomResourceDefinition -schema-location default -schema-location '$(CRD_SCHEMAS)'
 
-.PHONY: tools fmt lint generate test build image chart-lint e2e e2e-local
+.PHONY: tools fmt lint generate test build image chart-lint e2e e2e-local e2e-network
 
 tools: ## Install the code generators and the test API server binaries.
 	go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
@@ -29,7 +31,7 @@ lint: ## Run go vet and the linters, including the layering rules.
 
 generate: ## Regenerate deepcopy code and CRD manifests.
 	$(GOBIN)/controller-gen object paths=$(API_PATHS)
-	$(GOBIN)/controller-gen crd paths=$(API_PATHS) output:crd:dir=$(CRD_DIR)
+	$(GOBIN)/controller-gen crd paths=$(CRD_PATHS) output:crd:dir=$(CRD_DIR)
 
 test: ## Run unit and integration tests against a local test API server.
 	KUBEBUILDER_ASSETS="$$($(GOBIN)/setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -race ./...
@@ -40,14 +42,19 @@ build: ## Build the binary into bin/.
 image: ## Build the container image.
 	$(CONTAINER_TOOL) build -t $(IMAGE) .
 
-chart-lint: ## Lint the chart and validate its rendered manifests for both exposure modes.
+chart-lint: ## Lint the chart, validate its rendered manifests in every mode and check it refuses invalid values.
 	helm lint $(CHART) --set gateway.externalURL=$(CHART_URL)
 	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/ingress-values.yaml | $(KUBECONFORM)
 	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/httproute-values.yaml | $(KUBECONFORM)
+	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/network-values.yaml | $(KUBECONFORM)
+	test/chart/validation.sh $(CHART)
 	$(KUBECONFORM) deploy/argocd/application.yaml
 
 e2e: ## Run gcloud and Terraform against a gateway: make e2e GATEWAY_URL=... ADMIN_KEY_FILE=...
 	test/e2e/run.sh "$(GATEWAY_URL)" "$(ADMIN_KEY_FILE)"
+
+e2e-network: ## Check the network dataplane with probe pods on a cluster running Kube-OVN and Multus: make e2e-network GATEWAY_URL=... ADMIN_KEY_FILE=...
+	test/e2e/network/run.sh "$(GATEWAY_URL)" "$(ADMIN_KEY_FILE)"
 
 e2e-local: ## Run the same suite without a cluster, against an in-process gateway and a test API server.
 	KUBEBUILDER_ASSETS="$$($(GOBIN)/setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -tags e2e -count=1 -v ./test/e2e/...

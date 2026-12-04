@@ -15,6 +15,7 @@ type Verb string
 const (
 	VerbCreate Verb = "create"
 	VerbDelete Verb = "delete"
+	VerbUpdate Verb = "update"
 )
 
 // Ref identifies the target of an operation and the change applied to it.
@@ -25,6 +26,8 @@ type Ref struct {
 	Name      string `json:"n"`
 	// UID pins the operation to one incarnation of the target.
 	UID string `json:"u"`
+	// Generation is the version of the target an update produced; zero for other verbs.
+	Generation int64 `json:"g,omitempty"`
 }
 
 // Encode returns the opaque identifier of the operation.
@@ -45,7 +48,11 @@ func Decode(id string) (Ref, error) {
 	if err := json.Unmarshal(raw, &ref); err != nil {
 		return Ref{}, notFound
 	}
-	if (ref.Verb != VerbCreate && ref.Verb != VerbDelete) || ref.Kind == "" || ref.Name == "" || ref.UID == "" {
+	knownVerb := ref.Verb == VerbCreate || ref.Verb == VerbDelete || ref.Verb == VerbUpdate
+	if !knownVerb || ref.Kind == "" || ref.Name == "" || ref.UID == "" {
+		return Ref{}, notFound
+	}
+	if (ref.Verb == VerbUpdate) != (ref.Generation > 0) {
 		return Ref{}, notFound
 	}
 	return ref, nil
@@ -56,6 +63,8 @@ type Snapshot struct {
 	Exists bool
 	UID    string
 	Ready  bool
+	// ObservedGeneration is the newest version of the target the platform has acted on.
+	ObservedGeneration int64
 	// Failure is set when the platform gave up applying the change.
 	Failure *apierror.Error
 }
@@ -74,6 +83,10 @@ func Derive(ref Ref, target Snapshot) (State, error) {
 	}
 	if !sameIncarnation {
 		return State{}, apierror.New(apierror.NotFound, "operation not found")
+	}
+	if ref.Verb == VerbUpdate && target.ObservedGeneration < ref.Generation {
+		// Whatever the target reports still describes the version before the update.
+		return State{}, nil
 	}
 	if target.Failure != nil {
 		//nolint:nilerr // The failure is the outcome of the operation, not of polling it.

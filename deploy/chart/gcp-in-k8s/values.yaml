@@ -28,6 +28,36 @@ controller:
     limits:
       memory: 256Mi
 
+compute:
+  # Regions and zones the Compute API exposes. They are names: every zone maps to this cluster.
+  # A zone is named <region>-<suffix>. autoSubnetCidr is the range an auto mode network gets in
+  # the region; the default is the one Google gives us-central1.
+  regions:
+    - name: us-central1
+      zones:
+        - us-central1-a
+      autoSubnetCidr: 10.128.0.0/20
+  # Ranges no subnetwork may overlap: the pod and service ranges of the cluster, the range of its
+  # nodes and that of the external network. Required when the network backend is enabled: a pod
+  # or a NAT gateway attached to a subnetwork that overlaps them can no longer tell them apart.
+  reservedRanges: []
+  # How many resources of each kind one project may hold. Every network is a router in the
+  # cluster's shared network and every Cloud NAT takes an address from the external network,
+  # so these bound what one project can take from the others.
+  quotas:
+    networks: 15
+    subnetworks: 100
+    firewalls: 200
+    routers: 10
+
+networkBackend:
+  # Backs VPC networks, subnetworks, firewall rules and Cloud NAT with Kube-OVN (in non-primary
+  # mode) and Multus, which must be installed on the cluster first; see docs/install.md. When
+  # false, the Compute API serves regions and zones and answers UNIMPLEMENTED for the rest.
+  enabled: false
+  # Name of the Kube-OVN Subnet Cloud NAT takes its addresses from. Empty: no Cloud NAT.
+  externalSubnet: ""
+
 bootstrap:
   # Creates the platform administrator after install; its key file lands in the Secret
   # gcp-in-k8s-admin-key. Running it again never creates a second key.

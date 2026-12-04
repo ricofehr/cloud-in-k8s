@@ -17,11 +17,16 @@ const (
 // Paginate returns the page of items selected by the pageSize and pageToken query parameters,
 // and the token of the next page when one remains. Items must come in a stable order.
 func Paginate[T any](items []T, query url.Values) (page []T, nextPageToken string, err error) {
+	return PaginateBy(items, query, "pageSize")
+}
+
+// PaginateBy is Paginate for the APIs that name the page size parameter differently.
+func PaginateBy[T any](items []T, query url.Values, sizeParameter string) (page []T, nextPageToken string, err error) {
 	size := defaultPageSize
-	if raw := query.Get("pageSize"); raw != "" {
+	if raw := query.Get(sizeParameter); raw != "" {
 		size, err = strconv.Atoi(raw)
 		if err != nil || size < 0 {
-			return nil, "", apierror.New(apierror.InvalidArgument, "invalid pageSize %q", raw)
+			return nil, "", apierror.New(apierror.InvalidArgument, "invalid %s %q", sizeParameter, raw)
 		}
 		if size == 0 {
 			size = defaultPageSize

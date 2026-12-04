@@ -67,6 +67,10 @@ func externalURLFlag(flags *flag.FlagSet) *string {
 	return flags.String("external-url", "", "public base URL of the gateway, e.g. https://cloud.example.com")
 }
 
+func configFlag(flags *flag.FlagSet) *string {
+	return flags.String("config", "", "path of the installation's configuration file (regions, zones, network backend)")
+}
+
 func requireFlags(values map[string]string) error {
 	for name, value := range values {
 		if value == "" {
@@ -87,16 +91,20 @@ func newClient() (client.Client, error) {
 func runGateway(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("gateway", flag.ExitOnError)
 	listen := flags.String("listen", ":8080", "listen address")
-	namespace, externalURL := namespaceFlag(flags), externalURLFlag(flags)
+	namespace, externalURL, configPath := namespaceFlag(flags), externalURLFlag(flags), configFlag(flags)
 	_ = flags.Parse(args)
-	if err := requireFlags(map[string]string{"namespace": *namespace, "external-url": *externalURL}); err != nil {
+	if err := requireFlags(map[string]string{"namespace": *namespace, "external-url": *externalURL, "config": *configPath}); err != nil {
+		return err
+	}
+	topology, err := wiring.LoadTopology(*configPath)
+	if err != nil {
 		return err
 	}
 	kubeClient, err := newClient()
 	if err != nil {
 		return err
 	}
-	handler, err := wiring.NewGateway(ctx, kubeClient, wiring.Config{ExternalURL: *externalURL, Namespace: *namespace})
+	handler, err := wiring.NewGateway(ctx, kubeClient, wiring.Config{ExternalURL: *externalURL, Namespace: *namespace, Topology: topology})
 	if err != nil {
 		return err
 	}
@@ -121,9 +129,13 @@ func runController(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("controller", flag.ExitOnError)
 	healthAddress := flags.String("health-address", ":8081", "listen address of the health endpoints")
 	leaderElect := flags.Bool("leader-elect", true, "elect a leader among replicas")
-	namespace := namespaceFlag(flags)
+	namespace, configPath := namespaceFlag(flags), configFlag(flags)
 	_ = flags.Parse(args)
-	if err := requireFlags(map[string]string{"namespace": *namespace}); err != nil {
+	if err := requireFlags(map[string]string{"namespace": *namespace, "config": *configPath}); err != nil {
+		return err
+	}
+	topology, err := wiring.LoadTopology(*configPath)
+	if err != nil {
 		return err
 	}
 	restConfig, err := ctrl.GetConfig()
@@ -132,6 +144,7 @@ func runController(ctx context.Context, args []string) error {
 	}
 	manager, err := controller.NewManager(restConfig, controller.Options{
 		Scheme: kube.NewScheme(), Namespace: *namespace, HealthAddress: *healthAddress, LeaderElect: *leaderElect,
+		Topology: topology,
 	})
 	if err != nil {
 		return err

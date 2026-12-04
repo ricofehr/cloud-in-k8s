@@ -23,6 +23,14 @@ type errorDetail struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
 	Status  apierror.Status `json:"status"`
+	Errors  []errorItem     `json:"errors,omitempty"`
+}
+
+// errorItem is the per-error entry of the APIs that report a reason besides the status.
+type errorItem struct {
+	Message string `json:"message"`
+	Domain  string `json:"domain"`
+	Reason  string `json:"reason"`
 }
 
 // WriteJSON sends a JSON response.
@@ -36,20 +44,33 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 // WriteError sends a Google-style error body. The cause of a server-side failure is logged and
 // never sent.
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
+	WriteErrorWithReason(w, r, err, nil)
+}
+
+// WriteErrorWithReason sends a Google-style error body that also carries the reason of the
+// failure, for the APIs whose clients read one. A nil reasonOf sends none.
+func WriteErrorWithReason(w http.ResponseWriter, r *http.Request, err error, reasonOf func(*apierror.Error) string) {
 	apiErr := apierror.From(err)
 	if apiErr.Status.HTTPCode() >= http.StatusInternalServerError {
 		slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "status", apiErr.Status, "cause", err)
 	}
-	WriteJSON(w, apiErr.Status.HTTPCode(), errorBody{Error: errorDetail{
-		Code: apiErr.Status.HTTPCode(), Message: apiErr.Message, Status: apiErr.Status,
-	}})
+	detail := errorDetail{Code: apiErr.Status.HTTPCode(), Message: apiErr.Message, Status: apiErr.Status}
+	if reasonOf != nil {
+		detail.Errors = []errorItem{{Message: apiErr.Message, Domain: "global", Reason: reasonOf(apiErr)}}
+	}
+	WriteJSON(w, apiErr.Status.HTTPCode(), errorBody{Error: detail})
 }
 
 // WriteUnmatched answers a call to a path or method the platform does not know. The log record
 // is how missing client calls are found.
 func WriteUnmatched(w http.ResponseWriter, r *http.Request) {
+	WriteUnmatchedWithReason(w, r, nil)
+}
+
+// WriteUnmatchedWithReason is WriteUnmatched for the APIs whose errors carry a reason.
+func WriteUnmatchedWithReason(w http.ResponseWriter, r *http.Request, reasonOf func(*apierror.Error) string) {
 	slog.WarnContext(r.Context(), "unmatched route", "method", r.Method, "path", r.URL.Path)
-	WriteError(w, r, apierror.New(apierror.NotFound, "no method matches %s %s", r.Method, r.URL.Path))
+	WriteErrorWithReason(w, r, apierror.New(apierror.NotFound, "no method matches %s %s", r.Method, r.URL.Path), reasonOf)
 }
 
 // Unimplemented builds the error for a feature that exists at Google and not here.

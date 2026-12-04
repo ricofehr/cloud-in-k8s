@@ -4,7 +4,9 @@ package wiring
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -12,9 +14,12 @@ import (
 
 	"github.com/ricofehr/gcp-in-k8s/internal/application/auth"
 	"github.com/ricofehr/gcp-in-k8s/internal/application/bootstrap"
+	appcompute "github.com/ricofehr/gcp-in-k8s/internal/application/compute"
 	appiam "github.com/ricofehr/gcp-in-k8s/internal/application/iam"
 	"github.com/ricofehr/gcp-in-k8s/internal/application/resourcemanager"
+	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi/computev1"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi/crmv1"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi/iamv1"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
@@ -33,6 +38,40 @@ type Config struct {
 	ExternalURL string
 	// Namespace is the namespace the platform runs in.
 	Namespace string
+	// Topology is the locations the installation exposes and how its networks are backed.
+	Topology compute.Topology
+}
+
+// LoadTopology reads the installation's configuration file.
+func LoadTopology(path string) (compute.Topology, error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // G304: the path comes from the operator's command line.
+	if err != nil {
+		return compute.Topology{}, fmt.Errorf("read the configuration file: %w", err)
+	}
+	topology, err := compute.ParseTopology(raw)
+	if err != nil {
+		return compute.Topology{}, fmt.Errorf("configuration file %s: %w", path, err)
+	}
+	return topology, nil
+}
+
+const networkBackendMissing = "this installation has no network backend: networks, subnetworks, firewall rules and routers"
+
+// newCompute builds the Compute use cases. Without a network backend the networking
+// collections answer UNIMPLEMENTED, and regions and zones are still served.
+func newCompute(kubeClient client.Client, topology compute.Topology, authorizer appcompute.Authorizer) *appcompute.Service {
+	service := &appcompute.Service{
+		Topology: topology, Authorizer: authorizer, NewID: appcompute.RandomID,
+		Networks:    store.Unavailable[compute.Network]{Reason: networkBackendMissing},
+		Subnetworks: store.Unavailable[compute.Subnetwork]{Reason: networkBackendMissing},
+		Firewalls:   store.Unavailable[compute.Firewall]{Reason: networkBackendMissing},
+		Routers:     store.Unavailable[compute.Router]{Reason: networkBackendMissing},
+	}
+	if topology.NetworkBackend {
+		service.Networks, service.Subnetworks = store.NewNetworks(kubeClient), store.NewSubnetworks(kubeClient)
+		service.Firewalls, service.Routers = store.NewFirewalls(kubeClient), store.NewRouters(kubeClient)
+	}
+	return service
 }
 
 type stores struct {
@@ -93,6 +132,9 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 		Services: map[string]http.Handler{
 			iamv1.ServiceName: &iamv1.Handler{IAM: iamService},
 			crmv1.ServiceName: &crmv1.Handler{Projects: projects, IAM: iamService},
+			computev1.ServiceName: &computev1.Handler{
+				Compute: newCompute(kubeClient, config.Topology, iamService.Authorizer), ExternalURL: externalURL,
+			},
 		},
 		Authenticator: authentication,
 		Ready:         ClusterReachable(kubeClient),

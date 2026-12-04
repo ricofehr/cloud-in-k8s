@@ -1,0 +1,219 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"net/netip"
+	"slices"
+	"strconv"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubeovn"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/nad"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+)
+
+const (
+	cniVersion      = "0.3.1"
+	cniType         = "kube-ovn"
+	cniServerSocket = "/run/openvswitch/kube-ovn-daemon.sock"
+	// providerSuffix ends the provider name that ties a subnet to its attachment.
+	providerSuffix = ".ovn"
+)
+
+func formatID(id uint64) string { return strconv.FormatUint(id, 10) }
+
+// SubnetworkReconciler gives each ComputeSubnetwork a subnet in the VPC of its network, and
+// the attachment through which pods get an interface on it.
+type SubnetworkReconciler struct {
+	Client client.Client
+	// ExternalSubnet names the cluster network NAT addresses come from; empty when there is none.
+	ExternalSubnet string
+}
+
+// SetupWithManager registers the reconciler.
+func (r *SubnetworkReconciler) SetupWithManager(manager ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(manager).
+		For(&v1alpha1.ComputeSubnetwork{}).
+		Owns(&nad.NetworkAttachmentDefinition{}).
+		Watches(&kubeovn.Subnet{}, handler.EnqueueRequestsFromMapFunc(ownerRequest("ComputeSubnetwork"))).
+		Watches(&v1alpha1.ComputeNetwork{}, handler.EnqueueRequestsFromMapFunc(r.subnetworksOf)).
+		Complete(r)
+}
+
+// subnetworksOf maps a network to its subnetworks, which wait for its VPC.
+func (r *SubnetworkReconciler) subnetworksOf(ctx context.Context, network client.Object) []reconcile.Request {
+	subnetworks := &v1alpha1.ComputeSubnetworkList{}
+	if err := r.Client.List(ctx, subnetworks, client.InNamespace(network.GetNamespace())); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range subnetworks.Items {
+		if subnetworks.Items[i].Spec.Network == network.GetName() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&subnetworks.Items[i])})
+		}
+	}
+	return requests
+}
+
+// Reconcile drives one subnetwork towards its desired state.
+func (r *SubnetworkReconciler) Reconcile(ctx context.Context, request ctrl.Request) (ctrl.Result, error) {
+	subnetwork := &v1alpha1.ComputeSubnetwork{}
+	if err := r.Client.Get(ctx, request.NamespacedName, subnetwork); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !subnetwork.DeletionTimestamp.IsZero() {
+		return r.finalize(ctx, subnetwork)
+	}
+	if controllerutil.AddFinalizer(subnetwork, computeFinalizer) {
+		if err := r.Client.Update(ctx, subnetwork); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	waitingFor, err := r.provision(ctx, subnetwork)
+	retryAfter, err := settle(subnetwork, waitingFor, err)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.Client.Status().Update(ctx, subnetwork); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: retryAfter}, nil
+}
+
+func attachmentConfig(provider string) string {
+	// Marshalling a map of strings cannot fail.
+	config, _ := json.Marshal(map[string]string{
+		"cniVersion": cniVersion, "type": cniType, "server_socket": cniServerSocket, "provider": provider,
+	})
+	return string(config)
+}
+
+// provision creates what the subnetwork needs and reports what it is still waiting for.
+func (r *SubnetworkReconciler) provision(ctx context.Context, subnetwork *v1alpha1.ComputeSubnetwork) (waitingFor string, err error) {
+	network := &v1alpha1.ComputeNetwork{}
+	networkKey := client.ObjectKey{Namespace: subnetwork.Namespace, Name: subnetwork.Spec.Network}
+	if err := r.Client.Get(ctx, networkKey, network); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", failf("network %q does not exist", subnetwork.Spec.Network)
+		}
+		return "", err
+	}
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: backendName(network)}, &kubeovn.Vpc{}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "the VPC of network " + network.Name, nil
+		}
+		return "", err
+	}
+	ipRange, err := netip.ParsePrefix(subnetwork.Spec.IPCIDRRange)
+	if err != nil {
+		return "", failf("range %q is not a valid CIDR block", subnetwork.Spec.IPCIDRRange)
+	}
+	if err := r.checkExternalOverlap(ctx, ipRange); err != nil {
+		return "", err
+	}
+	name := backendName(subnetwork)
+	provider := name + "." + subnetwork.Namespace + providerSuffix
+
+	attachment := &nad.NetworkAttachmentDefinition{ObjectMeta: metav1.ObjectMeta{Namespace: subnetwork.Namespace, Name: name}}
+	var ownershipErr error
+	err = ensure(ctx, r.Client, subnetwork, attachment, func() {
+		attachment.Spec.Config = attachmentConfig(provider)
+		ownershipErr = controllerutil.SetControllerReference(subnetwork, attachment, r.Client.Scheme())
+	})
+	if err != nil || ownershipErr != nil {
+		return "", firstError(err, ownershipErr)
+	}
+
+	reserved := make([]string, 0, 3)
+	for _, address := range compute.ReservedAddresses(ipRange) {
+		reserved = append(reserved, address.String())
+	}
+	subnet := &kubeovn.Subnet{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	err = ensure(ctx, r.Client, subnetwork, subnet, func() {
+		subnet.Spec.Vpc, subnet.Spec.Protocol, subnet.Spec.Provider = backendName(network), kubeovn.ProtocolIPv4, provider
+		subnet.Spec.CIDRBlock, subnet.Spec.Gateway = ipRange.String(), reserved[0]
+		// The backend rewrites this list in its own form (order, ranges): it is only touched
+		// while one of the platform's addresses is missing from it.
+		if !containsAll(subnet.Spec.ExcludeIPs, reserved) {
+			subnet.Spec.ExcludeIPs = reserved
+		}
+	})
+	if err != nil {
+		return "", err
+	}
+	subnetwork.Status.Attachment = name
+	subnetwork.Status.AddressesInUse = int32(subnet.Status.V4UsingIPs) //nolint:gosec // A subnetwork holds far fewer addresses than an int32.
+	for _, condition := range subnet.Status.Conditions {
+		switch {
+		case condition.Type == kubeovn.ConditionValidated && condition.Status == kubeovn.ConditionFalse:
+			return "", failf("the backend refused the subnet: %s", condition.Message)
+		case condition.Type == kubeovn.ConditionReady && condition.Status == kubeovn.ConditionTrue:
+			return "", nil
+		}
+	}
+	return "the subnet", nil
+}
+
+// checkExternalOverlap refuses a range that overlaps the external network: a NAT gateway sits
+// on both, and could no longer tell them apart.
+func (r *SubnetworkReconciler) checkExternalOverlap(ctx context.Context, ipRange netip.Prefix) error {
+	if r.ExternalSubnet == "" {
+		return nil
+	}
+	external := &kubeovn.Subnet{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: r.ExternalSubnet}, external); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	externalRange, err := netip.ParsePrefix(external.Spec.CIDRBlock)
+	if err == nil && externalRange.Overlaps(ipRange) {
+		return failf("range %s overlaps the external network of the installation, %s", ipRange, externalRange)
+	}
+	return nil
+}
+
+func containsAll(list, wanted []string) bool {
+	for _, item := range wanted {
+		if !slices.Contains(list, item) {
+			return false
+		}
+	}
+	return true
+}
+
+func firstError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// finalize removes the subnet and the attachment of a subnetwork.
+func (r *SubnetworkReconciler) finalize(ctx context.Context, subnetwork *v1alpha1.ComputeSubnetwork) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(subnetwork, computeFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	subnetGone, err := removeOwned(ctx, r.Client, subnetwork, &kubeovn.SubnetList{}, nil)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !subnetGone {
+		return ctrl.Result{RequeueAfter: backendRecheck}, nil
+	}
+	attachments := &nad.NetworkAttachmentDefinitionList{}
+	if _, err := removeOwned(ctx, r.Client, subnetwork, attachments, nil); err != nil {
+		return ctrl.Result{}, err
+	}
+	controllerutil.RemoveFinalizer(subnetwork, computeFinalizer)
+	return ctrl.Result{}, r.Client.Update(ctx, subnetwork)
+}
