@@ -1,0 +1,71 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: iampolicies.gcpk8s.dev
+spec:
+  group: gcpk8s.dev
+  names:
+    kind: IAMPolicy
+    listKind: IAMPolicyList
+    plural: iampolicies
+    singular: iampolicy
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: IAMPolicy is the IAM policy of a project, or of the platform
+          when it lives in the platform namespace.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: IAMPolicySpec is the content of an IAM policy.
+            properties:
+              bindings:
+                items:
+                  description: PolicyBinding grants one role to a list of members.
+                  properties:
+                    members:
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    role:
+                      type: string
+                  required:
+                  - role
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              memberIds:
+                additionalProperties:
+                  type: string
+                description: |-
+                  MemberIDs maps each "serviceAccount:" member to the unique id of the account the bindings
+                  were granted to. A member without an entry matches nobody.
+                type: object
+            type: object
+        type: object
+    served: true
+    storage: true

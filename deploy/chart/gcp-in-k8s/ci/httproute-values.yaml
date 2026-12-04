@@ -1,0 +1,8 @@
+gateway:
+  externalURL: https://cloud.example.test
+exposure:
+  type: httpRoute
+  httpRoute:
+    parentRefs:
+      - name: public
+        namespace: gateway-system

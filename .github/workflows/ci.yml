@@ -1,0 +1,149 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOLANGCI_LINT_VERSION: v2.15.0
+  KUBECONFORM_VERSION: v0.8.0
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  checks:
+    name: lint, tests and chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          install-only: true
+      - name: Install generators and validators
+        run: |
+          make tools
+          go install "github.com/yannh/kubeconform/cmd/kubeconform@${KUBECONFORM_VERSION}"
+      - name: Formatting
+        run: |
+          golangci-lint fmt --diff
+      - name: Generated code is up to date
+        run: |
+          make generate
+          git diff --exit-code
+      - name: Lint
+        run: make lint
+      - name: Shell scripts
+        run: shellcheck test/e2e/run.sh
+      - name: Tests
+        run: make test
+      - name: Chart
+        run: make chart-lint
+
+  e2e:
+    name: gcloud and Terraform against kind
+    runs-on: ubuntu-latest
+    env:
+      NAMESPACE: gcp-in-k8s
+      GATEWAY_URL: http://127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+      - name: Validate the Terraform configuration
+        run: |
+          terraform -chdir=test/e2e/terraform init -backend=false -input=false
+          terraform -chdir=test/e2e/terraform validate
+      - name: Build the image
+        run: docker build -t "${IMAGE}:${GITHUB_SHA}" .
+      - name: Create the cluster and load the image
+        run: |
+          kind create cluster --wait 120s
+          kind load docker-image "${IMAGE}:${GITHUB_SHA}"
+          kubectl create namespace "${NAMESPACE}"
+          kubectl label namespace "${NAMESPACE}" pod-security.kubernetes.io/enforce=restricted
+      - name: Install the chart
+        run: |
+          helm install gcp-in-k8s deploy/chart/gcp-in-k8s \
+            --namespace "${NAMESPACE}" \
+            --set image.repository="${IMAGE}" \
+            --set image.tag="${GITHUB_SHA}" \
+            --set image.pullPolicy=Never \
+            --set gateway.externalURL="${GATEWAY_URL}" \
+            --wait --timeout 5m
+      - name: Run the end-to-end suite
+        run: |
+          kubectl -n "${NAMESPACE}" get secret gcp-in-k8s-admin-key -o jsonpath='{.data.key\.json}' \
+            | base64 --decode > "${RUNNER_TEMP}/admin.json"
+          kubectl -n "${NAMESPACE}" port-forward service/gcp-in-k8s-gateway 8080:80 > /dev/null &
+          timeout 60 bash -c 'until curl --silent --fail "${GATEWAY_URL}/readyz" > /dev/null; do sleep 1; done'
+          export GATEWAY_LOG_CMD="kubectl -n ${NAMESPACE} logs --selector app.kubernetes.io/component=gateway --tail=-1"
+          make e2e GATEWAY_URL="${GATEWAY_URL}" ADMIN_KEY_FILE="${RUNNER_TEMP}/admin.json"
+      - name: Upgrade keeps state and the administrator key
+        env:
+          CLOUDSDK_CORE_DISABLE_PROMPTS: "1"
+          CLOUDSDK_API_ENDPOINT_OVERRIDES_IAM: http://127.0.0.1:8080/iam/
+          CLOUDSDK_API_ENDPOINT_OVERRIDES_CLOUDRESOURCEMANAGER: http://127.0.0.1:8080/cloudresourcemanager/
+          SURVIVOR: survivor@upgrade-check.iam.gserviceaccount.com
+        run: |
+          export CLOUDSDK_CONFIG="${RUNNER_TEMP}/gcloud-upgrade"
+          gcloud auth activate-service-account --key-file="${RUNNER_TEMP}/admin.json"
+          gcloud projects create upgrade-check --no-enable-cloud-apis
+          gcloud iam service-accounts create survivor --project=upgrade-check
+          before="$(kubectl -n "${NAMESPACE}" get secret gcp-in-k8s-admin-key -o jsonpath='{.metadata.uid}')"
+
+          helm upgrade gcp-in-k8s deploy/chart/gcp-in-k8s --namespace "${NAMESPACE}" --reuse-values --wait --timeout 5m
+          # The same chart changes no pod: restart them, so that the state is read back by new processes.
+          kubectl -n "${NAMESPACE}" rollout restart deployment
+          kubectl -n "${NAMESPACE}" rollout status deployment/gcp-in-k8s-gateway --timeout 120s
+          kubectl -n "${NAMESPACE}" rollout status deployment/gcp-in-k8s-controller --timeout 120s
+          pkill -f 'kubectl.*port-forward' || true
+          kubectl -n "${NAMESPACE}" port-forward service/gcp-in-k8s-gateway 8080:80 > /dev/null &
+          timeout 60 bash -c 'until curl --silent --fail "${GATEWAY_URL}/readyz" > /dev/null; do sleep 1; done'
+
+          test "$(gcloud projects describe upgrade-check --format='value(lifecycleState)')" = ACTIVE
+          test "$(gcloud iam service-accounts describe "${SURVIVOR}" --format='value(email)')" = "${SURVIVOR}"
+          after="$(kubectl -n "${NAMESPACE}" get secret gcp-in-k8s-admin-key -o jsonpath='{.metadata.uid}')"
+          test "${before}" = "${after}"
+          test "$(kubectl get iamserviceaccountkeys -n gcp-platform-system -o name | wc -l)" -eq 1
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get pods,jobs --all-namespaces
+          kubectl -n "${NAMESPACE}" describe pods
+          kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=gcp-in-k8s --tail=200 --prefix
+
+  publish:
+    name: publish the image
+    if: github.event_name == 'push'
+    needs: [checks, e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and push
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin <<<"${REGISTRY_TOKEN}"
+          docker build -t "${IMAGE}:${GITHUB_SHA}" .
+          docker push "${IMAGE}:${GITHUB_SHA}"

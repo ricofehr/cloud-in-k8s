@@ -1,0 +1,148 @@
+{{- $labels := include "gcp-in-k8s.labels" . }}
+{{- range $component := list "gateway" "controller" "bootstrap" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $.Release.Name }}-{{ $component }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $.Release.Name }}-{{ $component }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $.Release.Name }}-{{ $component }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $.Release.Name }}-{{ $component }}
+    namespace: {{ $.Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $.Release.Name }}-{{ $component }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $.Release.Name }}-{{ $component }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $.Release.Name }}-{{ $component }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+---
+# The gateway reads and writes the platform's resources in every project namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-gateway
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["projects", "iamserviceaccounts", "iamserviceaccountkeys"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["iampolicies"]
+    verbs: ["get", "update"]
+---
+# It creates the token signing key on first start, then only reads it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["gcp-in-k8s-signing-key"]
+    verbs: ["get"]
+---
+# The controller turns Projects into namespaces. It only ever deletes a namespace it owns.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["projects"]
+    verbs: ["get", "list", "watch", "update"]
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["projects/status"]
+    verbs: ["update"]
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["projects/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["iampolicies"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+# The bootstrap creates the system project and its administrator account and key.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-bootstrap
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["projects", "iamserviceaccounts"]
+    verbs: ["get", "create"]
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["iamserviceaccountkeys"]
+    verbs: ["get", "list", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-bootstrap
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["iampolicies"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["gcp-in-k8s-admin-key"]
+    verbs: ["get"]

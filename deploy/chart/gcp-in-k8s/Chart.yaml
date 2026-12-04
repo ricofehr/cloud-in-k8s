@@ -1,0 +1,7 @@
+apiVersion: v2
+name: gcp-in-k8s
+description: A Google Cloud compatible API on top of Kubernetes - gateway, controllers and CRDs
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.30.0-0"
