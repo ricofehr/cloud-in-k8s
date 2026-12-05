@@ -64,6 +64,7 @@ func TestRoleCatalogue(t *testing.T) {
 		"roles/iam.serviceAccountKeyAdmin", "roles/iam.serviceAccountUser",
 		"roles/resourcemanager.projectIamAdmin", "roles/resourcemanager.projectCreator",
 		"roles/compute.networkAdmin", "roles/compute.securityAdmin", "roles/compute.networkViewer",
+		"roles/compute.storageAdmin",
 	}
 	for _, name := range required {
 		role, ok := LookupRole(name)
@@ -215,5 +216,33 @@ func TestGranted(t *testing.T) {
 	}
 	if got := Granted(bobID, []string{PermServiceAccountsGet}, policy); got == nil || len(got) != 0 {
 		t.Errorf("want an empty, non-nil list, got %v", got)
+	}
+}
+
+func TestComputeStorageRole(t *testing.T) {
+	holds := func(roleName, permission string) bool {
+		role, _ := LookupRole(roleName)
+		return slices.Contains(role.Permissions, permission)
+	}
+	all := slices.Concat(computeDisks, computeCatalogRead, []string{PermImagesUseReadOnly})
+	for _, permission := range all {
+		for _, role := range []string{"roles/owner", "roles/editor", "roles/compute.storageAdmin"} {
+			if !holds(role, permission) {
+				t.Errorf("%s lacks %s", role, permission)
+			}
+		}
+		if holds("roles/viewer", permission) != isRead(permission) {
+			t.Errorf("viewer: unexpected grant state of %s", permission)
+		}
+	}
+	storageAdmin, _ := LookupRole("roles/compute.storageAdmin")
+	want := slices.Concat(computeLocationRead, all, []string{PermProjectsGet})
+	if len(storageAdmin.Permissions) != len(want) {
+		t.Errorf("storageAdmin holds %d permissions, want %d", len(storageAdmin.Permissions), len(want))
+	}
+	for _, permission := range []string{PermNetworksCreate, PermNetworksGet, PermFirewallsList} {
+		if holds("roles/compute.storageAdmin", permission) {
+			t.Errorf("storageAdmin holds %s", permission)
+		}
 	}
 }

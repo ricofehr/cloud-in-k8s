@@ -38,7 +38,8 @@ type Config struct {
 	ExternalURL string
 	// Namespace is the namespace the platform runs in.
 	Namespace string
-	// Topology is the locations the installation exposes and how its networks are backed.
+	// Topology is the locations and the catalogue the installation exposes, and how its networks
+	// and disks are backed.
 	Topology compute.Topology
 }
 
@@ -57,19 +58,28 @@ func LoadTopology(path string) (compute.Topology, error) {
 
 const networkBackendMissing = "this installation has no network backend: networks, subnetworks, firewall rules and routers"
 
+const computeBackendMissing = "this installation has no compute backend: disks"
+
 // newCompute builds the Compute use cases. Without a network backend the networking
-// collections answer UNIMPLEMENTED, and regions and zones are still served.
-func newCompute(kubeClient client.Client, topology compute.Topology, authorizer appcompute.Authorizer) *appcompute.Service {
+// collections answer UNIMPLEMENTED, without a compute backend so do disks and the catalogues;
+// regions and zones are always served.
+func newCompute(kubeClient client.Client, config Config, authorizer appcompute.Authorizer) *appcompute.Service {
+	topology := config.Topology
 	service := &appcompute.Service{
 		Topology: topology, Authorizer: authorizer, NewID: appcompute.RandomID,
 		Networks:    store.Unavailable[compute.Network]{Reason: networkBackendMissing},
 		Subnetworks: store.Unavailable[compute.Subnetwork]{Reason: networkBackendMissing},
 		Firewalls:   store.Unavailable[compute.Firewall]{Reason: networkBackendMissing},
 		Routers:     store.Unavailable[compute.Router]{Reason: networkBackendMissing},
+		Disks:       store.Unavailable[compute.Disk]{Reason: computeBackendMissing},
+		Images:      &store.Images{Client: kubeClient, Namespace: config.Namespace},
 	}
 	if topology.NetworkBackend {
 		service.Networks, service.Subnetworks = store.NewNetworks(kubeClient), store.NewSubnetworks(kubeClient)
 		service.Firewalls, service.Routers = store.NewFirewalls(kubeClient), store.NewRouters(kubeClient)
+	}
+	if topology.Catalog.Enabled {
+		service.Disks = store.NewDisks(kubeClient)
 	}
 	return service
 }
@@ -128,6 +138,8 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 		// The platform's own namespace must never double as a project's.
 		projects.ReservedIDs = []string{shadowed}
 	}
+	// An image project is not a project anyone holds: its id cannot be taken by one.
+	projects.ReservedIDs = append(projects.ReservedIDs, config.Topology.Catalog.ImageProjects()...)
 	description, err := httpapi.OpenAPI(apiTitle, apiVersion, Routes())
 	if err != nil {
 		return nil, err
@@ -137,7 +149,7 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 			iamv1.ServiceName: &iamv1.Handler{IAM: iamService},
 			crmv1.ServiceName: &crmv1.Handler{Projects: projects, IAM: iamService},
 			computev1.ServiceName: &computev1.Handler{
-				Compute: newCompute(kubeClient, config.Topology, iamService.Authorizer), ExternalURL: externalURL,
+				Compute: newCompute(kubeClient, config, iamService.Authorizer), ExternalURL: externalURL,
 			},
 		},
 		Authenticator: authentication,

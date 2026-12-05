@@ -32,10 +32,13 @@ type Quotas struct {
 	Subnetworks int
 	Firewalls   int
 	Routers     int
+	Disks       int
+	// DiskSizeGB bounds the total size of the disks of a project.
+	DiskSizeGB int
 }
 
 // DefaultQuotas are the quotas of an installation that sets none.
-var DefaultQuotas = Quotas{Networks: 15, Subnetworks: 100, Firewalls: 200, Routers: 10}
+var DefaultQuotas = Quotas{Networks: 15, Subnetworks: 100, Firewalls: 200, Routers: 10, Disks: 100, DiskSizeGB: 500}
 
 // orDefaults replaces the quotas left at zero by their defaults.
 func (q Quotas) orDefaults() Quotas {
@@ -48,6 +51,7 @@ func (q Quotas) orDefaults() Quotas {
 	return Quotas{
 		Networks: pick(q.Networks, DefaultQuotas.Networks), Subnetworks: pick(q.Subnetworks, DefaultQuotas.Subnetworks),
 		Firewalls: pick(q.Firewalls, DefaultQuotas.Firewalls), Routers: pick(q.Routers, DefaultQuotas.Routers),
+		Disks: pick(q.Disks, DefaultQuotas.Disks), DiskSizeGB: pick(q.DiskSizeGB, DefaultQuotas.DiskSizeGB),
 	}
 }
 
@@ -71,6 +75,8 @@ type Topology struct {
 	ExternalSubnet string
 	// Quotas are the per-project quotas as configured; read them through EffectiveQuotas.
 	Quotas Quotas
+	// Catalog holds the machine types, disk types and images, and the compute backend switch.
+	Catalog Catalog
 }
 
 // EffectiveQuotas returns the per-project quotas, defaults applied.
@@ -92,7 +98,61 @@ type topologyFile struct {
 		Subnetworks int `json:"subnetworks"`
 		Firewalls   int `json:"firewalls"`
 		Routers     int `json:"routers"`
+		Disks       int `json:"disks"`
+		DiskSizeGB  int `json:"totalDiskSizeGb"`
 	} `json:"quotas"`
+	ComputeBackend struct {
+		Enabled bool `json:"enabled"`
+	} `json:"computeBackend"`
+	MachineTypes []struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		CPUs        int    `json:"guestCpus"`
+		MemoryMB    int    `json:"memoryMb"`
+		SharedCPU   bool   `json:"sharedCpu"`
+	} `json:"machineTypes"`
+	DiskTypes []struct {
+		Name         string `json:"name"`
+		Description  string `json:"description"`
+		StorageClass string `json:"storageClass"`
+		Expandable   bool   `json:"expandable"`
+	} `json:"diskTypes"`
+	Images []struct {
+		Project      string `json:"project"`
+		Name         string `json:"name"`
+		Family       string `json:"family"`
+		Description  string `json:"description"`
+		Architecture string `json:"architecture"`
+		SizeGB       int64  `json:"diskSizeGb"`
+		URL          string `json:"url"`
+		Checksum     string `json:"checksum"`
+	} `json:"images"`
+	MaxDiskSizeGB int64 `json:"maxDiskSizeGb"`
+}
+
+func (f topologyFile) catalog() Catalog {
+	catalog := Catalog{Enabled: f.ComputeBackend.Enabled, MaxDiskSizeGB: f.MaxDiskSizeGB}
+	for _, m := range f.MachineTypes {
+		catalog.MachineTypes = append(catalog.MachineTypes, MachineType{
+			Name: m.Name, Description: m.Description, CPUs: m.CPUs, MemoryMB: m.MemoryMB, SharedCPU: m.SharedCPU,
+		})
+	}
+	for _, d := range f.DiskTypes {
+		catalog.DiskTypes = append(catalog.DiskTypes, DiskType{
+			Name: d.Name, Description: d.Description, StorageClass: d.StorageClass, Expandable: d.Expandable,
+		})
+	}
+	for _, i := range f.Images {
+		architecture := i.Architecture
+		if architecture == "" {
+			architecture = ArchitectureX86
+		}
+		catalog.Images = append(catalog.Images, Image{
+			Project: i.Project, Name: i.Name, Family: i.Family, Description: i.Description,
+			Architecture: architecture, SizeGB: i.SizeGB, URL: i.URL, Checksum: i.Checksum,
+		})
+	}
+	return catalog
 }
 
 // ParseTopology reads and validates the JSON configuration of an installation.
@@ -106,7 +166,9 @@ func ParseTopology(raw []byte) (Topology, error) {
 		Quotas: Quotas{
 			Networks: file.Quotas.Networks, Subnetworks: file.Quotas.Subnetworks,
 			Firewalls: file.Quotas.Firewalls, Routers: file.Quotas.Routers,
+			Disks: file.Quotas.Disks, DiskSizeGB: file.Quotas.DiskSizeGB,
 		},
+		Catalog: file.catalog(),
 	}
 	for _, region := range file.Regions {
 		autoRange, err := parseConfiguredRange(region.AutoSubnetRange)
@@ -141,8 +203,11 @@ func (t Topology) Validate() error {
 	if t.NetworkBackend && len(t.ReservedRanges) == 0 {
 		return errors.New("with the network backend enabled, reservedRanges must name the ranges of the cluster (pods, services, external network)")
 	}
-	if min(t.Quotas.Networks, t.Quotas.Subnetworks, t.Quotas.Firewalls, t.Quotas.Routers) < 0 {
+	if min(t.Quotas.Networks, t.Quotas.Subnetworks, t.Quotas.Firewalls, t.Quotas.Routers, t.Quotas.Disks, t.Quotas.DiskSizeGB) < 0 {
 		return errors.New("a quota cannot be negative")
+	}
+	if err := t.Catalog.Validate(); err != nil {
+		return err
 	}
 	seenZones := map[string]bool{}
 	for i, region := range t.Regions {

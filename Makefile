@@ -16,7 +16,7 @@ CHART_URL := https://cloud.example.test
 CRD_SCHEMAS := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
 KUBECONFORM := kubeconform -strict -summary -skip CustomResourceDefinition -schema-location default -schema-location '$(CRD_SCHEMAS)'
 
-.PHONY: tools fmt lint generate test build image chart-lint e2e e2e-local e2e-network
+.PHONY: tools fmt lint generate test build image chart-lint e2e e2e-local e2e-network e2e-storage
 
 tools: ## Install the code generators and the test API server binaries.
 	go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
@@ -47,6 +47,7 @@ chart-lint: ## Lint the chart, validate its rendered manifests in every mode and
 	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/ingress-values.yaml | $(KUBECONFORM)
 	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/httproute-values.yaml | $(KUBECONFORM)
 	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/network-values.yaml | $(KUBECONFORM)
+	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/compute-values.yaml | $(KUBECONFORM)
 	test/chart/validation.sh $(CHART)
 	$(KUBECONFORM) deploy/argocd/application.yaml
 
@@ -55,6 +56,9 @@ e2e: ## Run gcloud and Terraform against a gateway: make e2e GATEWAY_URL=... ADM
 
 e2e-network: ## Check the network dataplane with probe pods on a cluster running Kube-OVN and Multus: make e2e-network GATEWAY_URL=... ADMIN_KEY_FILE=...
 	test/e2e/network/run.sh "$(GATEWAY_URL)" "$(ADMIN_KEY_FILE)"
+
+e2e-storage: ## Check images and disks with pods reading their volumes on a cluster running CDI: make e2e-storage GATEWAY_URL=... ADMIN_KEY_FILE=...
+	test/e2e/storage/run.sh "$(GATEWAY_URL)" "$(ADMIN_KEY_FILE)"
 
 e2e-local: ## Run the same suite without a cluster, against an in-process gateway and a test API server.
 	KUBEBUILDER_ASSETS="$$($(GOBIN)/setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -tags e2e -count=1 -v ./test/e2e/...

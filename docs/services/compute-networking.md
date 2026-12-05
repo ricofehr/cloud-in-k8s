@@ -2,7 +2,8 @@
 
 The gateway serves a subset of the Google **Compute Engine v1** REST API under `/compute/`:
 regions and zones, VPC networks, subnetworks, firewall rules, and Cloud Routers with Cloud NAT.
-Instances and images are not served yet.
+Images, machine types and disks are described in [compute-disks.md](compute-disks.md).
+Instances are not served yet.
 
 Regions and zones are served by every installation. Networks, subnetworks, firewall rules and
 routers need the **network backend** (Kube-OVN and Multus, see [install.md](../install.md));

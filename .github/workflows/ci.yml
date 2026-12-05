@@ -46,7 +46,7 @@ jobs:
       - name: Lint
         run: make lint
       - name: Shell scripts
-        run: shellcheck test/e2e/run.sh test/e2e/network/run.sh test/chart/validation.sh
+        run: shellcheck test/e2e/run.sh test/e2e/network/run.sh test/e2e/storage/run.sh test/chart/validation.sh
       - name: Tests
         run: make test
       - name: Chart
@@ -257,10 +257,87 @@ jobs:
           kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=gcp-in-k8s --tail=300 --prefix || true
           kubectl describe pods --all-namespaces --selector '!app.kubernetes.io/name' | tail -n 300 || true
 
+  storage:
+    name: images and disks on CDI
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NAMESPACE: gcp-in-k8s
+      GATEWAY_URL: http://127.0.0.1:8080
+      # The version the mirrored type and the CRD under test/crds were taken from.
+      CDI_VERSION: v1.67.0
+      CDI_OPERATOR_SHA256: 9f21aa1a6fca9fa4f4aa57f41e5c762f039bd65645206fbc20f691ff23ae8703
+      CDI_CR_SHA256: a497f90de608c1df26f9ee4095289373f17132d74a2042ca03e00c17c964f8a7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+      - name: Build the image
+        run: docker build -t "${IMAGE}:${GITHUB_SHA}" .
+      - name: Create the cluster and load the image
+        run: |
+          kind create cluster --wait 120s
+          kind load docker-image "${IMAGE}:${GITHUB_SHA}"
+          kubectl create namespace "${NAMESPACE}"
+          # CDI fills the volumes of the images with pods it runs in this namespace: they must
+          # pass under the policy the install guide recommends for it.
+          kubectl label namespace "${NAMESPACE}" pod-security.kubernetes.io/enforce=restricted
+      - name: Install CDI
+        run: |
+          # Release assets can be replaced after the fact: the two manifests are applied only
+          # when they are the ones this workflow was written against.
+          release="https://github.com/kubevirt/containerized-data-importer/releases/download/${CDI_VERSION}"
+          curl --fail --silent --show-error --location --output "${RUNNER_TEMP}/cdi-operator.yaml" "${release}/cdi-operator.yaml"
+          curl --fail --silent --show-error --location --output "${RUNNER_TEMP}/cdi-cr.yaml" "${release}/cdi-cr.yaml"
+          sha256sum --check <<EOF
+          ${CDI_OPERATOR_SHA256}  ${RUNNER_TEMP}/cdi-operator.yaml
+          ${CDI_CR_SHA256}  ${RUNNER_TEMP}/cdi-cr.yaml
+          EOF
+          kubectl apply --filename "${RUNNER_TEMP}/cdi-operator.yaml"
+          kubectl apply --filename "${RUNNER_TEMP}/cdi-cr.yaml"
+          kubectl wait cdi cdi --for=condition=Available --timeout=10m
+      - name: Install the chart with the compute backend
+        run: |
+          helm install gcp-in-k8s deploy/chart/gcp-in-k8s \
+            --namespace "${NAMESPACE}" \
+            --values test/e2e/storage/values.yaml \
+            --set image.repository="${IMAGE}" \
+            --set image.tag="${GITHUB_SHA}" \
+            --set image.pullPolicy=Never \
+            --set gateway.externalURL="${GATEWAY_URL}" \
+            --wait --timeout 5m
+      - name: Run the storage suite
+        run: |
+          kubectl -n "${NAMESPACE}" get secret gcp-in-k8s-admin-key -o jsonpath='{.data.key\.json}' \
+            | base64 --decode > "${RUNNER_TEMP}/admin.json"
+          kubectl -n "${NAMESPACE}" port-forward service/gcp-in-k8s-gateway 8080:80 > /dev/null &
+          timeout 60 bash -c 'until curl --silent --fail "${GATEWAY_URL}/readyz" > /dev/null; do sleep 1; done'
+          make e2e-storage GATEWAY_URL="${GATEWAY_URL}" ADMIN_KEY_FILE="${RUNNER_TEMP}/admin.json"
+      - name: Run the end-to-end suite with the compute backend
+        run: |
+          export GATEWAY_LOG_CMD="kubectl -n ${NAMESPACE} logs --selector app.kubernetes.io/component=gateway --tail=-1"
+          export E2E_COMPUTE_BACKEND=true E2E_IMAGE_PROJECT=cirros-cloud E2E_IMAGE_FAMILY=cirros
+          make e2e GATEWAY_URL="${GATEWAY_URL}" ADMIN_KEY_FILE="${RUNNER_TEMP}/admin.json"
+      - name: Diagnostics
+        if: failure()
+        run: |
+          # Every command is best effort: a failure early in the job leaves some kinds undefined.
+          kubectl get pods --all-namespaces --output wide || true
+          kubectl get events --all-namespaces --sort-by=.lastTimestamp | tail -n 80 || true
+          kubectl get cdi,storageprofiles,storageclasses --output wide || true
+          kubectl get computedisks,datavolumes,persistentvolumeclaims --all-namespaces --output yaml || true
+          kubectl get persistentvolumes --output wide || true
+          kubectl -n cdi logs deployment/cdi-deployment --tail=200 || true
+          kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=gcp-in-k8s --tail=300 --prefix || true
+          kubectl describe pods --all-namespaces --selector '!app.kubernetes.io/name' | tail -n 300 || true
+
   publish:
     name: publish the image
     if: github.event_name == 'push'
-    needs: [checks, e2e, network]
+    needs: [checks, e2e, network, storage]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -139,7 +139,48 @@ the install instead of crash-looping the workloads; the binary applies the same 
 {{- end -}}
 {{- $autoRanges = append $autoRanges (dict "cidr" $region.autoSubnetCidr "bounds" $bounds) -}}
 {{- end -}}
-{{- dict "regions" .Values.compute.regions "reservedRanges" (.Values.compute.reservedRanges | default list) "networkBackend" (dict "enabled" .Values.networkBackend.enabled "externalSubnet" .Values.networkBackend.externalSubnet) "quotas" .Values.compute.quotas | toJson -}}
+{{- if lt (int .Values.compute.maxDiskSizeGb) 1 -}}
+{{- fail "compute.maxDiskSizeGb must be at least 1" -}}
+{{- end -}}
+{{- if and .Values.computeBackend.enabled (not .Values.compute.diskTypes) -}}
+{{- fail "compute.diskTypes must map at least one disk type to a StorageClass when computeBackend.enabled is true" -}}
+{{- end -}}
+{{- if and .Values.computeBackend.enabled (not .Values.compute.machineTypes) -}}
+{{- fail "compute.machineTypes must name at least one machine type when computeBackend.enabled is true" -}}
+{{- end -}}
+{{- $machineTypes := dict -}}
+{{- range $machineType := .Values.compute.machineTypes -}}
+{{- if hasKey $machineTypes $machineType.name -}}
+{{- fail (printf "compute.machineTypes: machine type %q is listed twice" $machineType.name) -}}
+{{- end -}}
+{{- $_ := set $machineTypes $machineType.name true -}}
+{{- end -}}
+{{- $diskTypes := dict -}}
+{{- range $diskType := .Values.compute.diskTypes -}}
+{{- if hasKey $diskTypes $diskType.name -}}
+{{- fail (printf "compute.diskTypes: disk type %q is listed twice" $diskType.name) -}}
+{{- end -}}
+{{- if not (hasKey $diskType "storageClass") -}}
+{{- fail (printf "compute.diskTypes: disk type %q names no storageClass; write an empty one for the cluster's default" $diskType.name) -}}
+{{- end -}}
+{{- $_ := set $diskTypes $diskType.name true -}}
+{{- end -}}
+{{- $images := dict -}}
+{{- range $image := .Values.compute.images -}}
+{{- $what := printf "compute.images: image %q of %q" $image.name $image.project -}}
+{{- $key := printf "%s/%s" $image.project $image.name -}}
+{{- if hasKey $images $key -}}
+{{- fail (printf "%s is listed twice" $what) -}}
+{{- end -}}
+{{- $_ := set $images $key true -}}
+{{- if not (regexMatch "^(sha256:[0-9a-f]{64}|sha512:[0-9a-f]{128})$" ($image.checksum | default "")) -}}
+{{- fail (printf "%s needs a checksum written sha256:<hex> or sha512:<hex>" $what) -}}
+{{- end -}}
+{{- if not (hasPrefix "https://" ($image.url | default "")) -}}
+{{- fail (printf "%s: the url must start with https://" $what) -}}
+{{- end -}}
+{{- end -}}
+{{- dict "regions" .Values.compute.regions "reservedRanges" (.Values.compute.reservedRanges | default list) "networkBackend" (dict "enabled" .Values.networkBackend.enabled "externalSubnet" .Values.networkBackend.externalSubnet) "quotas" .Values.compute.quotas "computeBackend" (dict "enabled" .Values.computeBackend.enabled) "machineTypes" (.Values.compute.machineTypes | default list) "diskTypes" (.Values.compute.diskTypes | default list) "images" (.Values.compute.images | default list) "maxDiskSizeGb" .Values.compute.maxDiskSizeGb | toJson -}}
 {{- end }}
 
 {{/* Mount of the configuration file, shared by the workloads that read it. */}}

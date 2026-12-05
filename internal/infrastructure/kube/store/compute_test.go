@@ -205,6 +205,67 @@ func TestComputeStores(t *testing.T) {
 		wantStatus(t, "second NAT refused by the API server", err, apierror.InvalidArgument)
 	})
 
+	t.Run("disks", func(t *testing.T) {
+		disks := store.NewDisks(env.Client)
+		image := domain.ImageName{Project: "debian-cloud", Name: "debian-12-v1"}
+		created, err := disks.Create(ctx, domain.Disk{
+			Meta: computeMeta("boot-1", 70), Zone: "us-central1-a", SizeGB: 10, Type: "pd-standard",
+			SourceImage: image, SourceImageID: 9000000000000000001, Labels: map[string]string{"env": "dev"},
+		})
+		if err != nil || created.UID == "" || created.Generation != 1 || created.Status() != domain.StatusCreating {
+			t.Fatalf("create: %+v, %v", created, err)
+		}
+		if _, err := disks.Create(ctx, domain.Disk{Meta: computeMeta("data-1", 71), Zone: "us-central1-a", SizeGB: 1, Type: "pd-standard"}); err != nil {
+			t.Fatalf("create a blank disk: %v", err)
+		}
+		got, err := disks.Get(ctx, computeProject, "us-central1-a", "boot-1")
+		if err != nil || got.Name != "boot-1" || got.Zone != "us-central1-a" || got.SizeGB != 10 || got.Type != "pd-standard" ||
+			got.SourceImage != image || got.SourceImageID != 9000000000000000001 || got.Labels["env"] != "dev" || got.Description != "described" {
+			t.Errorf("get: %+v, %v", got, err)
+		}
+		if blank, err := disks.Get(ctx, computeProject, "us-central1-a", "data-1"); err != nil || blank.SourceImage != (domain.ImageName{}) || blank.SourceImageID != 0 {
+			t.Errorf("blank disk: %+v, %v", blank, err)
+		}
+		_, err = disks.Get(ctx, computeProject, "us-central1-b", "boot-1")
+		wantStatus(t, "get in another zone", err, apierror.NotFound)
+		if listed, err := disks.List(ctx, computeProject); err != nil || len(listed) != 2 {
+			t.Errorf("list: %+v, %v", listed, err)
+		}
+
+		grown, err := disks.Update(ctx, computeProject, "us-central1-a", "boot-1", func(d *domain.Disk) error { d.SizeGB = 20; return nil })
+		if err != nil || grown.SizeGB != 20 || grown.Generation != 2 {
+			t.Errorf("grow: %+v, %v", grown, err)
+		}
+		_, err = disks.Update(ctx, computeProject, "us-central1-a", "boot-1", func(d *domain.Disk) error { d.SizeGB = 5; return nil })
+		wantStatus(t, "shrink refused by the API server", err, apierror.InvalidArgument)
+		_, err = disks.Update(ctx, computeProject, "us-central1-a", "boot-1", func(d *domain.Disk) error { d.Type = "pd-ssd"; return nil })
+		wantStatus(t, "type change refused by the API server", err, apierror.InvalidArgument)
+
+		object := &v1alpha1.ComputeDisk{}
+		key := client.ObjectKey{Namespace: namespaceName, Name: "us-central1-a.boot-1"}
+		if err := env.Client.Get(ctx, key, object); err != nil {
+			t.Fatal(err)
+		}
+		object.Spec.ID = "72"
+		if err := env.Client.Update(ctx, object); !apierrors.IsInvalid(err) {
+			t.Errorf("changing the id must be refused by the API server, got %v", err)
+		}
+		if err := env.Client.Get(ctx, key, object); err != nil {
+			t.Fatal(err)
+		}
+		object.Status.Volume, object.Status.Users = "gcp-0123456789ab", []string{"instance vm-1"}
+		if err := env.Client.Status().Update(ctx, object); err != nil {
+			t.Fatal(err)
+		}
+		provisioned, err := disks.Get(ctx, computeProject, "us-central1-a", "boot-1")
+		if err != nil || provisioned.Volume != "gcp-0123456789ab" || len(provisioned.Users) != 1 || provisioned.Status() != domain.StatusReady {
+			t.Errorf("provisioned disk: %+v, %v", provisioned, err)
+		}
+		if err := disks.Delete(ctx, computeProject, "us-central1-a", "data-1"); err != nil {
+			t.Errorf("delete: %v", err)
+		}
+	})
+
 	t.Run("unavailable backend", func(t *testing.T) {
 		unavailable := store.Unavailable[domain.Network]{Reason: "networks need a backend"}
 		_, createErr := unavailable.Create(ctx, domain.Network{})

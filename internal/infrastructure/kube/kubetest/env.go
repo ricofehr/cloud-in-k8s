@@ -5,6 +5,7 @@ import (
 	"context"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +28,9 @@ const (
 	// SecurityGroupSettle is how long the test controllers wait for a security group's report
 	// to settle: long enough to see the simulator answer, short enough for tests.
 	SecurityGroupSettle = 300 * time.Millisecond
+	// ImageSyncInterval is how often the test controllers compare the image catalogue with
+	// the cluster.
+	ImageSyncInterval = 200 * time.Millisecond
 )
 
 // Env is a running test API server.
@@ -50,9 +54,17 @@ func repoPath(elements ...string) string {
 
 // WithNetworkBackend installs the CRDs of the network backend as well, as a cluster running
 // Kube-OVN and Multus has them. Nothing acts on them unless the test starts the Simulator.
-func WithNetworkBackend() Option {
-	return func(environment *envtest.Environment) {
-		environment.CRDDirectoryPaths = append(environment.CRDDirectoryPaths, repoPath("test", "crds"))
+func WithNetworkBackend() Option { return withBackendCRDs }
+
+// WithComputeBackend installs the CRDs of the compute backend as well, as a cluster running
+// CDI has them. Nothing acts on them unless the test starts the volume simulator.
+func WithComputeBackend() Option { return withBackendCRDs }
+
+// withBackendCRDs installs the third-party CRDs of both backends, which share one directory.
+func withBackendCRDs(environment *envtest.Environment) {
+	crds := repoPath("test", "crds")
+	if !slices.Contains(environment.CRDDirectoryPaths, crds) {
+		environment.CRDDirectoryPaths = append(environment.CRDDirectoryPaths, crds)
 	}
 }
 
@@ -91,6 +103,7 @@ func (e *Env) StartControllers(t testing.TB, topology compute.Topology) {
 	t.Helper()
 	manager, err := controller.NewManager(e.Config, controller.Options{
 		Scheme: e.Scheme, AllowDuplicateNames: true, Topology: topology, SecurityGroupSettle: SecurityGroupSettle,
+		Namespace: PlatformNamespace, ImageSyncInterval: ImageSyncInterval,
 	})
 	if err != nil {
 		t.Fatal(err)

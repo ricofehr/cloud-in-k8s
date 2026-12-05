@@ -50,6 +50,9 @@ func TestParseReference(t *testing.T) {
 			t.Errorf("%q: got %v, want INVALID_ARGUMENT", raw, err)
 		}
 	}
+	if Disks.Scope() != ScopeZones || Subnetworks.Scope() != ScopeRegions || Networks.Scope() != ScopeGlobal {
+		t.Error("collections report the wrong scope")
+	}
 	_, err := ParseReference("projects/other-project/global/networks/net-a", Networks, "demo-project", "r1")
 	if !apierror.Is(err, apierror.InvalidArgument) || !strings.Contains(err.Error(), "another project") {
 		t.Errorf("cross-project reference: got %v", err)
@@ -91,7 +94,8 @@ func TestQuotas(t *testing.T) {
 	}
 	withQuotas := strings.Replace(validTopology, `"reservedRanges"`, `"quotas":{"networks":3,"routers":1},"reservedRanges"`, 1)
 	configured, err := ParseTopology([]byte(withQuotas))
-	want := Quotas{Networks: 3, Subnetworks: DefaultQuotas.Subnetworks, Firewalls: DefaultQuotas.Firewalls, Routers: 1}
+	want := DefaultQuotas
+	want.Networks, want.Routers = 3, 1
 	if err != nil || configured.EffectiveQuotas() != want {
 		t.Errorf("configured quotas: %+v, %v", configured.EffectiveQuotas(), err)
 	}

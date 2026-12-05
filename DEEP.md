@@ -36,7 +36,8 @@ Status of the Google services the platform aims at:
 | Authentication (service account keys) | implemented | platform-signed tokens |
 | Compute Engine: regions, zones | implemented | names from the installation's configuration |
 | Compute Engine: VPC networks, subnetworks, firewall rules, Cloud Router and Cloud NAT | implemented, optional | Kube-OVN in non-primary mode, Multus |
-| Compute Engine: instances, disks, images | planned | KubeVirt and CDI |
+| Compute Engine: images, machine types, disk types, disks | implemented, optional | CDI (Containerized Data Importer) |
+| Compute Engine: instances | planned | KubeVirt |
 | Cloud SQL | planned | CloudNativePG |
 | Cloud Run | planned | Deployment, Service and HTTPRoute |
 | Pub/Sub | planned | NATS JetStream |
@@ -194,10 +195,63 @@ covered range, and the default route of the VPC. A network has at most one NAT.
 | `DELETE` | `/compute/v1/projects/{project}/regions/{region}/routers/{router}` | Delete a router and its NAT; returns an operation | compute.routers.delete |
 | `GET` | `/compute/v1/projects/{project}/regions/{region}/routers/{router}/getRouterStatus` | Get the status of a router, with the address of its NAT | compute.routers.get |
 
-### 1.8 Compute Engine: operations
+### 1.8 Compute Engine: images
 
-Every Compute method that changes something returns an operation, global or regional like its
-target. The client polls it, or waits on it, until its status is `DONE`.
+Images are the public operating system images of the installation, read-only. Each one belongs
+to an image project such as `debian-cloud`, which is not a project anyone holds: any
+authenticated caller reads its images, nobody can create a project of that name, and it serves
+nothing else. The catalogue is part of the installation's configuration; the controller
+downloads each image once and keeps it only when it matches its checksum. An image is `PENDING`
+until then, `READY` after, `FAILED` when the download or the check keeps failing. A family
+resolves to its newest `READY` member, in the order of the catalogue, so adding a build does not
+break the family while it is downloaded. Creating, changing or deleting an image is answered
+`UNIMPLEMENTED`.
+
+| Method | Path | What it does | Requires |
+|---|---|---|---|
+| `GET` | `/compute/v1/projects/{project}/global/images` | List the images of an image project | authentication only in an image project; `compute.images.get` or `compute.images.list` in another project |
+| `GET` | `/compute/v1/projects/{project}/global/images/{image}` | Get an image | authentication only in an image project; `compute.images.get` or `compute.images.list` in another project |
+| `GET` | `/compute/v1/projects/{project}/global/images/family/{family}` | Get the newest image of an image family | authentication only in an image project; `compute.images.get` or `compute.images.list` in another project |
+
+### 1.9 Compute Engine: machine types and disk types
+
+Both are catalogues from the installation's configuration, identical in every zone and project.
+A machine type is a number of vCPUs and an amount of memory. A disk type is a name the
+installation maps to a StorageClass of the cluster, and says whether disks of that type can
+grow.
+
+| Method | Path | What it does | Requires |
+|---|---|---|---|
+| `GET` | `/compute/v1/projects/{project}/zones/{zone}/machineTypes` | List the machine types of a zone | compute.machineTypes.list |
+| `GET` | `/compute/v1/projects/{project}/zones/{zone}/machineTypes/{machineType}` | Get a machine type | compute.machineTypes.get |
+| `GET` | `/compute/v1/projects/{project}/aggregated/machineTypes` | List the machine types per zone | compute.machineTypes.list |
+| `GET` | `/compute/v1/projects/{project}/zones/{zone}/diskTypes` | List the disk types of a zone | compute.diskTypes.list |
+| `GET` | `/compute/v1/projects/{project}/zones/{zone}/diskTypes/{diskType}` | Get a disk type | compute.diskTypes.get |
+| `GET` | `/compute/v1/projects/{project}/aggregated/diskTypes` | List the disk types per zone | compute.diskTypes.list |
+
+### 1.10 Compute Engine: disks
+
+A disk is zonal, blank or created from a public image, named as an image or as a family. It can
+grow, never shrink, and only when its type is declared expandable; its labels are replaced with
+`setLabels`, which needs the fingerprint of the labels last read. A project has a quota of
+disks and of total disk size, and one disk has a maximum size. A disk in use cannot be deleted.
+Creating a disk from another disk or from a snapshot, regional disks and customer-supplied keys
+are answered `UNIMPLEMENTED`.
+
+| Method | Path | What it does | Requires |
+|---|---|---|---|
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/disks` | Create a disk, blank or from an image; returns an operation | compute.disks.create |
+| `GET` | `/compute/v1/projects/{project}/zones/{zone}/disks` | List the disks of a zone | compute.disks.list |
+| `GET` | `/compute/v1/projects/{project}/zones/{zone}/disks/{disk}` | Get a disk | compute.disks.get |
+| `DELETE` | `/compute/v1/projects/{project}/zones/{zone}/disks/{disk}` | Delete a disk nothing uses; returns an operation | compute.disks.delete |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/disks/{disk}/resize` | Grow a disk; returns an operation | compute.disks.resize |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/disks/{disk}/setLabels` | Replace the labels of a disk; returns an operation | compute.disks.setLabels |
+| `GET` | `/compute/v1/projects/{project}/aggregated/disks` | List the disks of a project per zone | compute.disks.list |
+
+### 1.11 Compute Engine: operations
+
+Every Compute method that changes something returns an operation, global, regional or zonal
+like its target. The client polls it, or waits on it, until its status is `DONE`.
 
 | Method | Path | What it does | Requires |
 |---|---|---|---|
@@ -205,8 +259,10 @@ target. The client polls it, or waits on it, until its status is `DONE`.
 | `POST` | `/compute/v1/projects/{project}/global/operations/{operation}/wait` | Wait for a global operation, for a bounded time | read access to the resource the operation targets |
 | `GET` | `/compute/v1/projects/{project}/regions/{region}/operations/{operation}` | Poll a regional operation | read access to the resource the operation targets |
 | `POST` | `/compute/v1/projects/{project}/regions/{region}/operations/{operation}/wait` | Wait for a regional operation, for a bounded time | read access to the resource the operation targets |
+| `GET` | `/compute/v1/projects/{project}/zones/{zone}/operations/{operation}` | Poll a zonal operation | read access to the resource the operation targets |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/operations/{operation}/wait` | Wait for a zonal operation, for a bounded time | read access to the resource the operation targets |
 
-### 1.9 Endpoints outside the services
+### 1.12 Endpoints outside the services
 
 | Method | Path | What it does | Requires |
 |---|---|---|---|
@@ -267,6 +323,10 @@ project (`Project` itself is cluster-scoped):
 | `IAMServiceAccount`, `IAMServiceAccountKey` | an account and its unique id; the public half of a key |
 | `IAMPolicy` | the bindings of a project, and the unique id each member was granted to |
 | `ComputeNetwork`, `ComputeSubnetwork`, `ComputeFirewall`, `ComputeRouter` | the desired state as the API received it; status: what the backend made of it |
+| `ComputeDisk` | size, type, source image and labels of a disk; status: the claim that holds its content |
+
+Images, machine types and disk types are not stored: they are the installation's
+configuration, served from memory.
 
 This buys three things. The gateway is stateless, so it scales by adding replicas. Concurrency
 control is the API server's: an `etag` is a resource version, and a conflicting write is
@@ -335,7 +395,7 @@ state: a creation is done when the target is ready, a deletion when it is gone, 
 the controller has acted on that generation or a later one. No retention, no garbage collection.
 
 The model cannot report a deletion that fails, so deletions that could fail are refused before
-they start: a network with subnetworks, a subnetwork with addresses in use.
+they start: a network with subnetworks, a subnetwork with addresses in use, a disk in use.
 
 ### 2.7 The network backend
 
@@ -364,23 +424,56 @@ group; a port also joins the group of each tag its workload carries.
 The backend is optional. An installation without it serves everything else and answers
 `UNIMPLEMENTED` on networking.
 
-### 2.8 Sharing a cluster between projects
+### 2.8 The compute backend
+
+Disks and images are volumes filled by CDI, the Containerized Data Importer. The platform
+writes one kind of object, the `DataVolume`, and CDI does the rest: it downloads, converts,
+verifies, copies and sizes.
+
+- **Images are imported ahead of use, by the controller.** At start, and every minute after,
+  the image importer compares the catalogue with the `DataVolume`s it keeps in the platform
+  namespace: one per image, downloaded over HTTPS against the checksum of the catalogue. The
+  name of a volume derives from the image and its checksum, so a new content is a new import and
+  never overwrites the old one. An image that left the catalogue loses its volume; the disks
+  created from it are copies and keep theirs.
+- **A disk is a `DataVolume` in its project namespace**, named after the unique id of the disk:
+  blank, or a copy of the claim of its image. That copy crosses namespaces, which CDI allows
+  only to a requester entitled to use the volumes of the source namespace; the controller holds
+  that right on the platform namespace and nowhere else.
+- **CDI acts on a `DataVolume` as created.** Its source and its storage are never changed
+  afterwards: a disk grows through the claim CDI made for it, and the disk is reported resized
+  once the claim offers the new size. The API refuses beforehand a resize the storage class
+  could not honour, because an operation that fails late is worse than a call refused at once.
+- **CDI rarely gives up.** A download that fails its checksum is retried forever. A volume is
+  therefore reported failed when CDI says so or when the pod filling it has failed three times,
+  with the reason CDI gives.
+- **Volumes are filled at creation**, even on a storage class that would wait for the first
+  pod: `READY` means the content is there. On node-local storage this ties a disk to a node
+  before any instance exists.
+
+The gateway reads the state of an image from its volume, in the platform namespace only. The
+backend is optional, like the network one: without it, images, machine types, disk types and
+disks answer `UNIMPLEMENTED`, and the platform holds no right on CDI's kinds nor on claims.
+
+### 2.9 Sharing a cluster between projects
 
 Projects share one controller, one API server and one external network. What one project can
 take from the others is bounded: firewall rules have size limits checked before they are stored,
-a project has quotas of networks, subnetworks, rules and routers, `wait` spaces its looks at the
+a project has quotas of networks, subnetworks, rules, routers, disks and total disk size, a disk
+has a maximum size, `wait` spaces its looks at the
 API server and holds a bounded number of calls per caller, and a subnetwork range cannot overlap
 the ranges the cluster uses itself. Limits the API checks before writing are checked again by
 the reconcilers, because two calls made at the same moment can both pass the first check.
 
-### 2.9 Delivery
+### 2.10 Delivery
 
 One Helm chart installs the custom resource definitions, the gateway, the controller, their
 access rights and the bootstrap job. The installation's configuration (regions, zones, reserved
-ranges, quotas, network backend) is rendered into a ConfigMap and validated at render time, so
+ranges, quotas, machine types, disk types, images, the two backends) is rendered into a ConfigMap and validated at render time, so
 that a mistake stops the install instead of crash-looping the pods. Workloads run as non-root
 under the `restricted` Pod Security Standard and hold access rights only on the kinds they
-manage; rights on Kube-OVN's kinds exist only when the backend is enabled. See
+manage; rights on Kube-OVN's kinds, and on CDI's, exist only when the backend that needs them
+is enabled. See
 [docs/install.md](docs/install.md).
 
 ---
@@ -397,7 +490,8 @@ internal/domain/
   iam/                          accounts, keys, policies, the role catalogue
   resourcemanager/              projects
   compute/                      names and references, topology and quotas, ranges,
-                                firewall rules and their compilation, routers and NAT
+                                firewall rules and their compilation, routers and NAT,
+                                the catalogue (images, machine and disk types), disks
 internal/application/
   auth/                         token exchange and authentication of a bearer
   iam/                          IAM use cases and the authorizer
@@ -409,15 +503,16 @@ internal/infrastructure/
   httpapi/                      router, batch, API description, shared conventions
     iamv1/ crmv1/ computev1/    one package per Google service: handler and route catalogue
   kube/apis/v1alpha1/           the platform's custom resource types (CRDs are generated)
-  kube/apis/kubeovn/, nad/      minimal mirrors of the third-party kinds
+  kube/apis/kubeovn/, nad/, cdi/ minimal mirrors of the third-party kinds
   kube/store/                   the ports, implemented on the Kubernetes API
   kube/controller/              the reconcilers and the manager
-  kube/kubetest/                test API server, and a simulator of the network backend
+  kube/kubetest/                test API server, and simulators of the two backends
   token/                        signing and verifying tokens, generating keys
 internal/wiring/                assembles the gateway, the manager and the bootstrap
 deploy/chart/gcp-in-k8s/        Helm chart
 test/e2e/                       the suite run with the real gcloud and Terraform
 test/e2e/network/               packet-level checks with probe pods
+test/e2e/storage/               content checks of images and disks with pods reading volumes
 test/crds/                      third-party CRDs, for tests only
 ```
 
@@ -437,6 +532,8 @@ library.
 - **`compute`**:
   - `ParseReference` accepts the four forms in which clients name another resource (full URL,
     path from `projects/`, path relative to the project, bare name) and refuses another project.
+    A collection is global, regional or zonal (`Collection.Scope`); a resource is stored under
+    `<location>.<name>`, the location being its region or its zone.
   - `Topology` is the installation's configuration as a validated value: regions, zones,
     reserved ranges, quotas.
   - `ParseRange` and `Topology.CheckRange` are the rules of a subnetwork range.
@@ -446,6 +543,12 @@ library.
     which is where the firewall semantics are pinned down.
   - `CheckNetworkRules`, `CheckSingleNAT`, `CheckQuota` are the limits, callable from the use
     cases and from the reconcilers alike.
+  - `Catalog` is the other half of the configuration: machine types, disk types, images and
+    the compute backend switch. `Catalog.Family` resolves a family, and
+    `Catalog.ParseImageReference` reads the one reference that may leave its project, in the
+    forms clients write it, `gcloud`'s `zones/-/imageFamilyViews/<family>` included.
+  - `Catalog.PrepareDisk`, `Catalog.CheckResize` and `CheckDiskQuotas` are the rules of a disk;
+    `LabelFingerprint` is what `setLabels` compares.
 
 ### 3.3 Application
 
@@ -459,12 +562,16 @@ type Service struct {
     Subnetworks Store[domain.Subnetwork]
     Firewalls   Store[domain.Firewall]
     Routers     Store[domain.Router]
+    Disks       Store[domain.Disk]
+    Images      ImageStatus
     Authorizer  Authorizer
     NewID       func() (uint64, error)
 }
 ```
 
-`Store[T]` is one generic port (create, get, list, update, delete) for the four collections.
+`Store[T]` is one generic port (create, get, list, update, delete) for the five collections;
+`ImageStatus` is a second, smaller port: whether the content of a catalogue image is in the
+cluster.
 Every method starts with `s.require(ctx, caller, projectID, permission)`. A mutation returns an
 `operation.Ref`. An update takes a function that changes the resource; the use case reads what
 it must compare against before calling the store, and the store applies the function and writes
@@ -499,11 +606,12 @@ exactly the path of a direct call, authentication included.
 
 ### 3.5 Kubernetes adapters
 
-**Stores** (`kube/store`). `Compute[T, O]` implements `Store[T]` once for the four Compute kinds:
+**Stores** (`kube/store`). `Compute[T, O]` implements `Store[T]` once for the five Compute kinds:
 it is given how to write a domain value into its custom resource and read it back, and does the
 rest (naming, namespaces, error translation, status). Names coming from request paths are
 checked before they reach the API server. `Unavailable[T]` is the store of an installation
-without the network backend: every call answers `UNIMPLEMENTED`.
+without the backend a collection needs: every call answers `UNIMPLEMENTED`. `Images` implements
+`ImageStatus` by reading the volume of an image.
 
 **Reconcilers** (`kube/controller`). All follow one shape:
 
@@ -529,6 +637,10 @@ retried.
 - `SubnetworkReconciler` creates the attachment and the `Subnet`.
 - `RouterReconciler` creates the NAT gateway, its address and rules, and owns the routes of the
   VPC.
+- `DiskReconciler` creates the `DataVolume` of a disk, grows its claim, and waits for the claim
+  to be gone before it lets a deleted disk go.
+- `ImageImporter` is not a reconciler but a loop the manager runs once it leads: the catalogue
+  is configuration, not a resource to watch.
 
 Deletion is ordered by finalizers: a network waits for its subnetworks, routers and rules; each
 of them removes its backend objects before letting go. Deleting a project deletes everything in
@@ -559,12 +671,14 @@ file and calls one of the two.
 | Tier | What it proves | Where |
 |---|---|---|
 | Unit | the rules of the domain and of the use cases, on in-memory ports | next to the code |
-| Integration | stores, reconcilers and the whole gateway against a real API server (`envtest`), with a simulator playing Kube-OVN | `kube/store`, `kube/controller`, `wiring` |
+| Integration | stores, reconcilers and the whole gateway against a real API server (`envtest`), with simulators playing Kube-OVN and CDI | `kube/store`, `kube/controller`, `wiring` |
 | Client compatibility | the real `gcloud` and Terraform against the gateway; fails on any call the gateway does not implement or does not describe | `make e2e-local`, and on `kind` in CI |
 | Dataplane | what packets actually do: firewall rules, isolation, NAT, with probe pods on real Kube-OVN | `make e2e-network`, in CI |
+| Storage | what volumes actually hold: an image imported and verified, a disk holding its content, a tampered image refused, with pods reading volumes on real CDI | `make e2e-storage`, in CI |
 
-The simulator (`kubetest/simulator.go`) reports backend objects as realised and rewrites them
-the way Kube-OVN does; it moves no packet. That is what the dataplane tier is for.
+The simulators (`kubetest/simulator.go`, `kubetest/volumes.go`) report backend objects as
+realised and rewrite them the way Kube-OVN and CDI do; they move no packet and copy no data.
+That is what the dataplane and storage tiers are for.
 
 ```sh
 make lint         # go vet and golangci-lint, layering rules included

@@ -1,0 +1,14 @@
+gateway:
+  externalURL: https://cloud.example.test
+compute:
+  diskTypes:
+    - name: pd-standard
+      description: "Standard persistent disk"
+      storageClass: ""
+      expandable: false
+    - name: pd-ssd
+      description: "SSD persistent disk"
+      storageClass: fast
+      expandable: true
+computeBackend:
+  enabled: true

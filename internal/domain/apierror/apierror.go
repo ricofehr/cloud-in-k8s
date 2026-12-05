@@ -21,6 +21,9 @@ const (
 	Internal           Status = "INTERNAL"
 	Unimplemented      Status = "UNIMPLEMENTED"
 	Unavailable        Status = "UNAVAILABLE"
+	// PreconditionFailed answers a write made on a version of a resource that is no longer the
+	// current one, which Google APIs report with HTTP 412.
+	PreconditionFailed Status = "CONDITION_NOT_MET"
 )
 
 type codes struct{ http, rpc int }
@@ -37,6 +40,7 @@ var statusCodes = map[Status]codes{
 	Internal:           {500, 13},
 	Unimplemented:      {501, 12},
 	Unavailable:        {503, 14},
+	PreconditionFailed: {412, 9},
 }
 
 // HTTPCode returns the HTTP status code Google APIs pair with the status.

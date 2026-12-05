@@ -4,9 +4,10 @@ A private cloud that speaks the **Google Cloud API** on top of a Kubernetes clus
 `gcloud` or the Terraform Google provider at it with endpoint overrides and they work
 unmodified; behind the API, resources become Kubernetes objects.
 
-**Status: foundation and networking.** Projects, IAM, authentication, VPC networks, firewall
-rules and Cloud NAT are implemented. Compute Engine instances, Cloud SQL, Cloud Run, Pub/Sub,
-load balancers and Certificate Manager are on the [roadmap](#roadmap).
+**Status: foundation, networking and disks.** Projects, IAM, authentication, VPC networks,
+firewall rules, Cloud NAT, public images and persistent disks are implemented. Compute Engine
+instances, Cloud SQL, Cloud Run, Pub/Sub, load balancers and Certificate Manager are on the
+[roadmap](#roadmap).
 
 ## How it works
 
@@ -28,22 +29,27 @@ load balancers and Certificate Manager are on the [roadmap](#roadmap).
  |                         + initial IAM policy     |
  |                networks, subnetworks, firewall   |
  |                rules, routers -> Kube-OVN        |
+ |                images, disks -> CDI volumes      |
  +--------------------------------------------------+
 ```
 
 - One binary, three commands: `gateway`, `controller`, `bootstrap`.
 - State lives in custom resources of group `gcpk8s.dev` (`Project`, `IAMServiceAccount`,
   `IAMServiceAccountKey`, `IAMPolicy`, `ComputeNetwork`, `ComputeSubnetwork`,
-  `ComputeFirewall`, `ComputeRouter`). No database.
+  `ComputeFirewall`, `ComputeRouter`, `ComputeDisk`). No database.
 - A Google project is a Kubernetes namespace.
 - A VPC network is a Kube-OVN VPC, next to the cluster's own pod network. This part is optional:
   it needs Kube-OVN and Multus on the cluster and is off by default.
+- A disk is a volume filled by CDI, blank or copied from a public image that the platform
+  downloaded and verified beforehand. This part is optional too: it needs CDI on the cluster and
+  is off by default.
 - Callers authenticate with ordinary service account key files whose `token_uri` points at
   the platform. See [docs/authentication.md](docs/authentication.md).
 
 Supported APIs and their differences from Google Cloud:
 [IAM](docs/services/iam.md), [Resource Manager](docs/services/resource-manager.md),
-[Compute Engine networking](docs/services/compute-networking.md). How the platform is designed
+[Compute Engine networking](docs/services/compute-networking.md),
+[Compute Engine images and disks](docs/services/compute-disks.md). How the platform is designed
 and how the code implements it: [DEEP.md](DEEP.md).
 
 ## Quick start on kind
@@ -165,12 +171,38 @@ gcloud compute routers nats update demo-nat --project=demo-project --region=us-c
 gcloud compute routers get-status demo-router --project=demo-project --region=us-central1
 ```
 
+### Images, machine types and disks (Compute Engine)
+
+These need the compute backend (`computeBackend.enabled=true` and CDI on the cluster, see
+[docs/install.md](docs/install.md)). Public images live in image projects, as at Google, and
+anyone authenticated can read them. `--no-standard-images` keeps `gcloud` from also asking for
+Google's other public image projects, which the installation does not have.
+
+```sh
+gcloud compute images list --project=debian-cloud --no-standard-images
+gcloud compute images describe-from-family debian-12 --project=debian-cloud
+gcloud compute machine-types list --project=demo-project --zones=us-central1-a
+gcloud compute disk-types list --project=demo-project --zones=us-central1-a
+
+# A blank disk, then one holding the newest image of a family.
+gcloud compute disks create demo-data --project=demo-project --zone=us-central1-a --size=10GB --labels=env=demo
+gcloud compute disks create demo-boot --project=demo-project --zone=us-central1-a \
+  --image-family=debian-12 --image-project=debian-cloud
+gcloud compute disks describe demo-boot --project=demo-project --zone=us-central1-a
+gcloud compute disks add-labels demo-data --project=demo-project --zone=us-central1-a --labels=team=storage
+gcloud compute disks list --project=demo-project
+
+# A disk grows, never shrinks, and only when its disk type is declared expandable.
+gcloud compute disks resize demo-data --project=demo-project --zone=us-central1-a --size=20GB
+```
+
 ### Clean up
 
 Resources are deleted before what they depend on. A command may name several resources:
 `gcloud` then sends one batch request.
 
 ```sh
+gcloud compute disks delete demo-data demo-boot --project=demo-project --zone=us-central1-a
 gcloud compute routers nats delete demo-nat --project=demo-project --region=us-central1 --router=demo-router
 gcloud compute routers delete demo-router --project=demo-project --region=us-central1
 gcloud compute firewall-rules delete allow-ssh deny-web --project=demo-project
@@ -227,6 +259,22 @@ resource "google_compute_firewall" "allow_web" {
     ports    = ["443"]
   }
 }
+
+data "google_compute_image" "debian" {
+  family  = "debian-12"
+  project = "debian-cloud"
+}
+
+resource "google_compute_disk" "boot" {
+  name  = "tf-boot"
+  zone  = "us-central1-a"
+  image = data.google_compute_image.debian.self_link
+  size  = 10
+
+  labels = {
+    managed_by = "terraform"
+  }
+}
 ```
 
 The suite's own configuration, with a router and Cloud NAT, is in
@@ -255,9 +303,10 @@ make tools        # code generators and the test API server binaries
 make lint         # go vet + golangci-lint, including the layering rules
 make test         # unit and integration tests against a local test API server
 make chart-lint   # helm lint + schema validation of the rendered manifests
-make e2e-local    # real gcloud and Terraform against an in-process gateway and a simulated
-                  # network backend, no cluster needed
+make e2e-local    # real gcloud and Terraform against an in-process gateway and simulated
+                  # network and compute backends, no cluster needed
 make e2e-network  # packet-level checks with probe pods; needs a cluster with Kube-OVN and Multus
+make e2e-storage  # content checks of images and disks; needs a cluster with CDI
 make generate     # after changing the custom resource types
 ```
 
@@ -278,7 +327,7 @@ handler package in `infrastructure/httpapi`, its resources and reconciler in
 
 | Service | Backing |
 |---|---|
-| Compute Engine and Images | KubeVirt and CDI; micro and small machine types; Debian and Ubuntu images; instances attached to the VPC networks |
+| Compute Engine instances | KubeVirt; the machine types, images and disks already served; instances attached to the VPC networks, with external addresses |
 | Cloud SQL | CloudNativePG, PostgreSQL only |
 | Cloud Run | Deployment, Service and HTTPRoute |
 | Pub/Sub | NATS JetStream |

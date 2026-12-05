@@ -2,8 +2,8 @@
 #
 # End-to-end check of a gcp-in-k8s gateway with the real Google tooling: gcloud and Terraform
 # create a project, service accounts, keys and IAM bindings, then networks, subnetworks,
-# firewall rules and a router with Cloud NAT; denied calls are asserted, and everything is torn
-# down.
+# firewall rules and a router with Cloud NAT, then disks from the public images; denied calls
+# are asserted, and everything is torn down.
 #
 # Usage: run.sh <gateway-url> <admin-key-file>
 #
@@ -14,12 +14,24 @@
 #   E2E_NETWORK_BACKEND  "true" when the installation has a network backend. Otherwise the
 #                        suite checks that networking calls are answered as not supported.
 #   E2E_REGION           Region of the installation to use (default: us-central1).
+#   E2E_COMPUTE_BACKEND  "true" when the installation has a compute backend. Otherwise the
+#                        suite checks that disk calls are answered as not supported.
+#   E2E_IMAGE_PROJECT    Image project to create disks from (default: debian-cloud).
+#   E2E_IMAGE_FAMILY     Image family of that project to create disks from (default: debian-12).
+#   E2E_EXPANDABLE_DISK_TYPE
+#                        A disk type the installation declares expandable. When set, the suite
+#                        grows a disk of that type; it always checks that a disk of type
+#                        pd-standard is resized or refused as the installation declares.
 
 set -euo pipefail
 
 readonly TF_BIN="${TF_BIN:-terraform}"
 readonly NETWORK_BACKEND="${E2E_NETWORK_BACKEND:-false}"
 readonly REGION="${E2E_REGION:-us-central1}"
+readonly COMPUTE_BACKEND="${E2E_COMPUTE_BACKEND:-false}"
+readonly IMAGE_PROJECT="${E2E_IMAGE_PROJECT:-debian-cloud}"
+readonly IMAGE_FAMILY="${E2E_IMAGE_FAMILY:-debian-12}"
+readonly EXPANDABLE_DISK_TYPE="${E2E_EXPANDABLE_DISK_TYPE:-}"
 
 err() {
   echo "e2e: $*" >&2
@@ -132,11 +144,131 @@ check_locations() {
     fail "region ${REGION} is missing from the list"
   [[ "$(gcloud compute regions describe "${REGION}" --project="${project}" --format='value(status)')" == "UP" ]] ||
     fail "region ${REGION} is not UP"
-  local zone
-  zone="$(gcloud compute zones list --project="${project}" --filter="region:${REGION}" --format='value(name)' | head -n 1)"
-  [[ -n "${zone}" ]] || fail "region ${REGION} has no zone"
-  [[ "$(gcloud compute zones describe "${zone}" --project="${project}" --format='value(status)')" == "UP" ]] ||
-    fail "zone ${zone} is not UP"
+  ZONE="$(gcloud compute zones list --project="${project}" --filter="region:${REGION}" --format='value(name)' | head -n 1)"
+  readonly ZONE
+  [[ -n "${ZONE}" ]] || fail "region ${REGION} has no zone"
+  [[ "$(gcloud compute zones describe "${ZONE}" --project="${project}" --format='value(status)')" == "UP" ]] ||
+    fail "zone ${ZONE} is not UP"
+}
+
+#######################################
+# Without a compute backend, disk calls are refused as not supported.
+# Globals:
+#   ZONE
+# Arguments:
+#   Project.
+#######################################
+check_storage_unsupported() {
+  local project="$1" output
+  step "gcloud: disks are answered as not supported"
+  if output="$(gcloud compute disks create e2e-data --project="${project}" --zone="${ZONE}" --size=10GB 2>&1)"; then
+    fail "a disk was created on an installation without a compute backend"
+  fi
+  grep -q 'no compute backend' <<<"${output}" || fail "expected the missing backend to be named, got: ${output}"
+}
+
+#######################################
+# Describes a field of a disk.
+# Globals:
+#   ZONE
+# Arguments:
+#   Project, disk, gcloud format expression.
+#######################################
+disk_field() {
+  gcloud compute disks describe "$2" --project="$1" --zone="${ZONE}" --format="value($3)"
+}
+
+#######################################
+# Images, machine types, disk types and disks, with gcloud.
+# Globals:
+#   ZONE, IMAGE_PROJECT, IMAGE_FAMILY, EXPANDABLE_DISK_TYPE
+# Arguments:
+#   Project.
+#######################################
+check_storage() {
+  local project="$1" image output
+
+  step "gcloud: public images, read from their image project"
+  image="$(gcloud compute images describe-from-family "${IMAGE_FAMILY}" --project="${IMAGE_PROJECT}" --format='value(name)')"
+  [[ -n "${image}" ]] || fail "family ${IMAGE_FAMILY} of ${IMAGE_PROJECT} resolves to no image"
+  grep -qxF "${image}" <<<"$(gcloud compute images list --project="${IMAGE_PROJECT}" --no-standard-images --format='value(name)')" ||
+    fail "image ${image} is missing from the list of ${IMAGE_PROJECT}"
+  local waited=0
+  until [[ "$(gcloud compute images describe "${image}" --project="${IMAGE_PROJECT}" --format='value(status)')" == "READY" ]]; do
+    ((waited += 5))
+    ((waited <= 600)) || fail "image ${image} is not READY after ten minutes"
+    sleep 5
+  done
+  if gcloud compute images delete "${image}" --project="${IMAGE_PROJECT}" >/dev/null 2>&1; then
+    fail "a public image was deleted through the API"
+  fi
+
+  step "gcloud: machine types and disk types"
+  grep -qx e2-micro <<<"$(gcloud compute machine-types list --project="${project}" --zones="${ZONE}" --format='value(name)')" ||
+    fail "machine type e2-micro is missing from zone ${ZONE}"
+  [[ "$(gcloud compute machine-types describe e2-micro --project="${project}" --zone="${ZONE}" --format='value(guestCpus)')" == "2" ]] ||
+    fail "machine type e2-micro does not report 2 vCPUs"
+  grep -qx pd-standard <<<"$(gcloud compute disk-types list --project="${project}" --zones="${ZONE}" --format='value(name)')" ||
+    fail "disk type pd-standard is missing from zone ${ZONE}"
+
+  step "gcloud: disks, blank and from an image family"
+  gcloud compute disks create e2e-data --project="${project}" --zone="${ZONE}" --size=10GB --type=pd-standard \
+    --labels=purpose=e2e --description="End to end"
+  [[ "$(disk_field "${project}" e2e-data status)" == "READY" ]] || fail "the blank disk is not READY"
+  [[ "$(disk_field "${project}" e2e-data sizeGb)" == "10" ]] || fail "the blank disk does not hold 10 GB"
+  gcloud compute disks create e2e-boot --project="${project}" --zone="${ZONE}" \
+    --image-family="${IMAGE_FAMILY}" --image-project="${IMAGE_PROJECT}"
+  [[ "$(disk_field "${project}" e2e-boot status)" == "READY" ]] || fail "the disk created from an image is not READY"
+  [[ "$(disk_field "${project}" e2e-boot 'sourceImage.basename()')" == "${image}" ]] ||
+    fail "the disk does not name the image its family resolved to"
+  [[ "$(gcloud compute disks list --project="${project}" --format='value(name)' | wc -l)" -eq 2 ]] ||
+    fail "expected two disks in the project"
+
+  step "gcloud: labels and resize"
+  gcloud compute disks add-labels e2e-data --project="${project}" --zone="${ZONE}" --labels=team=storage
+  [[ "$(disk_field "${project}" e2e-data labels.team)" == "storage" && "$(disk_field "${project}" e2e-data labels.purpose)" == "e2e" ]] ||
+    fail "the labels of the disk were not updated"
+  if output="$(gcloud compute disks resize e2e-data --project="${project}" --zone="${ZONE}" --size=5GB 2>&1)"; then
+    fail "a disk was shrunk"
+  fi
+  if [[ "${EXPANDABLE_DISK_TYPE}" == "pd-standard" ]]; then
+    gcloud compute disks resize e2e-data --project="${project}" --zone="${ZONE}" --size=20GB
+    [[ "$(disk_field "${project}" e2e-data sizeGb)" == "20" ]] || fail "the disk was not resized"
+  else
+    if output="$(gcloud compute disks resize e2e-data --project="${project}" --zone="${ZONE}" --size=20GB 2>&1)"; then
+      fail "a disk of a type that is not declared expandable was resized"
+    fi
+    grep -q 'cannot be resized' <<<"${output}" || fail "expected the resize to be refused for its disk type, got: ${output}"
+  fi
+  if [[ -n "${EXPANDABLE_DISK_TYPE}" && "${EXPANDABLE_DISK_TYPE}" != "pd-standard" ]]; then
+    gcloud compute disks create e2e-grow --project="${project}" --zone="${ZONE}" --size=10GB --type="${EXPANDABLE_DISK_TYPE}"
+    gcloud compute disks resize e2e-grow --project="${project}" --zone="${ZONE}" --size=20GB
+    [[ "$(disk_field "${project}" e2e-grow sizeGb)" == "20" ]] || fail "the expandable disk was not resized"
+    gcloud compute disks delete e2e-grow --project="${project}" --zone="${ZONE}"
+  fi
+
+  step "gcloud: refusals"
+  if output="$(gcloud compute disks create e2e-huge --project="${project}" --zone="${ZONE}" --size=60000GB 2>&1)"; then
+    fail "a disk larger than the maximum was created"
+  fi
+  if output="$(gcloud compute disks create e2e-snap --project="${project}" --zone="${ZONE}" --source-snapshot=e2e-none 2>&1)"; then
+    fail "a disk was created from a snapshot"
+  fi
+}
+
+#######################################
+# Deletes what check_storage created.
+# Globals:
+#   ZONE
+# Arguments:
+#   Project.
+#######################################
+remove_storage() {
+  local project="$1"
+  step "gcloud: delete the disks"
+  gcloud compute disks delete e2e-data e2e-boot --project="${project}" --zone="${ZONE}"
+  [[ -z "$(gcloud compute disks list --project="${project}" --format='value(name)')" ]] ||
+    fail "disks remain after deletion"
 }
 
 #######################################
@@ -305,6 +437,11 @@ main() {
   else
     check_networking_unsupported "${project}"
   fi
+  if [[ "${COMPUTE_BACKEND}" == "true" ]]; then
+    check_storage "${project}"
+  else
+    check_storage_unsupported "${project}"
+  fi
 
   step "terraform: create a viewer account, its key and its bindings as the owner"
   export TF_VAR_gateway_url="${gateway_url}"
@@ -312,6 +449,11 @@ main() {
   export TF_VAR_project="${project}"
   export TF_VAR_region="${REGION}"
   export TF_VAR_network_backend="${NETWORK_BACKEND}"
+  export TF_VAR_compute_backend="${COMPUTE_BACKEND}"
+  export TF_VAR_zone="${ZONE}"
+  export TF_VAR_image_project="${IMAGE_PROJECT}"
+  export TF_VAR_image_family="${IMAGE_FAMILY}"
+  export TF_VAR_disk_type="${EXPANDABLE_DISK_TYPE:-pd-standard}"
   export TF_IN_AUTOMATION=1
   tf init -input=false -no-color >/dev/null
   tf apply -input=false -auto-approve -no-color
@@ -322,6 +464,17 @@ main() {
     expect_empty_plan "the firewall rule was changed" -var web_port=8443
     [[ "$(gcloud compute firewall-rules describe tf-allow-web --project="${project}" --format='value(allowed[0].ports[0])')" == "8443" ]] ||
       fail "terraform did not change the firewall rule"
+  fi
+  if [[ "${COMPUTE_BACKEND}" == "true" ]]; then
+    [[ "$(disk_field "${project}" tf-boot status)" == "READY" ]] || fail "terraform's disk is not READY"
+    [[ "$(disk_field "${project}" tf-boot labels.managed_by)" == "terraform" ]] || fail "terraform's disk lacks its label"
+    if [[ -n "${EXPANDABLE_DISK_TYPE}" ]]; then
+      step "terraform: grow and relabel a disk in place"
+      tf apply -input=false -auto-approve -no-color -var disk_size=20 -var disk_tier=gold
+      expect_empty_plan "the disk was grown" -var disk_size=20 -var disk_tier=gold
+      [[ "$(disk_field "${project}" tf-boot sizeGb)" == "20" && "$(disk_field "${project}" tf-boot labels.tier)" == "gold" ]] ||
+        fail "terraform did not grow and relabel the disk"
+    fi
   fi
   tf output -raw viewer_key | base64 --decode >"${viewer_key}"
   local viewer
@@ -339,6 +492,14 @@ main() {
     expect_denied "a viewer creating a network" \
       gcloud compute networks create intruder --project="${project}" --subnet-mode=custom
   fi
+  if [[ "${COMPUTE_BACKEND}" == "true" ]]; then
+    grep -qx e2e-data <<<"$(gcloud compute disks list --project="${project}" --format='value(name)')" ||
+      fail "the viewer cannot list disks"
+    expect_denied "a viewer creating a disk" \
+      gcloud compute disks create intruder --project="${project}" --zone="${ZONE}" --size=10GB
+    expect_denied "a viewer resizing a disk" \
+      gcloud compute disks resize e2e-data --project="${project}" --zone="${ZONE}" --size=30GB
+  fi
 
   step "gcloud: a deleted key stops working"
   activate "${owner_key}"
@@ -355,6 +516,9 @@ main() {
   tf destroy -input=false -auto-approve -no-color
   if [[ "${NETWORK_BACKEND}" == "true" ]]; then
     remove_networking "${project}"
+  fi
+  if [[ "${COMPUTE_BACKEND}" == "true" ]]; then
+    remove_storage "${project}"
   fi
 
   step "gcloud: delete the project"

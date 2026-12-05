@@ -1,6 +1,6 @@
 // Package computev1 serves the subset of the Compute Engine v1 REST API the platform
-// implements: regions and zones, VPC networks, subnetworks, firewall rules, routers and the
-// operations that track their changes.
+// implements: regions and zones, VPC networks, subnetworks, firewall rules, routers, images,
+// machine types, disk types, disks and the operations that track changes.
 package computev1
 
 import (
@@ -76,6 +76,7 @@ var reasons = map[apierror.Status]string{
 	apierror.Internal:           "internalError",
 	apierror.Unimplemented:      "notImplemented",
 	apierror.Unavailable:        "backendError",
+	apierror.PreconditionFailed: "conditionNotMet",
 }
 
 // reason gives the Compute reason of an error.
@@ -86,11 +87,27 @@ func reason(err *apierror.Error) string {
 	return reasons[err.Status]
 }
 
-// scope is where a request addresses resources: a project and, for regional ones, a region.
+// scope is where a request addresses resources: a project and, for regional or zonal ones, a
+// region or a zone.
 type scope struct {
 	project string
 	region  string
+	zone    string
 }
+
+// kind tells whether the scope is global, a region or a zone, as Compute paths spell it.
+func (s scope) kind() string {
+	switch {
+	case s.zone != "":
+		return domain.ScopeZones
+	case s.region != "":
+		return domain.ScopeRegions
+	}
+	return domain.ScopeGlobal
+}
+
+// location is the region or the zone of the scope, empty for the global one.
+func (s scope) location() string { return s.region + s.zone }
 
 func (h *Handler) match(r *http.Request) endpoint {
 	segments, verb := httpapi.SplitPath(r.URL.Path)
@@ -99,10 +116,13 @@ func (h *Handler) match(r *http.Request) endpoint {
 	}
 	at, rest := scope{project: segments[2]}, segments[3:]
 	switch {
-	case rest[0] == "zones":
+	case rest[0] == "zones" && len(rest) <= 2:
 		return h.matchZones(r.Method, at, rest[1:])
-	case rest[0] == "aggregated" && len(rest) == 2 && rest[1] == string(domain.Subnetworks) && r.Method == http.MethodGet:
-		return func(_ http.ResponseWriter, r *http.Request) (any, error) { return h.aggregatedSubnetworks(r, at) }
+	case rest[0] == "zones":
+		at.zone = rest[1]
+		return h.matchCollection(r.Method, at, rest[2], rest[3:])
+	case rest[0] == "aggregated" && len(rest) == 2 && r.Method == http.MethodGet:
+		return h.matchAggregated(at, rest[1])
 	case rest[0] == "global" && len(rest) >= 2:
 		return h.matchCollection(r.Method, at, rest[1], rest[2:])
 	case rest[0] == "regions" && len(rest) <= 2:
@@ -117,7 +137,13 @@ func (h *Handler) match(r *http.Request) endpoint {
 // matchCollection routes a call on a collection, on one of its resources (rest holds its name)
 // or on an action of a resource (rest holds its name and the action).
 func (h *Handler) matchCollection(method string, at scope, collection string, rest []string) endpoint {
-	regional := at.region != ""
+	regional, zonal := at.region != "", at.zone != ""
+	if zonal {
+		if collection == "operations" {
+			return h.matchOperations(method, at, rest)
+		}
+		return h.matchZonal(method, at, collection, rest)
+	}
 	switch {
 	case collection == "operations":
 		return h.matchOperations(method, at, rest)
@@ -129,8 +155,41 @@ func (h *Handler) matchCollection(method string, at scope, collection string, re
 		return h.matchSubnetworks(method, at, rest)
 	case collection == string(domain.Routers) && regional:
 		return h.matchRouters(method, at, rest)
+	case collection == string(domain.Images) && !regional:
+		return h.matchImages(method, at, rest)
 	}
 	return nil
+}
+
+// matchZonal routes a call on a collection of a zone.
+func (h *Handler) matchZonal(method string, at scope, collection string, rest []string) endpoint {
+	switch collection {
+	case string(domain.Disks):
+		return h.matchDisks(method, at, rest)
+	case machineTypes:
+		return h.matchMachineTypes(method, at, rest)
+	case diskTypes:
+		return h.matchDiskTypes(method, at, rest)
+	}
+	return nil
+}
+
+// matchAggregated routes the list of a collection across the regions or zones of a project.
+func (h *Handler) matchAggregated(at scope, collection string) endpoint {
+	var list func(*http.Request, scope) (any, error)
+	switch collection {
+	case string(domain.Subnetworks):
+		list = h.aggregatedSubnetworks
+	case string(domain.Disks):
+		list = h.aggregatedDisks
+	case machineTypes:
+		list = h.aggregatedMachineTypes
+	case diskTypes:
+		list = h.aggregatedDiskTypes
+	default:
+		return nil
+	}
+	return func(_ http.ResponseWriter, r *http.Request) (any, error) { return list(r, at) }
 }
 
 func unsupported(feature string) endpoint {
@@ -146,12 +205,15 @@ func (h *Handler) regionURL(project, region string) string {
 	return h.projectURL(project) + "/regions/" + region
 }
 
-// scopeURL is the link of a scope: a region, or the global scope of a project.
+// scopeURL is the link of a scope: a region, a zone, or the global scope of a project.
 func (h *Handler) scopeURL(at scope) string {
-	if at.region == "" {
-		return h.projectURL(at.project) + "/global"
+	switch at.kind() {
+	case domain.ScopeZones:
+		return h.zoneURL(at.project, at.zone)
+	case domain.ScopeRegions:
+		return h.regionURL(at.project, at.region)
 	}
-	return h.regionURL(at.project, at.region)
+	return h.projectURL(at.project) + "/global"
 }
 
 func (h *Handler) collectionURL(at scope, collection domain.Collection) string {

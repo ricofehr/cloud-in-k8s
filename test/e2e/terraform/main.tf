@@ -35,6 +35,48 @@ variable "network_backend" {
   default     = false
 }
 
+variable "compute_backend" {
+  description = "Whether the installation has a compute backend. Without one, no disk is created."
+  type        = bool
+  default     = false
+}
+
+variable "zone" {
+  description = "Zone of the installation to create zonal resources in."
+  type        = string
+  default     = "us-central1-a"
+}
+
+variable "image_project" {
+  description = "Image project to create the boot disk from."
+  type        = string
+  default     = "debian-cloud"
+}
+
+variable "image_family" {
+  description = "Image family of that project to create the boot disk from."
+  type        = string
+  default     = "debian-12"
+}
+
+variable "disk_type" {
+  description = "Type of the boot disk."
+  type        = string
+  default     = "pd-standard"
+}
+
+variable "disk_size" {
+  description = "Size of the boot disk in GB. Raising it grows the disk in place."
+  type        = number
+  default     = 10
+}
+
+variable "disk_tier" {
+  description = "Value of the tier label of the boot disk. Changing it relabels the disk in place."
+  type        = string
+  default     = "bronze"
+}
+
 variable "web_port" {
   description = "Port the web firewall rule allows. Changing it updates the rule in place."
   type        = number
@@ -145,5 +187,26 @@ resource "google_compute_router_nat" "main" {
   subnetwork {
     name                    = google_compute_subnetwork.main[0].id
     source_ip_ranges_to_nat = ["ALL_IP_RANGES"]
+  }
+}
+
+data "google_compute_image" "boot" {
+  count   = var.compute_backend ? 1 : 0
+  family  = var.image_family
+  project = var.image_project
+}
+
+resource "google_compute_disk" "boot" {
+  count       = var.compute_backend ? 1 : 0
+  name        = "tf-boot"
+  description = "Created by Terraform"
+  zone        = var.zone
+  type        = var.disk_type
+  size        = var.disk_size
+  image       = data.google_compute_image.boot[0].self_link
+
+  labels = {
+    managed_by = "terraform"
+    tier       = var.disk_tier
   }
 }

@@ -17,14 +17,15 @@ import (
 )
 
 // Compute stores the resources of one Compute collection as custom resources in their project
-// namespace. Build one with NewNetworks, NewSubnetworks, NewFirewalls or NewRouters.
+// namespace. Build one with NewNetworks, NewSubnetworks, NewFirewalls, NewRouters or NewDisks.
 type Compute[T any, O client.Object] struct {
 	client client.Client
 	label  string
 	// newObject and newList return empty values of the custom resource and of its list.
 	newObject func() O
 	newList   func() client.ObjectList
-	// region returns the region of a resource, empty for a global one, and meta its metadata.
+	// region returns the location of a resource, its region or its zone, empty for a global
+	// one, and meta its metadata.
 	region func(T) string
 	meta   func(*T) *domain.Meta
 	// write copies the desired state of a resource into its custom resource, and read builds
@@ -287,6 +288,40 @@ func NewRouters(kubeClient client.Client) *Compute[domain.Router, *v1alpha1.Comp
 			}
 		},
 		read: RouterFromObject,
+	}
+}
+
+// NewDisks returns the store of disks.
+func NewDisks(kubeClient client.Client) *Compute[domain.Disk, *v1alpha1.ComputeDisk] {
+	return &Compute[domain.Disk, *v1alpha1.ComputeDisk]{
+		client: kubeClient, label: "disk",
+		newObject: func() *v1alpha1.ComputeDisk { return &v1alpha1.ComputeDisk{} },
+		newList:   func() client.ObjectList { return &v1alpha1.ComputeDiskList{} },
+		region:    func(disk domain.Disk) string { return disk.Zone },
+		meta:      func(disk *domain.Disk) *domain.Meta { return &disk.Meta },
+		status:    func(object *v1alpha1.ComputeDisk) v1alpha1.ComputeStatus { return object.Status.ComputeStatus },
+		write: func(disk domain.Disk, object *v1alpha1.ComputeDisk) {
+			object.Spec = v1alpha1.ComputeDiskSpec{
+				ID: formatID(disk.ID), Name: disk.Name, Zone: disk.Zone, Description: disk.Description,
+				SizeGB: disk.SizeGB, Type: disk.Type, Labels: disk.Labels,
+			}
+			if disk.SourceImage.Name != "" {
+				object.Spec.SourceImage = &v1alpha1.DiskSourceImage{
+					Project: disk.SourceImage.Project, Name: disk.SourceImage.Name, ID: formatID(disk.SourceImageID),
+				}
+			}
+		},
+		read: func(object *v1alpha1.ComputeDisk) domain.Disk {
+			disk := domain.Disk{
+				Meta: domain.Meta{ID: parseID(object.Spec.ID), Description: object.Spec.Description},
+				Zone: object.Spec.Zone, SizeGB: object.Spec.SizeGB, Type: object.Spec.Type, Labels: object.Spec.Labels,
+				Volume: object.Status.Volume, Users: object.Status.Users,
+			}
+			if from := object.Spec.SourceImage; from != nil {
+				disk.SourceImage, disk.SourceImageID = domain.ImageName{Project: from.Project, Name: from.Name}, parseID(from.ID)
+			}
+			return disk
+		},
 	}
 }
 

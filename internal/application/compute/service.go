@@ -1,5 +1,6 @@
 // Package compute holds the Compute Engine use cases: locations, VPC networks, subnetworks,
-// firewall rules, routers and the operations that track their changes.
+// firewall rules, routers, disks, the catalogues of images, machine types and disk types, and
+// the operations that track changes.
 package compute
 
 import (
@@ -47,7 +48,10 @@ type Service struct {
 	Subnetworks Store[domain.Subnetwork]
 	Firewalls   Store[domain.Firewall]
 	Routers     Store[domain.Router]
-	Authorizer  Authorizer
+	Disks       Store[domain.Disk]
+	// Images reports the state of the import of the catalogue's images.
+	Images     ImageStatus
+	Authorizer Authorizer
 	// NewID draws the numeric id of a new resource.
 	NewID func() (uint64, error)
 }
@@ -128,7 +132,8 @@ func operationRef(verb operation.Verb, kind string, meta domain.Meta, region str
 	return ref
 }
 
-// Operation is a polled Compute operation and what it targets.
+// Operation is a polled Compute operation and what it targets. Region holds the location of
+// the target, a region or a zone.
 type Operation struct {
 	Ref        operation.Ref
 	State      operation.State
@@ -160,14 +165,17 @@ var operationTargets = map[string]operationTarget{
 		metaOf(func(s *Service) Store[domain.Firewall] { return s.Firewalls }, func(n domain.Firewall) domain.Meta { return n.Meta })},
 	KindRouter: {domain.Routers, iam.PermRoutersGet,
 		metaOf(func(s *Service) Store[domain.Router] { return s.Routers }, func(n domain.Router) domain.Meta { return n.Meta })},
+	KindDisk: {domain.Disks, iam.PermDisksGet,
+		metaOf(func(s *Service) Store[domain.Disk] { return s.Disks }, func(n domain.Disk) domain.Meta { return n.Meta })},
 }
 
 // CollectionOf returns the collection of the resources an operation of the given kind targets.
 func CollectionOf(kind string) domain.Collection { return operationTargets[kind].collection }
 
-// GetOperation polls an operation issued in the given project and scope (region, or "" for
-// global). The caller must be allowed to read the resource the operation targets.
-func (s *Service) GetOperation(ctx context.Context, caller auth.Principal, projectID, region, id string) (Operation, error) {
+// GetOperation polls an operation issued in the given project, scope (global, regions or zones)
+// and location (the region or zone, "" for global). The caller must be allowed to read the
+// resource the operation targets.
+func (s *Service) GetOperation(ctx context.Context, caller auth.Principal, projectID, scope, region, id string) (Operation, error) {
 	notFound := apierror.New(apierror.NotFound, "operation not found")
 	ref, err := operation.Decode(id)
 	if err != nil {
@@ -175,7 +183,7 @@ func (s *Service) GetOperation(ctx context.Context, caller auth.Principal, proje
 	}
 	target, known := operationTargets[ref.Kind]
 	targetRegion, name := domain.SplitObjectKey(ref.Name)
-	if !known || ref.Namespace != projectID || targetRegion != region || target.collection.Regional() != (region != "") {
+	if !known || ref.Namespace != projectID || targetRegion != region || target.collection.Scope() != scope {
 		return Operation{}, notFound
 	}
 	if err := s.require(ctx, caller, projectID, target.permission); err != nil {

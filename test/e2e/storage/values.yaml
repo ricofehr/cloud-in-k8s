@@ -1,0 +1,28 @@
+# Chart values of the `storage` CI job: the compute backend on a kind cluster running CDI, with
+# a catalogue of one small image and of an entry whose checksum is wrong on purpose.
+computeBackend:
+  enabled: true
+compute:
+  diskTypes:
+    # The default StorageClass of kind cannot grow a volume.
+    - name: pd-standard
+      description: "Standard persistent disk"
+      storageClass: ""
+      expandable: false
+  images:
+    - project: cirros-cloud
+      name: cirros-063-x86-64
+      family: cirros
+      description: "CirrOS 0.6.3, a minimal image for tests"
+      architecture: X86_64
+      diskSizeGb: 1
+      url: https://download.cirros-cloud.net/0.6.3/cirros-0.6.3-x86_64-disk.img
+      checksum: sha256:7d6355852aeb6dbcd191bcda7cd74f1536cfe5cbf8a10495a7283a8396e4b75b
+    - project: cirros-cloud
+      name: cirros-063-tampered
+      family: cirros-tampered
+      description: "The same download, expected under a checksum it does not have"
+      architecture: X86_64
+      diskSizeGb: 1
+      url: https://download.cirros-cloud.net/0.6.3/cirros-0.6.3-x86_64-disk.img
+      checksum: sha256:0000000000000000000000000000000000000000000000000000000000000000

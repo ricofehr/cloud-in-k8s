@@ -41,6 +41,7 @@ type operationBody struct {
 	TargetLink          string          `json:"targetLink"`
 	User                string          `json:"user,omitempty"`
 	Region              string          `json:"region,omitempty"`
+	Zone                string          `json:"zone,omitempty"`
 	SelfLink            string          `json:"selfLink"`
 	Error               *operationError `json:"error,omitempty"`
 	HTTPErrorStatusCode int             `json:"httpErrorStatusCode,omitempty"`
@@ -68,6 +69,9 @@ func (h *Handler) renderOperation(at scope, ref operation.Ref, state operation.S
 	if at.region != "" {
 		body.Region = h.regionURL(at.project, at.region)
 	}
+	if at.zone != "" {
+		body.Zone = h.zoneURL(at.project, at.zone)
+	}
 	if state.Done {
 		body.Status, body.Progress = statusDone, 100
 	}
@@ -94,7 +98,7 @@ func (h *Handler) getOperation(r *http.Request, at scope, name string) (operatio
 	if !issuedHere {
 		return operationBody{}, apierror.New(apierror.NotFound, "operation not found")
 	}
-	polled, err := h.Compute.GetOperation(r.Context(), httpapi.Caller(r), at.project, at.region, id)
+	polled, err := h.Compute.GetOperation(r.Context(), httpapi.Caller(r), at.project, at.kind(), at.location(), id)
 	if err != nil {
 		return operationBody{}, err
 	}
