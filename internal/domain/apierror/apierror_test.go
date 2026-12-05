@@ -11,6 +11,7 @@ func TestStatusCodes(t *testing.T) {
 		InvalidArgument: {400, 3}, FailedPrecondition: {400, 9}, Unauthenticated: {401, 16},
 		PermissionDenied: {403, 7}, NotFound: {404, 5}, AlreadyExists: {409, 6}, Aborted: {409, 10},
 		ResourceExhausted: {429, 8}, Internal: {500, 13}, Unimplemented: {501, 12}, Unavailable: {503, 14},
+		PreconditionFailed: {412, 9},
 	}
 	if len(want) != len(statusCodes) {
 		t.Fatalf("test covers %d statuses, package defines %d", len(want), len(statusCodes))

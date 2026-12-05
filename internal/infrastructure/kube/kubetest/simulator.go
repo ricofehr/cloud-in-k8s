@@ -27,6 +27,14 @@ const (
 	simulatorInterval = 50 * time.Millisecond
 )
 
+// ComputeTopology returns the topology tests of the compute backend run with: one region, no
+// network backend, and the test catalogue.
+func ComputeTopology() compute.Topology {
+	topology := Topology(false)
+	topology.Catalog = Catalog()
+	return topology
+}
+
 // Topology returns the topology tests run with: one region, and a network backend when asked.
 func Topology(networkBackend bool) compute.Topology {
 	topology := compute.Topology{

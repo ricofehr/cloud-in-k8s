@@ -1,5 +1,6 @@
 // Package compute holds the model of the Compute Engine resources the platform implements:
-// locations, VPC networks, subnetworks, firewall rules and routers.
+// locations, VPC networks, subnetworks, firewall rules, routers, disks and the catalogues of
+// images, machine types and disk types.
 package compute
 
 import (
@@ -41,10 +42,33 @@ const (
 	Subnetworks Collection = "subnetworks"
 	Firewalls   Collection = "firewalls"
 	Routers     Collection = "routers"
+	Disks       Collection = "disks"
+	Images      Collection = "images"
+)
+
+// Scopes of a collection, as they appear in Compute paths.
+const (
+	ScopeGlobal  = "global"
+	ScopeRegions = "regions"
+	ScopeZones   = "zones"
 )
 
 // Regional reports whether resources of the collection live in a region.
 func (c Collection) Regional() bool { return c == Subnetworks || c == Routers }
+
+// Zonal reports whether resources of the collection live in a zone.
+func (c Collection) Zonal() bool { return c == Disks }
+
+// Scope returns the kind of location resources of the collection live in.
+func (c Collection) Scope() string {
+	switch {
+	case c.Regional():
+		return ScopeRegions
+	case c.Zonal():
+		return ScopeZones
+	}
+	return ScopeGlobal
+}
 
 // ReasonInUse is the Compute reason of a refusal to delete a resource another one depends on.
 const ReasonInUse = "resourceInUseByAnotherResource"
@@ -56,25 +80,25 @@ func InUse(format string, args ...any) error {
 	return err
 }
 
-// regionSeparator cannot appear in a resource name, which keeps object keys unambiguous.
-const regionSeparator = "."
+// locationSeparator cannot appear in a resource name, which keeps object keys unambiguous.
+const locationSeparator = "."
 
 // ObjectKey returns the key under which a resource is stored inside its project: its name,
-// prefixed with its region when it has one.
-func ObjectKey(region, name string) string {
-	if region == "" {
+// prefixed with its location, a region or a zone, when it has one.
+func ObjectKey(location, name string) string {
+	if location == "" {
 		return name
 	}
-	return region + regionSeparator + name
+	return location + locationSeparator + name
 }
 
 // SplitObjectKey is the inverse of ObjectKey.
-func SplitObjectKey(key string) (region, name string) {
-	region, name, regional := strings.Cut(key, regionSeparator)
-	if !regional {
+func SplitObjectKey(key string) (location, name string) {
+	location, name, located := strings.Cut(key, locationSeparator)
+	if !located {
 		return "", key
 	}
-	return region, name
+	return location, name
 }
 
 var namePattern = regexp.MustCompile(`^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$`)
@@ -97,29 +121,40 @@ type Reference struct {
 	Name   string
 }
 
-// ParseReference reads a reference to a resource of the given collection, written as a full
-// URL, a path starting at "projects/", a path relative to the project, or a bare name. A bare
-// name of a regional collection is looked up in defaultRegion.
-func ParseReference(raw string, collection Collection, projectID, defaultRegion string) (Reference, error) {
-	invalid := apierror.New(apierror.InvalidArgument, "%q is not a valid reference to a resource of %s", raw, collection)
+// referencePath splits a reference written as a full URL, a path starting at "projects/" or a
+// path relative to a project into the project it names, empty when it names none, and the
+// segments below it.
+func referencePath(raw string) (project string, segments []string, valid bool) {
 	path := raw
 	if strings.Contains(path, "://") {
 		_, afterProjects, found := strings.Cut(path, "/projects/")
 		if !found {
-			return Reference{}, invalid
+			return "", nil, false
 		}
 		path = "projects/" + afterProjects
 	}
-	segments := strings.Split(strings.Trim(path, "/"), "/")
-	if segments[0] == "projects" {
-		if len(segments) < 3 {
-			return Reference{}, invalid
-		}
-		if segments[1] != projectID {
-			return Reference{}, apierror.New(apierror.InvalidArgument,
-				"%q belongs to another project: references across projects are not supported", raw)
-		}
-		segments = segments[2:]
+	segments = strings.Split(strings.Trim(path, "/"), "/")
+	if segments[0] != "projects" {
+		return "", segments, true
+	}
+	if len(segments) < 3 {
+		return "", nil, false
+	}
+	return segments[1], segments[2:], true
+}
+
+// ParseReference reads a reference to a resource of the given collection, global or regional,
+// written as a full URL, a path starting at "projects/", a path relative to the project, or a
+// bare name. A bare name of a regional collection is looked up in defaultRegion.
+func ParseReference(raw string, collection Collection, projectID, defaultRegion string) (Reference, error) {
+	invalid := apierror.New(apierror.InvalidArgument, "%q is not a valid reference to a resource of %s", raw, collection)
+	project, segments, valid := referencePath(raw)
+	if !valid {
+		return Reference{}, invalid
+	}
+	if project != "" && project != projectID {
+		return Reference{}, apierror.New(apierror.InvalidArgument,
+			"%q belongs to another project: references across projects are not supported", raw)
 	}
 	reference := Reference{}
 	switch {
@@ -128,9 +163,9 @@ func ParseReference(raw string, collection Collection, projectID, defaultRegion 
 		if collection.Regional() {
 			reference.Region = defaultRegion
 		}
-	case len(segments) == 3 && segments[0] == "global" && !collection.Regional() && segments[1] == string(collection):
+	case len(segments) == 3 && segments[0] == ScopeGlobal && !collection.Regional() && segments[1] == string(collection):
 		reference = Reference{Name: segments[2]}
-	case len(segments) == 4 && segments[0] == "regions" && collection.Regional() && segments[2] == string(collection):
+	case len(segments) == 4 && segments[0] == ScopeRegions && collection.Regional() && segments[2] == string(collection):
 		reference = Reference{Region: segments[1], Name: segments[3]}
 	default:
 		return Reference{}, invalid

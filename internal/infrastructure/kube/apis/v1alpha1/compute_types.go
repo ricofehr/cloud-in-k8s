@@ -293,9 +293,87 @@ type ComputeRouterList struct {
 	Items           []ComputeRouter `json:"items"`
 }
 
+// DiskSourceImage names the catalogue image a disk was created from.
+type DiskSourceImage struct {
+	// Project is the image project that holds the image.
+	Project string `json:"project"`
+	Name    string `json:"name"`
+	// ID is the numeric id the image had when the disk was created, as a decimal string.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,20}$`
+	ID string `json:"id"`
+}
+
+// ComputeDiskSpec is the desired state of a disk. The object is named <zone>.<name>.
+type ComputeDiskSpec struct {
+	// ID is the numeric id of the resource, as a decimal string.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,20}$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="id is immutable"
+	ID string `json:"id"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="name is immutable"
+	Name string `json:"name"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="zone is immutable"
+	Zone string `json:"zone"`
+	// +kubebuilder:validation:MaxLength=2048
+	// +optional
+	Description string `json:"description,omitempty"`
+	// SizeGB is the size of the disk; it only ever grows.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="a disk cannot shrink"
+	SizeGB int64 `json:"sizeGb"`
+	// Type names the disk type, which the installation maps to a storage class.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="type is immutable"
+	Type string `json:"type"`
+	// SourceImage is the image the disk holds the content of; absent for a blank disk.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="sourceImage is immutable"
+	// +optional
+	SourceImage *DiskSourceImage `json:"sourceImage,omitempty"`
+	// +kubebuilder:validation:MaxProperties=64
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+}
+
+// ComputeDiskStatus is the observed state of a disk.
+type ComputeDiskStatus struct {
+	ComputeStatus `json:",inline"`
+	// Volume names the claim, in this namespace, that holds the content of the disk, once it
+	// has been provisioned.
+	// +optional
+	Volume string `json:"volume,omitempty"`
+	// Users names the instances the disk is attached to.
+	// +optional
+	// +listType=set
+	Users []string `json:"users,omitempty"`
+}
+
+// ComputeDisk is a Compute Engine persistent disk.
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:metadata:annotations="helm.sh/resource-policy=keep"
+// +kubebuilder:metadata:annotations="argocd.argoproj.io/sync-options=Delete=false,Prune=false"
+// +kubebuilder:printcolumn:name="Size",type=integer,JSONPath=`.spec.sizeGb`
+// +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.spec.type`
+// +kubebuilder:printcolumn:name="Volume",type=string,JSONPath=`.status.volume`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+type ComputeDisk struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   ComputeDiskSpec   `json:"spec"`
+	Status ComputeDiskStatus `json:"status,omitempty"`
+}
+
+// ComputeDiskList is a list of disks.
+// +kubebuilder:object:root=true
+type ComputeDiskList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []ComputeDisk `json:"items"`
+}
+
 // The reconcilers reach the status every Compute resource shares through StatusRef.
 
 func (n *ComputeNetwork) StatusRef() *ComputeStatus    { return &n.Status.ComputeStatus }
 func (s *ComputeSubnetwork) StatusRef() *ComputeStatus { return &s.Status.ComputeStatus }
 func (f *ComputeFirewall) StatusRef() *ComputeStatus   { return &f.Status }
 func (r *ComputeRouter) StatusRef() *ComputeStatus     { return &r.Status.ComputeStatus }
+func (d *ComputeDisk) StatusRef() *ComputeStatus       { return &d.Status.ComputeStatus }

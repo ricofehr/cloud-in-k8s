@@ -56,6 +56,23 @@ const (
 	PermRoutersList   = "compute.routers.list"
 	PermRoutersUpdate = "compute.routers.update"
 	PermRoutersDelete = "compute.routers.delete"
+
+	PermDisksCreate    = "compute.disks.create"
+	PermDisksGet       = "compute.disks.get"
+	PermDisksList      = "compute.disks.list"
+	PermDisksDelete    = "compute.disks.delete"
+	PermDisksResize    = "compute.disks.resize"
+	PermDisksSetLabels = "compute.disks.setLabels"
+	PermDisksUse       = "compute.disks.use"
+
+	PermImagesGet         = "compute.images.get"
+	PermImagesList        = "compute.images.list"
+	PermImagesUseReadOnly = "compute.images.useReadOnly"
+
+	PermMachineTypesGet  = "compute.machineTypes.get"
+	PermMachineTypesList = "compute.machineTypes.list"
+	PermDiskTypesGet     = "compute.diskTypes.get"
+	PermDiskTypesList    = "compute.diskTypes.list"
 )
 
 var computeLocationRead = []string{PermRegionsGet, PermRegionsList, PermZonesGet, PermZonesList}
@@ -63,6 +80,14 @@ var computeLocationRead = []string{PermRegionsGet, PermRegionsList, PermZonesGet
 var computeNetworkRead = []string{
 	PermNetworksGet, PermNetworksList, PermSubnetworksGet, PermSubnetworksList,
 	PermFirewallsGet, PermFirewallsList, PermRoutersGet, PermRoutersList,
+}
+
+var computeCatalogRead = []string{
+	PermImagesGet, PermImagesList, PermMachineTypesGet, PermMachineTypesList, PermDiskTypesGet, PermDiskTypesList,
+}
+
+var computeDisks = []string{
+	PermDisksCreate, PermDisksGet, PermDisksList, PermDisksDelete, PermDisksResize, PermDisksSetLabels, PermDisksUse,
 }
 
 var allPermissions = []string{
@@ -76,6 +101,9 @@ var allPermissions = []string{
 	PermSubnetworksCreate, PermSubnetworksGet, PermSubnetworksList, PermSubnetworksDelete,
 	PermFirewallsCreate, PermFirewallsGet, PermFirewallsList, PermFirewallsUpdate, PermFirewallsDelete,
 	PermRoutersCreate, PermRoutersGet, PermRoutersList, PermRoutersUpdate, PermRoutersDelete,
+	PermDisksCreate, PermDisksGet, PermDisksList, PermDisksDelete, PermDisksResize, PermDisksSetLabels, PermDisksUse,
+	PermImagesGet, PermImagesList, PermImagesUseReadOnly,
+	PermMachineTypesGet, PermMachineTypesList, PermDiskTypesGet, PermDiskTypesList,
 }
 
 // Role is a named set of permissions.
@@ -162,6 +190,12 @@ var roles = []Role{
 		Name: "roles/compute.networkViewer", Title: "Compute Network Viewer",
 		Description: "Read networks, subnetworks, firewall rules and routers.",
 		Permissions: slices.Concat(computeLocationRead, computeNetworkRead, []string{PermProjectsGet}),
+	},
+	{
+		Name: "roles/compute.storageAdmin", Title: "Compute Storage Admin",
+		Description: "Create and manage disks; read images, machine types and disk types.",
+		Permissions: slices.Concat(computeLocationRead, computeCatalogRead, computeDisks,
+			[]string{PermProjectsGet, PermImagesUseReadOnly}),
 	},
 }
 

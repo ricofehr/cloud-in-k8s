@@ -49,6 +49,78 @@ compute:
     subnetworks: 100
     firewalls: 200
     routers: 10
+    disks: 100
+    # Total size of the disks of one project, in GB.
+    totalDiskSizeGb: 500
+  # Largest size of one disk, in GB.
+  maxDiskSizeGb: 100
+  # Machine types the Compute API offers, identically in every zone.
+  machineTypes:
+    - name: e2-micro
+      description: "E2 shared-core, 2 vCPUs, 1 GB of memory"
+      guestCpus: 2
+      memoryMb: 1024
+      sharedCpu: true
+    - name: e2-small
+      description: "E2 shared-core, 2 vCPUs, 2 GB of memory"
+      guestCpus: 2
+      memoryMb: 2048
+      sharedCpu: true
+    - name: f1-micro
+      description: "Shared-core, 1 vCPU, 0.6 GB of memory"
+      guestCpus: 1
+      memoryMb: 614
+      sharedCpu: true
+    - name: g1-small
+      description: "Shared-core, 1 vCPU, 1.7 GB of memory"
+      guestCpus: 1
+      memoryMb: 1740
+      sharedCpu: true
+  # Disk types the Compute API offers, each backed by a StorageClass of the cluster. An empty
+  # storageClass means the cluster's default one. Set expandable only when that class has
+  # allowVolumeExpansion: disks of a type that is not expandable cannot be resized.
+  diskTypes:
+    - name: pd-standard
+      description: "Standard persistent disk"
+      storageClass: ""
+      expandable: false
+    # - name: pd-balanced
+    #   description: "Balanced persistent disk"
+    #   storageClass: ceph-block
+    #   expandable: true
+    # - name: pd-ssd
+    #   description: "SSD persistent disk"
+    #   storageClass: ceph-block-ssd
+    #   expandable: true
+  # Public images, served read-only from their image project. With the compute backend enabled
+  # the controller downloads each one once from its url, over HTTPS, and keeps it only when it
+  # matches its checksum (sha256:<hex> or sha512:<hex>). diskSizeGb is the virtual size of the
+  # image, rounded up. A family resolves to its imported member listed last. architecture
+  # defaults to X86_64; an ARM64 cluster needs its own catalogue.
+  images:
+    - project: debian-cloud
+      name: debian-12-bookworm-v20261130
+      family: debian-12
+      description: "Debian 12 (bookworm), generic cloud image, build 20261130-2678"
+      architecture: X86_64
+      diskSizeGb: 3
+      url: https://cloud.debian.org/images/cloud/bookworm/20261130-2678/debian-12-genericcloud-amd64-20261130-2678.qcow2
+      checksum: sha512:2fc43c1c977c4e1d81aef0789b410e3d2b663aec32bc6b9340e102669b822311608aa93aa5fb9d98b585902134fb850a09e5aeaadfaf43be271d462b938c9397
+    - project: ubuntu-os-cloud
+      name: ubuntu-2404-noble-amd64-v20261017
+      family: ubuntu-2404-lts-amd64
+      description: "Ubuntu 24.04 LTS (noble), cloud image, release 20261017"
+      architecture: X86_64
+      diskSizeGb: 4
+      url: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+      checksum: sha256:04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
+
+computeBackend:
+  # Backs disks and the image catalogue with CDI (Containerized Data Importer), which must be
+  # installed on the cluster first, with a StorageClass for each disk type above; see
+  # docs/install.md. When false, the Compute API answers UNIMPLEMENTED for images, machine
+  # types, disk types and disks, and the platform holds no access right on CDI's kinds.
+  enabled: false
 
 networkBackend:
   # Backs VPC networks, subnetworks, firewall rules and Cloud NAT with Kube-OVN (in non-primary

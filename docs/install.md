@@ -37,12 +37,20 @@ controller, a bootstrap Job and a ConfigMap holding the installation's configura
 | `bootstrap.enabled` | `true` | Create the platform administrator after install. |
 | `compute.regions` | `us-central1` with zone `us-central1-a` and `autoSubnetCidr` `10.128.0.0/20` | Regions and zones the Compute API exposes. They are names: every zone is this cluster. A zone is named `<region>-<suffix>`; `autoSubnetCidr` is the range an auto mode network gets in the region. |
 | `compute.reservedRanges` | `[]` | Ranges no subnetwork may overlap. Required with the network backend. |
-| `compute.quotas` | 15 networks, 100 subnetworks, 200 firewall rules, 10 routers | How many resources of each kind one project may hold. |
+| `compute.quotas` | 15 networks, 100 subnetworks, 200 firewall rules, 10 routers, 100 disks, 500 GB of disks in total | How many resources of each kind one project may hold. |
+| `compute.maxDiskSizeGb` | `100` | Largest size of one disk, in GB. |
+| `compute.machineTypes` | `e2-micro`, `e2-small`, `f1-micro`, `g1-small` | Machine types the Compute API offers: name, vCPUs, memory. |
+| `compute.diskTypes` | `pd-standard` on the default StorageClass, not expandable | Disk types the Compute API offers, each with the StorageClass that backs it and whether that class can grow a volume. |
+| `compute.images` | one Debian 12 and one Ubuntu 24.04 build, `amd64` | Public images: image project, name, family, size, HTTPS URL and checksum. |
+| `computeBackend.enabled` | `false` | Back images and disks with CDI. See [Compute backend](#compute-backend). |
 | `networkBackend.enabled` | `false` | Back networks, subnetworks, firewall rules and Cloud NAT with Kube-OVN and Multus. See [Network backend](#network-backend). |
 | `networkBackend.externalSubnet` | `""` | Kube-OVN Subnet that Cloud NAT takes its addresses from. Empty: no Cloud NAT. |
 
 The chart refuses to render a configuration with no region, a region or zone listed twice, an
-invalid or overlapping range, or the network backend enabled without reserved ranges.
+invalid or overlapping range, or the network backend enabled without reserved ranges. It also
+refuses an image without a checksum or whose URL is not HTTPS, an image, machine type or disk
+type listed twice, a disk type that names no `storageClass`, and the compute backend enabled
+without a disk type or without a machine type.
 
 `gateway.externalURL` must not change after the first key file is handed out: existing key
 files would point at the old token endpoint.
@@ -136,6 +144,78 @@ longer be deleted.
 What the API does and how it differs from Google Cloud is in
 [services/compute-networking.md](services/compute-networking.md).
 
+## Compute backend
+
+Without a compute backend the platform answers `501 UNIMPLEMENTED` on images, machine types,
+disk types and disks. To serve them, the cluster must run, before `computeBackend.enabled` is
+set:
+
+- **CDI**, the Containerized Data Importer of KubeVirt. The platform is tested against CDI
+  `v1.67.0`. KubeVirt itself is not needed until instances are served.
+- **A StorageClass for each disk type** of `compute.diskTypes`. An empty `storageClass` means the
+  default class of the cluster.
+
+Installing these is the job of whatever provisions the cluster, not of this chart. If the
+backend is enabled on a cluster that lacks CDI, the controller refuses to start and its log
+names the missing kind.
+
+Then:
+
+```sh
+helm upgrade gcp-in-k8s deploy/chart/gcp-in-k8s --namespace gcp-in-k8s --reuse-values \
+  --set computeBackend.enabled=true
+```
+
+**Disk types.** Map each disk type you want to offer to a StorageClass, and declare it
+`expandable` only when that class has `allowVolumeExpansion: true`: the API refuses to resize a
+disk of a type that is not declared expandable, rather than start an operation the storage
+would refuse.
+
+```yaml
+compute:
+  diskTypes:
+    - name: pd-standard
+      description: "Standard persistent disk"
+      storageClass: ""          # the default class of the cluster
+      expandable: false
+    - name: pd-ssd
+      description: "SSD persistent disk"
+      storageClass: ceph-block-ssd
+      expandable: true
+```
+
+**Images.** As soon as it starts, the controller downloads every image of `compute.images` into
+a volume of the platform namespace, on the StorageClass of the first disk type. The cluster
+therefore needs outbound HTTPS access to the URLs of the catalogue, and room for the images:
+the default catalogue takes 7 GB. An image is offered (`READY`) only once its content matched
+its checksum; `kubectl -n gcp-in-k8s get datavolumes` shows the imports.
+
+- To offer **other images**, replace the catalogue. Pin a dated build, never a `latest` URL, and
+  take the checksum from the publisher. `diskSizeGb` is the virtual size of the image, rounded
+  up, which `qemu-img info` reports. A family resolves to its `READY` member listed last, so a
+  new build is added after the previous one.
+- To **mirror** the images, for a cluster without access to the Internet, copy the files to an
+  HTTPS server the cluster reaches and change only the URLs: the checksums stay those of the
+  publisher.
+- The default catalogue is `amd64`. An `arm64` cluster needs a catalogue of `arm64` images, with
+  `architecture: ARM64`.
+- An image removed from the catalogue is removed from the cluster at the next upgrade. The
+  disks created from it are copies and keep their content.
+
+**Storage that clones.** A disk created from an image is a copy of the image's volume. With a
+CSI driver that supports volume cloning or snapshots, CDI makes that copy without moving data;
+otherwise it copies the whole image for every disk, which is fine for a few GB and slow beyond.
+
+**Node-local storage.** Volumes are filled when the disk is created, not when a pod first uses
+it. On a StorageClass that binds a volume to a node, such as a local-path provisioner, a disk is
+therefore tied to a node before any instance exists, and the instance will have to run there.
+
+**Disabling the backend again.** Delete the disks of every project first. With the backend off
+nothing releases them, and their projects could no longer be deleted.
+
+What the API does and how it differs from Google Cloud is in
+[services/compute-disks.md](services/compute-disks.md).
+
 ## Using it
 
 See the [README](../README.md#provision-services-with-gcloud) for the client configuration and
@@ -146,8 +226,8 @@ and renders them at `/swagger`; [DEEP.md](../DEEP.md) explains how the platform 
 
 | Component | Cluster access |
 |---|---|
-| gateway | reads and writes the platform's custom resources in every namespace (the networking ones only with the network backend); creates and reads its signing-key Secret |
-| controller | reads Projects; creates and deletes namespaces (it only deletes a namespace it owns); creates each project's initial IAM policy. With the network backend: reads the networking resources, and creates, updates and deletes Kube-OVN objects and Multus attachments (it only changes those it made) |
+| gateway | reads and writes the platform's custom resources in every namespace (the networking ones only with the network backend, disks only with the compute backend); creates and reads its signing-key Secret. With the compute backend: reads the DataVolumes of the platform namespace, to tell whether each image is imported |
+| controller | reads Projects; creates and deletes namespaces (it only deletes a namespace it owns); creates each project's initial IAM policy. With the network backend: reads the networking resources, and creates, updates and deletes Kube-OVN objects and Multus attachments (it only changes those it made). With the compute backend: reads disks; creates, patches and deletes CDI DataVolumes (only those it made) in the platform namespace and in project namespaces; reads and patches claims, to grow a disk; may use the volumes of the platform namespace as the source of a copy |
 | bootstrap | creates the system project, the administrator account, its key and the admin Secret |
 
 All pods run as non-root with a read-only root filesystem and satisfy the `restricted` Pod
@@ -177,13 +257,13 @@ namespaces and, with the network backend, what they hold in Kube-OVN.
 
 ## Prerequisites for the services to come
 
-This release provides projects, IAM, authentication and networking. The next services rely on
+This release provides projects, IAM, authentication, networking, images and disks. The next services rely on
 operators that the cluster must already run; installing them is the job of whatever provisions
 the cluster, not of this chart:
 
 | Service | Needs |
 |---|---|
-| Compute Engine, Images | KubeVirt and CDI, hardware virtualization on the worker nodes, a default block StorageClass |
+| Compute Engine instances | KubeVirt, next to the CDI the compute backend already needs, and hardware virtualization on the worker nodes |
 | Cloud SQL | CloudNativePG |
 | Pub/Sub | NATS with JetStream |
 | Load balancers | a `LoadBalancer` implementation (for example Cilium LB-IPAM with L2 announcements) and Gateway API |

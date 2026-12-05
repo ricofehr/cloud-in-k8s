@@ -39,6 +39,8 @@ type harness struct {
 	subnetworks *apptest.ComputeStore[domain.Subnetwork]
 	firewalls   *apptest.ComputeStore[domain.Firewall]
 	routers     *apptest.ComputeStore[domain.Router]
+	disks       *apptest.ComputeStore[domain.Disk]
+	images      apptest.ImageStatuses
 }
 
 func newHarness(t *testing.T) *harness {
@@ -54,15 +56,20 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{
 		t: t, networks: apptest.NewNetworkStore(), subnetworks: apptest.NewSubnetworkStore(),
 		firewalls: apptest.NewFirewallStore(), routers: apptest.NewRouterStore(),
+		disks: apptest.NewDiskStore(), images: apptest.ImageStatuses{},
 	}
 	nextID := uint64(5000)
 	h.handler = &computev1.Handler{
 		ExternalURL: "https://cloud.example.test", WaitTimeout: 400 * time.Millisecond, WaitInterval: 20 * time.Millisecond,
 		Compute: &compute.Service{
-			Topology: domain.Topology{Regions: []domain.Region{
-				{Name: "us-central1", Zones: []string{"us-central1-a"}, AutoSubnetRange: netip.MustParsePrefix("10.128.0.0/20")},
-			}},
+			Topology: domain.Topology{
+				Regions: []domain.Region{
+					{Name: "us-central1", Zones: []string{"us-central1-a"}, AutoSubnetRange: netip.MustParsePrefix("10.128.0.0/20")},
+				},
+				Catalog: testCatalog(),
+			},
 			Networks: h.networks, Subnetworks: h.subnetworks, Firewalls: h.firewalls, Routers: h.routers,
+			Disks: h.disks, Images: h.images,
 			Authorizer: &iam.Authorizer{Policies: memory.Policies},
 			NewID:      func() (uint64, error) { nextID++; return nextID, nil },
 		},

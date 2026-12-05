@@ -82,6 +82,14 @@ func TestChartConfigurationIsReadable(t *testing.T) {
 		!topology.NetworkBackend || topology.ExternalSubnet != "ovn-vpc-external-network" {
 		t.Errorf("configuration read from the chart: %+v", topology)
 	}
+	catalog, quotas := topology.Catalog, topology.EffectiveQuotas()
+	if catalog.Enabled || len(catalog.MachineTypes) != 4 || len(catalog.DiskTypes) != 1 || len(catalog.Images) != 2 ||
+		catalog.EffectiveMaxDiskSizeGB() != 100 || quotas.Disks != 100 || quotas.DiskSizeGB != 500 {
+		t.Errorf("catalogue read from the chart: %+v, quotas %+v", catalog, quotas)
+	}
+	if members := catalog.Family("debian-cloud", "debian-12"); len(members) != 1 || members[0].SizeGB != 3 || !strings.HasPrefix(members[0].Checksum, "sha512:") {
+		t.Errorf("default Debian image: %+v", members)
+	}
 }
 
 func TestComputeWithoutNetworkBackend(t *testing.T) {

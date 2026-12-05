@@ -50,6 +50,25 @@ func NewRouterStore() *ComputeStore[compute.Router] {
 	}
 }
 
+// NewDiskStore returns an empty store of disks.
+func NewDiskStore() *ComputeStore[compute.Disk] {
+	return &ComputeStore[compute.Disk]{
+		Meta: func(n *compute.Disk) *compute.Meta { return &n.Meta }, Region: func(n compute.Disk) string { return n.Zone }, Label: "disk",
+	}
+}
+
+// ImageStatuses reports the state of the import of images: ready, unless listed otherwise by
+// image name.
+type ImageStatuses map[string]string
+
+// Status implements the image status port of the Compute use cases.
+func (s ImageStatuses) Status(_ context.Context, image compute.Image) (string, error) {
+	if status, listed := s[image.Name]; listed {
+		return status, nil
+	}
+	return compute.StatusReady, nil
+}
+
 func computeKey(projectID, region, name string) string {
 	return projectID + "/" + compute.ObjectKey(region, name)
 }

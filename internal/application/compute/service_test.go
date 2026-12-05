@@ -25,6 +25,8 @@ var (
 	netAdmin = principal("net-admin", 3)
 	secAdmin = principal("sec-admin", 4)
 	stranger = principal("stranger", 5)
+
+	storageAdmin = principal("storage-admin", 6)
 )
 
 func principal(name string, number int) auth.Principal {
@@ -40,6 +42,8 @@ type fixture struct {
 	subnetworks *apptest.ComputeStore[domain.Subnetwork]
 	firewalls   *apptest.ComputeStore[domain.Firewall]
 	routers     *apptest.ComputeStore[domain.Router]
+	disks       *apptest.ComputeStore[domain.Disk]
+	images      apptest.ImageStatuses
 }
 
 func newFixture() *fixture {
@@ -47,6 +51,7 @@ func newFixture() *fixture {
 	policy := domainiam.Policy{MemberIDs: map[string]string{}}
 	for role, caller := range map[string]auth.Principal{
 		"roles/owner": owner, "roles/viewer": viewer, "roles/compute.networkAdmin": netAdmin, "roles/compute.securityAdmin": secAdmin,
+		"roles/compute.storageAdmin": storageAdmin,
 	} {
 		member := domainiam.ServiceAccountMember(caller.Email)
 		policy.Bindings = append(policy.Bindings, domainiam.Binding{Role: role, Members: []string{member}})
@@ -56,6 +61,7 @@ func newFixture() *fixture {
 	f := &fixture{
 		networks: apptest.NewNetworkStore(), subnetworks: apptest.NewSubnetworkStore(),
 		firewalls: apptest.NewFirewallStore(), routers: apptest.NewRouterStore(),
+		disks: apptest.NewDiskStore(), images: apptest.ImageStatuses{},
 	}
 	nextID := uint64(1000)
 	f.Service = &compute.Service{
@@ -65,8 +71,10 @@ func newFixture() *fixture {
 				{Name: "europe-west1", Zones: []string{"europe-west1-b"}, AutoSubnetRange: netip.MustParsePrefix("10.132.0.0/20")},
 			},
 			ReservedRanges: []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16")},
+			Catalog:        testCatalog(),
 		},
 		Networks: f.networks, Subnetworks: f.subnetworks, Firewalls: f.firewalls, Routers: f.routers,
+		Disks: f.disks, Images: f.images,
 		Authorizer: &iam.Authorizer{Policies: memory.Policies},
 		NewID:      func() (uint64, error) { nextID++; return nextID, nil },
 	}
@@ -149,12 +157,12 @@ func TestNetworkLifecycleAndOperations(t *testing.T) {
 	if ref.Verb != operation.VerbCreate || ref.Kind != compute.KindNetwork || ref.Namespace != project || ref.Name != "net-a" {
 		t.Fatalf("unexpected reference %+v", ref)
 	}
-	pending := must(f.GetOperation(ctx, owner, project, "", ref.Encode()))
+	pending := must(f.GetOperation(ctx, owner, project, domain.ScopeGlobal, "", ref.Encode()))
 	if pending.State.Done || pending.Collection != domain.Networks || pending.Name != "net-a" {
 		t.Errorf("pending operation: %+v", pending)
 	}
 	f.networks.Reconcile(project, "", "net-a", nil)
-	if done := must(f.GetOperation(ctx, viewer, project, "", ref.Encode())); !done.State.Done || done.State.Err != nil {
+	if done := must(f.GetOperation(ctx, viewer, project, domain.ScopeGlobal, "", ref.Encode())); !done.State.Done || done.State.Err != nil {
 		t.Errorf("finished operation: %+v", done)
 	}
 
@@ -184,12 +192,12 @@ func TestNetworkLifecycleAndOperations(t *testing.T) {
 	_, err = f.DeleteNetwork(ctx, viewer, project, "net-a")
 	wantStatus(t, "network deleted by a viewer", err, apierror.PermissionDenied)
 	removal := must(f.DeleteNetwork(ctx, netAdmin, project, "net-a"))
-	if gone := must(f.GetOperation(ctx, owner, project, "", removal.Encode())); !gone.State.Done {
+	if gone := must(f.GetOperation(ctx, owner, project, domain.ScopeGlobal, "", removal.Encode())); !gone.State.Done {
 		t.Errorf("delete operation: %+v", gone)
 	}
 	_, err = f.GetNetwork(ctx, owner, project, "net-a")
 	wantStatus(t, "deleted network", err, apierror.NotFound)
-	_, err = f.GetOperation(ctx, owner, project, "", ref.Encode())
+	_, err = f.GetOperation(ctx, owner, project, domain.ScopeGlobal, "", ref.Encode())
 	wantStatus(t, "create operation of a deleted network", err, apierror.NotFound)
 }
 
@@ -199,7 +207,7 @@ func TestOperationScopeAndAccess(t *testing.T) {
 	global := must(f.InsertNetwork(ctx, owner, domain.Network{Meta: meta("net-b")}))
 	regional := f.subnetwork(t, "sub-a", "net-a", "10.10.0.0/24")
 
-	if polled := must(f.GetOperation(ctx, owner, project, "us-central1", regional.Encode())); !polled.State.Done || polled.Region != "us-central1" || polled.Name != "sub-a" {
+	if polled := must(f.GetOperation(ctx, owner, project, domain.ScopeRegions, "us-central1", regional.Encode())); !polled.State.Done || polled.Region != "us-central1" || polled.Name != "sub-a" {
 		t.Errorf("regional operation: %+v", polled)
 	}
 	for name, attempt := range map[string]struct{ projectID, region, id string }{
@@ -210,16 +218,22 @@ func TestOperationScopeAndAccess(t *testing.T) {
 		"foreign name":                         {project, "", "operation-123"},
 		"operation of another service":         {project, "", operation.Ref{Verb: operation.VerbCreate, Kind: "Project", Name: project, UID: "u"}.Encode()},
 	} {
-		_, err := f.GetOperation(ctx, owner, attempt.projectID, attempt.region, attempt.id)
+		scope := domain.ScopeGlobal
+		if attempt.region != "" {
+			scope = domain.ScopeRegions
+		}
+		_, err := f.GetOperation(ctx, owner, attempt.projectID, scope, attempt.region, attempt.id)
 		wantStatus(t, name, err, apierror.NotFound)
 	}
-	_, err := f.GetOperation(ctx, stranger, project, "", global.Encode())
+	_, err := f.GetOperation(ctx, owner, project, domain.ScopeZones, "us-central1", regional.Encode())
+	wantStatus(t, "regional operation asked as zonal", err, apierror.NotFound)
+	_, err = f.GetOperation(ctx, stranger, project, domain.ScopeGlobal, "", global.Encode())
 	wantStatus(t, "operation polled by a stranger", err, apierror.PermissionDenied)
-	_, err = f.GetOperation(ctx, secAdmin, project, "us-central1", regional.Encode())
+	_, err = f.GetOperation(ctx, secAdmin, project, domain.ScopeRegions, "us-central1", regional.Encode())
 	wantStatus(t, "subnetwork operation polled without subnetwork access", err, apierror.PermissionDenied)
 
 	f.networks.Reconcile(project, "", "net-b", func(n *domain.Network) { n.Ready, n.Failure = false, "the backend refused the network" })
-	failed := must(f.GetOperation(ctx, owner, project, "", global.Encode()))
+	failed := must(f.GetOperation(ctx, owner, project, domain.ScopeGlobal, "", global.Encode()))
 	if !failed.State.Done || failed.State.Err == nil || failed.State.Err.Status != apierror.FailedPrecondition {
 		t.Errorf("failed operation: %+v", failed.State)
 	}
@@ -400,11 +414,11 @@ func TestFirewalls(t *testing.T) {
 	if change.Verb != operation.VerbUpdate || change.Generation != 2 {
 		t.Errorf("update reference %+v", change)
 	}
-	if running := must(f.GetOperation(ctx, owner, project, "", change.Encode())); running.State.Done {
+	if running := must(f.GetOperation(ctx, owner, project, domain.ScopeGlobal, "", change.Encode())); running.State.Done {
 		t.Error("an update is not done before the new version is in force")
 	}
 	f.firewalls.Reconcile(project, "", "allow-web", nil)
-	if done := must(f.GetOperation(ctx, owner, project, "", change.Encode())); !done.State.Done {
+	if done := must(f.GetOperation(ctx, owner, project, domain.ScopeGlobal, "", change.Encode())); !done.State.Done {
 		t.Error("the update must be done once observed")
 	}
 	changed := must(f.GetFirewall(ctx, owner, project, "allow-web"))
@@ -554,7 +568,7 @@ func TestRouters(t *testing.T) {
 	if change.Verb != operation.VerbUpdate || change.Generation != 2 {
 		t.Errorf("update reference %+v", change)
 	}
-	if running := must(f.GetOperation(ctx, owner, project, "us-central1", change.Encode())); running.State.Done {
+	if running := must(f.GetOperation(ctx, owner, project, domain.ScopeRegions, "us-central1", change.Encode())); running.State.Done {
 		t.Error("adding a NAT is not done before it is in force")
 	}
 	stored := must(f.GetRouter(ctx, viewer, project, "us-central1", "router-a"))

@@ -12,6 +12,11 @@ const (
 	firewallsPath   = projectPath + "/global/firewalls"
 	subnetworksPath = regionPath + "/subnetworks"
 	routersPath     = regionPath + "/routers"
+	zonePath        = projectPath + "/zones/{zone}"
+	imagesPath      = projectPath + "/global/images"
+	disksPath       = zonePath + "/disks"
+
+	imagesReadable = "authentication only in an image project; `compute.images.get` or `compute.images.list` in another project"
 
 	targetReadable = "read access to the resource the operation targets"
 )
@@ -50,9 +55,30 @@ func Routes() []httpapi.Route {
 		httpapi.Delete(routersPath+"/{router}", "Delete a router and its NAT; returns an operation", iam.PermRoutersDelete),
 		httpapi.Get(routersPath+"/{router}/getRouterStatus", "Get the status of a router, with the address of its NAT", iam.PermRoutersGet),
 
+		httpapi.Get(imagesPath, "List the images of an image project").Requiring(imagesReadable),
+		httpapi.Get(imagesPath+"/{image}", "Get an image").Requiring(imagesReadable),
+		httpapi.Get(imagesPath+"/family/{family}", "Get the newest image of an image family").Requiring(imagesReadable),
+
+		httpapi.Get(zonePath+"/machineTypes", "List the machine types of a zone", iam.PermMachineTypesList),
+		httpapi.Get(zonePath+"/machineTypes/{machineType}", "Get a machine type", iam.PermMachineTypesGet),
+		httpapi.Get(projectPath+"/aggregated/machineTypes", "List the machine types per zone", iam.PermMachineTypesList),
+		httpapi.Get(zonePath+"/diskTypes", "List the disk types of a zone", iam.PermDiskTypesList),
+		httpapi.Get(zonePath+"/diskTypes/{diskType}", "Get a disk type", iam.PermDiskTypesGet),
+		httpapi.Get(projectPath+"/aggregated/diskTypes", "List the disk types per zone", iam.PermDiskTypesList),
+
+		httpapi.Post(disksPath, "Create a disk, blank or from an image; returns an operation", iam.PermDisksCreate),
+		httpapi.Get(disksPath, "List the disks of a zone", iam.PermDisksList),
+		httpapi.Get(disksPath+"/{disk}", "Get a disk", iam.PermDisksGet),
+		httpapi.Delete(disksPath+"/{disk}", "Delete a disk nothing uses; returns an operation", iam.PermDisksDelete),
+		httpapi.Post(disksPath+"/{disk}/resize", "Grow a disk; returns an operation", iam.PermDisksResize),
+		httpapi.Post(disksPath+"/{disk}/setLabels", "Replace the labels of a disk; returns an operation", iam.PermDisksSetLabels),
+		httpapi.Get(projectPath+"/aggregated/disks", "List the disks of a project per zone", iam.PermDisksList),
+
 		httpapi.Get(projectPath+"/global/operations/{operation}", "Poll a global operation").Requiring(targetReadable),
 		httpapi.Post(projectPath+"/global/operations/{operation}/wait", "Wait for a global operation, for a bounded time").Requiring(targetReadable),
 		httpapi.Get(regionPath+"/operations/{operation}", "Poll a regional operation").Requiring(targetReadable),
 		httpapi.Post(regionPath+"/operations/{operation}/wait", "Wait for a regional operation, for a bounded time").Requiring(targetReadable),
+		httpapi.Get(zonePath+"/operations/{operation}", "Poll a zonal operation").Requiring(targetReadable),
+		httpapi.Post(zonePath+"/operations/{operation}/wait", "Wait for a zonal operation, for a bounded time").Requiring(targetReadable),
 	}
 }
