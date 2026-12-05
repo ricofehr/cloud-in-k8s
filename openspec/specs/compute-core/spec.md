@@ -45,7 +45,7 @@ named in the installation's configuration, each zone belonging to one region, al
 ### Requirement: Compute resource representation
 Every Compute resource SHALL carry its `kind`, a `name`, a numeric `id` that is unique and never
 reused, a `creationTimestamp` and a `selfLink` rooted at the gateway's public Compute endpoint;
-regional resources SHALL also carry a `region` link.
+regional resources SHALL also carry a `region` link and zonal resources a `zone` link.
 
 #### Scenario: Resource created again under the same name
 - **WHEN** a resource is deleted and one with the same name is created
@@ -55,6 +55,12 @@ regional resources SHALL also carry a `region` link.
 - **WHEN** a caller gets network `net-a` of project `demo-project`
 - **THEN** its `selfLink` ends with `/compute/v1/projects/demo-project/global/networks/net-a` and
   getting that URL returns the same resource
+
+#### Scenario: Zonal resource
+- **WHEN** a caller gets disk `data-1` of zone `us-central1-a` in project `demo-project`
+- **THEN** its `selfLink` ends with
+  `/compute/v1/projects/demo-project/zones/us-central1-a/disks/data-1` and its `zone` links to
+  `us-central1-a`
 
 ### Requirement: Resource names
 The Compute API SHALL accept as resource name only 1 to 63 characters, lowercase letters, digits
@@ -71,7 +77,8 @@ and hyphens, starting with a letter and not ending with a hyphen.
 ### Requirement: References between resources
 Where a resource refers to another, the Compute API SHALL accept a full URL on any host, a path
 starting at `projects/`, a path relative to the project, or a bare name, and SHALL return the
-reference as a full `selfLink`. A reference to a resource of another project SHALL be refused.
+reference as a full `selfLink`. A reference to a resource of another project SHALL be refused,
+except a reference to an image or image family of an image project of the installation.
 
 #### Scenario: Equivalent reference forms
 - **WHEN** a subnetwork is created with `network` given as `global/networks/net-a`
@@ -85,10 +92,17 @@ reference as a full `selfLink`. A reference to a resource of another project SHA
 - **WHEN** a resource of project A refers to a network of project B
 - **THEN** the API answers HTTP 400
 
+#### Scenario: Reference to a public image
+- **WHEN** a disk of project A is created with `sourceImage`
+  `https://www.googleapis.com/compute/v1/projects/debian-cloud/global/images/family/debian-12`
+- **THEN** the reference is accepted and returned as the `selfLink` of an image of `debian-cloud`
+  on the gateway
+
 ### Requirement: Compute list conventions
 Compute list methods SHALL return `kind`, `id`, `selfLink` and an `items` array ordered by name,
 SHALL honour `maxResults` and `pageToken`, and SHALL return `nextPageToken` whenever more results
-remain. Aggregated lists SHALL return `items` keyed by scope, `regions/<region>` or `global`.
+remain. Aggregated lists SHALL return `items` keyed by scope, `regions/<region>`,
+`zones/<zone>` or `global`.
 
 #### Scenario: Result set larger than the page
 - **WHEN** a client lists three networks with `maxResults=2`
@@ -102,6 +116,10 @@ remain. Aggregated lists SHALL return `items` keyed by scope, `regions/<region>`
 #### Scenario: Aggregated list
 - **WHEN** a client requests the aggregated list of subnetworks of a project
 - **THEN** each configured region appears as a key `regions/<region>` holding its subnetworks
+
+#### Scenario: Aggregated list of a zonal collection
+- **WHEN** a client requests the aggregated list of disks of a project
+- **THEN** each configured zone appears as a key `zones/<zone>` holding its disks
 
 ### Requirement: Compute error details
 Error responses of the Compute API SHALL carry, besides the common error body, an `errors` array
@@ -120,6 +138,7 @@ whose first entry holds the `message` and the Compute `reason` of the failure, s
 ### Requirement: Compute permissions
 Every Compute method SHALL require the Google permission of the same name on the project it
 addresses, `compute.<collection>.<verb>`, and list methods SHALL require the `list` permission.
+Reading the images of an image project SHALL require authentication only.
 
 #### Scenario: Viewer cannot create
 - **WHEN** a service account bound only to `roles/viewer` creates a network
@@ -130,10 +149,20 @@ addresses, `compute.<collection>.<verb>`, and list methods SHALL require the `li
   rules, routers, regions and zones
 - **THEN** every call succeeds
 
+#### Scenario: Image project read without a role
+- **WHEN** an authenticated service account holding no role gets an image of an image project
+- **THEN** the call succeeds
+
+#### Scenario: Other collections of an image project
+- **WHEN** a caller lists the networks or the disks of an image project
+- **THEN** the API answers HTTP 403
+
 ### Requirement: Project quotas
-The Compute API SHALL refuse the creation of a network, subnetwork, firewall rule or router that
-would take a project past the installation's quota for that kind, which defaults to 15 networks,
-100 subnetworks, 200 firewall rules and 10 routers per project.
+The Compute API SHALL refuse the creation of a network, subnetwork, firewall rule, router or disk
+that would take a project past the installation's quota for that kind, which defaults to 15
+networks, 100 subnetworks, 200 firewall rules, 10 routers and 100 disks per project. It SHALL
+also refuse the creation or resize of a disk that would take the total size of a project's disks
+past the installation's quota, which defaults to 500 GB.
 
 #### Scenario: Quota reached
 - **WHEN** a project holds its quota of networks and a caller inserts one more
@@ -143,6 +172,11 @@ would take a project past the installation's quota for that kind, which defaults
 #### Scenario: Quotas are per project
 - **WHEN** one project holds its quota of networks
 - **THEN** another project can still create networks
+
+#### Scenario: Total disk size reached by a resize
+- **WHEN** a project's disks total 490 GB and a caller resizes one of them by 20 GB on an
+  installation with the default quota
+- **THEN** the API answers HTTP 429 with reason `quotaExceeded` and the disk is unchanged
 
 ### Requirement: A resource being deleted takes no new dependents
 The Compute API SHALL refuse to create a subnetwork, firewall rule or router in a network whose
