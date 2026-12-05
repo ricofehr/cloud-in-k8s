@@ -221,6 +221,11 @@ type RouterNAT struct {
 	// +kubebuilder:validation:MaxItems=100
 	// +listType=atomic
 	Subnetworks []string `json:"subnetworks,omitempty"`
+	// PrimaryRangeOnly names, among Subnetworks, those listed with their primary range.
+	// +optional
+	// +kubebuilder:validation:MaxItems=100
+	// +listType=atomic
+	PrimaryRangeOnly []string `json:"primaryRangeOnly,omitempty"`
 	// Settings holds, as a JSON object, the options stored and returned without being enforced.
 	// +kubebuilder:validation:MaxLength=16384
 	// +optional

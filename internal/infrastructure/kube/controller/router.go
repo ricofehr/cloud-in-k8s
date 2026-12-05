@@ -22,6 +22,8 @@ import (
 
 const (
 	defaultRoute = "0.0.0.0/0"
+	// attachmentsAnnotation is the Multus annotation naming the attachments of a pod.
+	attachmentsAnnotation = "k8s.v1.cni.cncf.io/networks"
 	// A NAT that covers only some subnetworks adds policies to the router of the VPC: traffic
 	// between subnetworks passes first, then what comes from a subnetwork the NAT does not
 	// cover is dropped before the default route can send it out.
@@ -215,6 +217,10 @@ func (r *RouterReconciler) provision(ctx context.Context, router *v1alpha1.Compu
 
 	gateway := &kubeovn.VpcNatGateway{ObjectMeta: metav1.ObjectMeta{Name: backendName(router)}}
 	err = ensure(ctx, r.Client, router, gateway, func() {
+		// Next to another CNI, Kube-OVN leaves the first interface of the gateway pod to that
+		// CNI and attaches the pod to the tenant subnetwork only when told through which
+		// attachment, here. Where Kube-OVN is the cluster's own CNI the annotation is not read.
+		gateway.Annotations[attachmentsAnnotation] = router.Namespace + "/" + host.Status.Attachment
 		gateway.Spec.Vpc, gateway.Spec.Subnet, gateway.Spec.LanIP = backendName(network), host.Status.Attachment, lanIP
 		gateway.Spec.ExternalSubnets, gateway.Spec.NoDefaultEIP = []string{r.ExternalSubnet}, true
 	})

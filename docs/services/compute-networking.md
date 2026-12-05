@@ -137,7 +137,8 @@ A tag that no firewall rule names has no group and needs none. This is how
   (`natIpAllocateOption: AUTO_ONLY`). Reserved addresses, NAT rules, logging and private NAT
   answer `501`. The address is reported by `routers.getRouterStatus`.
 - A NAT covers all subnetworks of its region (`ALL_SUBNETWORKS_ALL_IP_RANGES`) or a list of them
-  (`LIST_OF_SUBNETWORKS`, with `ALL_IP_RANGES`). Subnetworks the NAT does not cover are kept from
+  (`LIST_OF_SUBNETWORKS`, each with `ALL_IP_RANGES` or `PRIMARY_IP_RANGE`, which are the same here
+  since a subnetwork has a single range). Subnetworks the NAT does not cover are kept from
   leaving the network at all.
 - Port counts, timeouts and the other NAT settings are stored and returned as written; they are
   not enforced. The same holds for the `bgp` block of a router. BGP peers and interfaces answer

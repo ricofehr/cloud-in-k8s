@@ -180,7 +180,9 @@ func TestComputeStores(t *testing.T) {
 		routers := store.NewRouters(env.Client)
 		router := domain.Router{
 			Meta: computeMeta("router-a", 11), Region: "us-central1", Network: "net-a", BGP: `{"asn":64514}`,
-			NATs: []domain.NAT{{Name: "nat-a", Subnetworks: []string{"sub-a"}, Settings: `{"minPortsPerVm":64}`}},
+			NATs: []domain.NAT{{
+				Name: "nat-a", Subnetworks: []string{"sub-a", "sub-b"}, PrimaryRangeOnly: []string{"sub-b"}, Settings: `{"minPortsPerVm":64}`,
+			}},
 		}
 		if _, err := routers.Create(ctx, router); err != nil {
 			t.Fatal(err)
@@ -195,7 +197,7 @@ func TestComputeStores(t *testing.T) {
 		}
 		got, err := routers.Get(ctx, computeProject, "us-central1", "router-a")
 		if err != nil || got.Name != "router-a" || got.BGP != `{"asn":64514}` || len(got.NATs) != 1 || got.NATs[0].Settings != `{"minPortsPerVm":64}` ||
-			got.NATs[0].Subnetworks[0] != "sub-a" || got.NATAddress != "203.0.113.7" || got.NATSubnetwork != "sub-a" {
+			got.NATs[0].Subnetworks[0] != "sub-a" || len(got.NATs[0].PrimaryRangeOnly) != 1 || got.NATs[0].PrimaryRangeOnly[0] != "sub-b" || got.NATAddress != "203.0.113.7" || got.NATSubnetwork != "sub-a" {
 			t.Errorf("get: %+v, %v", got, err)
 		}
 		two := []domain.NAT{{Name: "nat-a", AllSubnetworks: true}, {Name: "nat-b", AllSubnetworks: true}}

@@ -349,6 +349,9 @@ and gives additional interfaces through Multus. Three consequences shaped the de
 - **Two controllers write the same objects.** Kube-OVN writes fields of its own into them, and
   the Go types of the platform mirror only the fields it uses. Objects are therefore changed by
   a merge patch of the fields that differ, never replaced.
+- **Next to another CNI, Kube-OVN attaches nothing by itself.** A pod gets an interface on a
+  subnetwork only through the attachment it names. That holds for the NAT gateway pod too: the
+  router reconciler names the attachment of the gateway's subnetwork on the `VpcNatGateway`.
 - **A security group does not say which version of its rules it applied.** A firewall rule is
   reported in force only when the group reports success with a result that differs from the one
   before the write and has stayed unchanged for a few seconds.

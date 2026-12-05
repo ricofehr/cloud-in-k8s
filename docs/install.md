@@ -113,9 +113,21 @@ else can create pods on the cluster is not held by project networks:
   A pod attached without them is not firewalled, and one that names the security group of
   another network joins it.
 
-If project networks must be closed to other users of the cluster, turn `namespaceIsolation` on
-and restrict, with an admission policy, who may set the `k8s.v1.cni.cncf.io/networks` annotation
-to an attachment of a `gcp-*` namespace or set those two annotations.
+If project networks must be closed to other users of the cluster, restrict, with an admission
+policy, who may set the `k8s.v1.cni.cncf.io/networks` annotation to an attachment of a `gcp-*`
+namespace or set those two annotations. Multus `namespaceIsolation` closes the first gap too,
+but **it is not compatible with Cloud NAT**: a NAT gateway pod runs in Kube-OVN's namespace and
+attaches to the subnetwork of a project, which is a cross-namespace attachment that
+`namespaceIsolation` refuses. Turn it on only on an installation without Cloud NAT. For the same
+reason, an admission policy on those annotations must let through the pods of Kube-OVN's NAT
+gateways (`vpc-nat-gw-*`, in Kube-OVN's namespace).
+
+**NAT gateways created before the attachment was named.** Up to and including the first release
+with Cloud NAT, the platform did not tell Kube-OVN through which attachment a NAT gateway joins
+its subnetwork, and next to another CNI such a gateway never became ready. Kube-OVN does not
+rebuild a gateway when only that annotation changes: after upgrading, delete the StatefulSet
+`vpc-nat-gw-<name>` of each such gateway in Kube-OVN's namespace, and Kube-OVN recreates it with
+the attachment.
 
 **Disabling the backend again.** Delete the networks, subnetworks, firewall rules and routers of
 every project first. With the backend off nothing releases them, and their projects could no

@@ -581,6 +581,33 @@ func TestRouters(t *testing.T) {
 	h.wantError("unknown router", h.call(owner, http.MethodGet, collection+"/router-none", ""), http.StatusNotFound, "notFound")
 	h.wantError("status of an unknown router", h.call(owner, http.MethodGet, collection+"/router-none/getRouterStatus", ""), http.StatusNotFound, "notFound")
 
+	// gcloud lists a subnetwork with its primary range, Terraform with all its ranges: both
+	// are accepted, and each is returned as it was written.
+	primary := `{"name":"nat-a","sourceSubnetworkIpRangesToNat":"LIST_OF_SUBNETWORKS","subnetworks":[{"name":"regions/us-central1/subnetworks/sub-a","sourceIpRangesToNat":["PRIMARY_IP_RANGE"]}]}`
+	h.ok(http.MethodPatch, collection+"/router-a", `{"nats":[`+primary+`]}`)
+	written := h.ok(http.MethodGet, collection+"/router-a", "").body["nats"].([]any)[0].(map[string]any)["subnetworks"].([]any)[0].(map[string]any)
+	if written["name"] != base+"/regions/us-central1/subnetworks/sub-a" || written["sourceIpRangesToNat"].([]any)[0] != "PRIMARY_IP_RANGE" {
+		t.Errorf("a subnetwork listed with its primary range: %v", written)
+	}
+
+	h.subnetwork("sub-b", "net-a", "10.10.1.0/24")
+	mixed := `{"name":"nat-a","sourceSubnetworkIpRangesToNat":"LIST_OF_SUBNETWORKS","subnetworks":[` +
+		`{"name":"sub-a","sourceIpRangesToNat":["ALL_IP_RANGES"]},{"name":"sub-b","sourceIpRangesToNat":["PRIMARY_IP_RANGE"]}]}`
+	h.ok(http.MethodPatch, collection+"/router-a", `{"nats":[`+mixed+`]}`)
+	both := h.ok(http.MethodGet, collection+"/router-a", "").body["nats"].([]any)[0].(map[string]any)["subnetworks"].([]any)
+	if len(both) != 2 || both[0].(map[string]any)["sourceIpRangesToNat"].([]any)[0] != "ALL_IP_RANGES" ||
+		both[1].(map[string]any)["sourceIpRangesToNat"].([]any)[0] != "PRIMARY_IP_RANGE" {
+		t.Errorf("each listed subnetwork keeps the option it was written with: %v", both)
+	}
+	list := func(ranges string) string {
+		return `{"name":"nat-a","sourceSubnetworkIpRangesToNat":"LIST_OF_SUBNETWORKS","subnetworks":[{"name":"sub-a","sourceIpRangesToNat":[` + ranges + `]}]}`
+	}
+	h.wantError("two options for one subnetwork", patch(list(`"ALL_IP_RANGES","PRIMARY_IP_RANGE"`)), http.StatusNotImplemented, "notImplemented")
+	h.wantError("secondary ranges", patch(list(`"LIST_OF_SECONDARY_IP_RANGES"`)), http.StatusNotImplemented, "notImplemented")
+	twice := `{"name":"nat-a","sourceSubnetworkIpRangesToNat":"LIST_OF_SUBNETWORKS","subnetworks":[` +
+		`{"name":"sub-a"},{"name":"regions/us-central1/subnetworks/sub-a","sourceIpRangesToNat":["PRIMARY_IP_RANGE"]}]}`
+	h.wantError("a subnetwork listed twice", patch(twice), http.StatusBadRequest, "invalid")
+
 	// A setting the caller did not write is not invented: clients would see it as drift.
 	h.ok(http.MethodPatch, collection+"/router-a", `{"nats":[{"name":"nat-a",`+all+`}]}`)
 	bare := h.ok(http.MethodGet, collection+"/router-a", "").body["nats"].([]any)[0].(map[string]any)
