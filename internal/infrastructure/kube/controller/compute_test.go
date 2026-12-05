@@ -462,6 +462,10 @@ func TestRouterReconciler(t *testing.T) {
 		len(gateway.Spec.ExternalSubnets) != 1 || gateway.Spec.ExternalSubnets[0] != kubetest.ExternalSubnet || !gateway.Spec.NoDefaultEIP {
 		t.Fatalf("gateway: %+v", gateway.Spec)
 	}
+	if wanted := netNamespace + "/" + first.Status.Attachment; gateway.Annotations["k8s.v1.cni.cncf.io/networks"] != wanted {
+		t.Errorf("the gateway must name the attachment of its subnetwork, got %q, want %q",
+			gateway.Annotations["k8s.v1.cni.cncf.io/networks"], wanted)
+	}
 	if !b.get(address) || address.Spec.NatGwDp != gateway.Name || address.Spec.ExternalSubnet != kubetest.ExternalSubnet {
 		t.Errorf("address: %+v", address.Spec)
 	}

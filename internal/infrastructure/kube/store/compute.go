@@ -258,7 +258,8 @@ func RouterFromObject(object *v1alpha1.ComputeRouter) domain.Router {
 	}
 	for _, nat := range object.Spec.NATs {
 		router.NATs = append(router.NATs, domain.NAT{
-			Name: nat.Name, AllSubnetworks: nat.AllSubnetworks, Subnetworks: nat.Subnetworks, Settings: nat.Settings,
+			Name: nat.Name, AllSubnetworks: nat.AllSubnetworks, Subnetworks: nat.Subnetworks,
+			PrimaryRangeOnly: nat.PrimaryRangeOnly, Settings: nat.Settings,
 		})
 	}
 	return router
@@ -280,7 +281,8 @@ func NewRouters(kubeClient client.Client) *Compute[domain.Router, *v1alpha1.Comp
 			}
 			for _, nat := range router.NATs {
 				object.Spec.NATs = append(object.Spec.NATs, v1alpha1.RouterNAT{
-					Name: nat.Name, AllSubnetworks: nat.AllSubnetworks, Subnetworks: nat.Subnetworks, Settings: nat.Settings,
+					Name: nat.Name, AllSubnetworks: nat.AllSubnetworks, Subnetworks: nat.Subnetworks,
+					PrimaryRangeOnly: nat.PrimaryRangeOnly, Settings: nat.Settings,
 				})
 			}
 		},

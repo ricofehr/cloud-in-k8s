@@ -13,6 +13,10 @@ type NAT struct {
 	// otherwise Subnetworks names the covered ones.
 	AllSubnetworks bool
 	Subnetworks    []string
+	// PrimaryRangeOnly names, among Subnetworks, those the caller listed with their primary
+	// range rather than all their ranges. A subnetwork has one range, so the two cover the
+	// same; which one was written is kept to return it unchanged.
+	PrimaryRangeOnly []string
 	// Settings holds, as a JSON object, the options the platform stores and returns without
 	// enforcing them, such as port counts and timeouts.
 	Settings string

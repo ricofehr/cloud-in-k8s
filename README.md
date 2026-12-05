@@ -159,6 +159,8 @@ gcloud compute routers create demo-router --project=demo-project --region=us-cen
 gcloud compute routers nats create demo-nat --project=demo-project --region=us-central1 \
   --router=demo-router --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
 gcloud compute routers nats describe demo-nat --project=demo-project --region=us-central1 --router=demo-router
+gcloud compute routers nats update demo-nat --project=demo-project --region=us-central1 \
+  --router=demo-router --nat-custom-subnet-ip-ranges=demo-sub
 # The address outbound connections leave from.
 gcloud compute routers get-status demo-router --project=demo-project --region=us-central1
 ```

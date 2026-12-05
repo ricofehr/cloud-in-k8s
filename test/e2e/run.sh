@@ -203,6 +203,12 @@ check_networking() {
     --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
   [[ "$(gcloud compute routers nats describe e2e-nat --project="${project}" --region="${REGION}" --router=e2e-router --format='value(name)')" == "e2e-nat" ]] ||
     fail "the NAT is missing from its router"
+  gcloud compute routers nats update e2e-nat --project="${project}" --region="${REGION}" --router=e2e-router \
+    --nat-custom-subnet-ip-ranges=e2e-sub
+  [[ "$(gcloud compute routers nats describe e2e-nat --project="${project}" --region="${REGION}" --router=e2e-router --format='value(sourceSubnetworkIpRangesToNat)')" == "LIST_OF_SUBNETWORKS" ]] ||
+    fail "the NAT was not limited to the listed subnetwork"
+  [[ "$(gcloud compute routers nats describe e2e-nat --project="${project}" --region="${REGION}" --router=e2e-router --format='value(subnetworks[0].sourceIpRangesToNat[0])')" == "PRIMARY_IP_RANGE" ]] ||
+    fail "the listed subnetwork does not come back with the range option gcloud wrote"
   grep -q . <<<"$(gcloud compute routers get-status e2e-router --project="${project}" --region="${REGION}" --format='value(result.natStatus[0].autoAllocatedNatIps[0])')" ||
     fail "the router status does not report the address of the NAT"
 

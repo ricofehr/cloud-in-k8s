@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
 	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
@@ -15,6 +17,7 @@ const (
 	natAllSubnetworks    = "ALL_SUBNETWORKS_ALL_IP_RANGES"
 	natListOfSubnetworks = "LIST_OF_SUBNETWORKS"
 	natAllIPRanges       = "ALL_IP_RANGES"
+	natPrimaryIPRange    = "PRIMARY_IP_RANGE"
 	natTypePublic        = "PUBLIC"
 )
 
@@ -66,8 +69,14 @@ func parseNAT(body fields) (domain.NAT, error) {
 		return domain.NAT{}, httpapi.Unimplemented("NAT source ranges option " + coverage)
 	}
 	for _, subnetwork := range listed {
-		if len(subnetwork.SourceIPRangesToNat) > 1 || (len(subnetwork.SourceIPRangesToNat) == 1 && subnetwork.SourceIPRangesToNat[0] != natAllIPRanges) {
-			return domain.NAT{}, httpapi.Unimplemented("NAT on selected ranges of a subnetwork")
+		// A subnetwork has a single range here: its primary range is all its ranges. Which of
+		// the two the caller wrote is kept, to return it unchanged.
+		switch {
+		case len(subnetwork.SourceIPRangesToNat) == 0, slices.Equal(subnetwork.SourceIPRangesToNat, []string{natAllIPRanges}):
+		case slices.Equal(subnetwork.SourceIPRangesToNat, []string{natPrimaryIPRange}):
+			nat.PrimaryRangeOnly = append(nat.PrimaryRangeOnly, subnetwork.Name)
+		default:
+			return domain.NAT{}, httpapi.Unimplemented("NAT on the ranges " + strings.Join(subnetwork.SourceIPRangesToNat, ", ") + " of a subnetwork")
 		}
 		nat.Subnetworks = append(nat.Subnetworks, subnetwork.Name)
 	}
@@ -148,7 +157,11 @@ func (h *Handler) renderNAT(router domain.Router, nat domain.NAT) fields {
 	var listed []natSubnetwork
 	for _, name := range nat.Subnetworks {
 		at := scope{project: router.ProjectID, region: router.Region}
-		listed = append(listed, natSubnetwork{Name: h.resourceURL(at, domain.Subnetworks, name), SourceIPRangesToNat: []string{natAllIPRanges}})
+		ranges := natAllIPRanges
+		if slices.Contains(nat.PrimaryRangeOnly, name) {
+			ranges = natPrimaryIPRange
+		}
+		listed = append(listed, natSubnetwork{Name: h.resourceURL(at, domain.Subnetworks, name), SourceIPRangesToNat: []string{ranges}})
 	}
 	for name, value := range map[string]any{
 		"name": nat.Name, "natIpAllocateOption": natAutoOnly, "sourceSubnetworkIpRangesToNat": coverage, "type": natTypePublic,

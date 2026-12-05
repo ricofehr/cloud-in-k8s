@@ -78,6 +78,14 @@ spec:
                       type: boolean
                     name:
                       type: string
+                    primaryRangeOnly:
+                      description: PrimaryRangeOnly names, among Subnetworks, those
+                        listed with their primary range.
+                      items:
+                        type: string
+                      maxItems: 100
+                      type: array
+                      x-kubernetes-list-type: atomic
                     settings:
                       description: Settings holds, as a JSON object, the options stored
                         and returned without being enforced.

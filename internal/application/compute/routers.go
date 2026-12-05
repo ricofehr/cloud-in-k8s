@@ -51,6 +51,12 @@ func (around routerSurroundings) check(router *domain.Router) error {
 				return apierror.New(apierror.InvalidArgument,
 					"subnetwork %q is not in network %q and region %q of router %q", subnetwork.Name, router.Network, router.Region, router.Name)
 			}
+			if slices.Contains(router.NATs[i].Subnetworks[:j], subnetwork.Name) {
+				return apierror.New(apierror.InvalidArgument, "NAT %q lists subnetwork %q twice", nat.Name, subnetwork.Name)
+			}
+			if position := slices.Index(router.NATs[i].PrimaryRangeOnly, reference); position >= 0 {
+				router.NATs[i].PrimaryRangeOnly[position] = subnetwork.Name
+			}
 			router.NATs[i].Subnetworks[j] = subnetwork.Name
 		}
 	}
