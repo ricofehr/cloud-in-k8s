@@ -6,12 +6,14 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -21,6 +23,7 @@ import (
 	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/cdi"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubeovn"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubevirt"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/nad"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 )
@@ -40,8 +43,8 @@ type Options struct {
 	HealthAddress string
 	LeaderElect   bool
 	// Topology says how the installation's networks and disks are backed; without a network
-	// backend the networking reconcilers do not run, and without a compute backend neither do
-	// the image importer and the disk reconciler.
+	// backend the networking reconcilers do not run, without a compute backend neither do the
+	// image importer and the disk reconciler, and the instance reconciler needs both.
 	Topology compute.Topology
 	// ImageSyncInterval is the pause between two comparisons of the image catalogue with the
 	// cluster; zero means the default.
@@ -49,6 +52,11 @@ type Options struct {
 	// SecurityGroupSettle is how long a security group's report must stay unchanged before its
 	// rules count as in force; zero means the default.
 	SecurityGroupSettle time.Duration
+	// ProjectGrants are the rights the controller binds in project namespaces on an installation
+	// that serves instances: its own, to write what an instance is made of, and the gateway's,
+	// to read the serial port of instances. Without them the two must hold those rights some
+	// other way, as the administrator the tests run as does.
+	ProjectGrants []RoleGrant
 	// AllowDuplicateNames lets several managers run in one process, which only tests do.
 	AllowDuplicateNames bool
 }
@@ -68,11 +76,19 @@ func NewManager(restConfig *rest.Config, options Options) (ctrl.Manager, error) 
 		LeaderElectionID:        leaderElectionID,
 		LeaderElectionNamespace: options.Namespace,
 		Controller:              config.Controller{SkipNameValidation: &options.AllowDuplicateNames},
+		// Of the pods of the cluster, only those that run an instance are watched and cached.
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&corev1.Pod{}: {Label: labels.SelectorFromSet(labels.Set{ownerKindLabel: instanceKind})},
+		}},
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := (&ProjectReconciler{Client: manager.GetClient(), APIReader: manager.GetAPIReader()}).SetupWithManager(manager); err != nil {
+	projects := &ProjectReconciler{Client: manager.GetClient(), APIReader: manager.GetAPIReader()}
+	if options.Topology.InstancesServed() {
+		projects.Grants = options.ProjectGrants
+	}
+	if err := projects.SetupWithManager(manager); err != nil {
 		return nil, err
 	}
 	if options.Topology.NetworkBackend {
@@ -82,6 +98,11 @@ func NewManager(restConfig *rest.Config, options Options) (ctrl.Manager, error) 
 	}
 	if options.Topology.Catalog.Enabled {
 		if err := addComputeReconcilers(manager, options); err != nil {
+			return nil, err
+		}
+	}
+	if options.Topology.InstancesServed() {
+		if err := addInstanceReconciler(manager, options); err != nil {
 			return nil, err
 		}
 	}
@@ -133,6 +154,26 @@ func addComputeReconcilers(manager ctrl.Manager, options Options) error {
 	return (&DiskReconciler{Client: kubeClient, Catalog: catalog, PlatformNamespace: options.Namespace}).SetupWithManager(manager)
 }
 
+// machineKinds are the third-party kinds the instance reconciler drives.
+var machineKinds = []schema.GroupVersionKind{
+	kubevirt.GroupVersion.WithKind("VirtualMachine"), kubevirt.GroupVersion.WithKind("VirtualMachineInstance"),
+}
+
+// addInstanceReconciler registers the instance reconciler, which needs both backends. It fails
+// when the cluster lacks the kinds virtual machines are made of.
+func addInstanceReconciler(manager ctrl.Manager, options Options) error {
+	missing, err := missingKinds(manager, machineKinds)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the compute and network backends are enabled, so instances are served, but the cluster lacks these kinds: %s",
+			strings.Join(missing, ", "))
+	}
+	reconciler := &InstanceReconciler{Client: manager.GetClient(), APIReader: manager.GetAPIReader(), Topology: options.Topology}
+	return reconciler.SetupWithManager(manager)
+}
+
 // backendKinds are the third-party kinds the networking reconcilers drive.
 var backendKinds = []schema.GroupVersionKind{
 	kubeovn.GroupVersion.WithKind("Vpc"), kubeovn.GroupVersion.WithKind("Subnet"), kubeovn.GroupVersion.WithKind("SecurityGroup"),
@@ -160,7 +201,8 @@ func addNetworkReconcilers(manager ctrl.Manager, options Options) error {
 	if err := network.SetupWithManager(manager); err != nil {
 		return err
 	}
-	if err := (&SubnetworkReconciler{Client: kubeClient, ExternalSubnet: topology.ExternalSubnet}).SetupWithManager(manager); err != nil {
+	subnetwork := &SubnetworkReconciler{Client: kubeClient, ExternalSubnet: topology.ExternalSubnet, DNSServers: topology.EffectiveDNSServers()}
+	if err := subnetwork.SetupWithManager(manager); err != nil {
 		return err
 	}
 	return (&RouterReconciler{Client: kubeClient, ExternalSubnet: topology.ExternalSubnet}).SetupWithManager(manager)

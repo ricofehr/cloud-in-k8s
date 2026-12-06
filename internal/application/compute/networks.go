@@ -126,6 +126,16 @@ func (s *Service) networkDependents(ctx context.Context, network domain.Network)
 			return domain.InUse("network %q is in use by router %q", network.Name, router.Name)
 		}
 	}
+	// The subnetworks of an auto mode network go with it: its instances are what holds it.
+	instances, err := s.instancesUsing(ctx, network.ProjectID)
+	if err != nil {
+		return err
+	}
+	for _, instance := range instances {
+		if instance.Interface.Network == network.Name {
+			return domain.InUse("network %q is in use by instance %q", network.Name, instance.Name)
+		}
+	}
 	return nil
 }
 
@@ -255,6 +265,17 @@ func (s *Service) DeleteSubnetwork(ctx context.Context, caller auth.Principal, p
 			if !nat.AllSubnetworks && nat.Covers(router, subnetwork) || router.NATSubnetwork == name {
 				return operation.Ref{}, domain.InUse("subnetwork %q is in use by NAT %q of router %q", name, nat.Name, router.Name)
 			}
+		}
+	}
+	// A stopped instance holds no address in the range, and is still attached to it.
+	instances, err := s.instancesUsing(ctx, projectID)
+	if err != nil {
+		return operation.Ref{}, err
+	}
+	for _, instance := range instances {
+		zone, _ := s.Topology.Zone(instance.Zone)
+		if zone.Region == region && instance.Interface.Network == subnetwork.Network && instance.Interface.Subnetwork == name {
+			return operation.Ref{}, domain.InUse("subnetwork %q is in use by instance %q", name, instance.Name)
 		}
 	}
 	if subnetwork.AddressesInUse > 0 {

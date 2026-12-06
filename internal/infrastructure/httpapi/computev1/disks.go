@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
 	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
@@ -40,8 +39,11 @@ func (h *Handler) renderDisk(d domain.Disk) disk {
 		Kind: "compute#disk", ID: formatID(d.ID), CreationTimestamp: formatTime(d.CreationTime), Name: d.Name,
 		Description: d.Description, SizeGB: formatInt(d.SizeGB), Zone: h.zoneURL(d.ProjectID, d.Zone), Status: d.Status(),
 		Type: h.typeURL(d.ProjectID, d.Zone, diskTypes, d.Type), Labels: d.Labels,
-		LabelFingerprint: domain.LabelFingerprint(d.Labels), Users: d.Users, BlockSize: blockSize,
+		LabelFingerprint: domain.LabelFingerprint(d.Labels), BlockSize: blockSize,
 		SelfLink: h.resourceURL(at, domain.Disks, d.Name),
+	}
+	for _, user := range d.Users {
+		rendered.Users = append(rendered.Users, h.resourceURL(at, domain.Instances, user))
 	}
 	if d.SourceImage.Name != "" {
 		rendered.SourceImage = h.imageURL(d.SourceImage.Project, d.SourceImage.Name)
@@ -65,20 +67,6 @@ func (f fields) readSize(name string) (int64, error) {
 		return 0, apierror.New(apierror.InvalidArgument, "field %q must be a whole number of GB, at least 1", name)
 	}
 	return size, nil
-}
-
-// parseDiskType reads a disk type given as a bare name or as a path or URL ending in
-// diskTypes/<name>, in the zone of the disk.
-func parseDiskType(raw, zone string) (string, error) {
-	if raw == "" || !strings.Contains(raw, "/") {
-		return raw, nil
-	}
-	segments := strings.Split(strings.Trim(raw, "/"), "/")
-	count := len(segments)
-	if count < 4 || segments[count-2] != diskTypes || segments[count-4] != domain.ScopeZones || segments[count-3] != zone {
-		return "", apierror.New(apierror.InvalidArgument, "%q is not a disk type of zone %q", raw, zone)
-	}
-	return segments[count-1], nil
 }
 
 func (h *Handler) matchDisks(method string, at scope, rest []string) endpoint {
@@ -162,7 +150,7 @@ func (h *Handler) insertDisk(w http.ResponseWriter, r *http.Request, at scope) (
 	if created.SizeGB, err = body.readSize("sizeGb"); err != nil {
 		return nil, err
 	}
-	if created.Type, err = parseDiskType(diskTypeRef, at.zone); err != nil {
+	if created.Type, err = parseZonalType(diskTypeRef, at.zone, diskTypes); err != nil {
 		return nil, err
 	}
 	ref, err := h.Compute.InsertDisk(r.Context(), httpapi.Caller(r), created, sourceImage)

@@ -64,7 +64,7 @@ func TestRoleCatalogue(t *testing.T) {
 		"roles/iam.serviceAccountKeyAdmin", "roles/iam.serviceAccountUser",
 		"roles/resourcemanager.projectIamAdmin", "roles/resourcemanager.projectCreator",
 		"roles/compute.networkAdmin", "roles/compute.securityAdmin", "roles/compute.networkViewer",
-		"roles/compute.storageAdmin",
+		"roles/compute.storageAdmin", "roles/compute.instanceAdmin.v1", "roles/compute.networkUser",
 	}
 	for _, name := range required {
 		role, ok := LookupRole(name)
@@ -243,6 +243,50 @@ func TestComputeStorageRole(t *testing.T) {
 	for _, permission := range []string{PermNetworksCreate, PermNetworksGet, PermFirewallsList} {
 		if holds("roles/compute.storageAdmin", permission) {
 			t.Errorf("storageAdmin holds %s", permission)
+		}
+	}
+}
+
+func TestComputeInstanceRoles(t *testing.T) {
+	holds := func(roleName, permission string) bool {
+		role, _ := LookupRole(roleName)
+		return slices.Contains(role.Permissions, permission)
+	}
+	sameSet := func(roleName string, want []string) {
+		t.Helper()
+		role, _ := LookupRole(roleName)
+		got := slices.Clone(role.Permissions)
+		want = slices.Clone(want)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s holds %v, want %v", roleName, got, want)
+		}
+	}
+	networkRead := []string{PermNetworksGet, PermNetworksList, PermSubnetworksGet, PermSubnetworksList}
+	sameSet("roles/compute.instanceAdmin.v1", slices.Concat(computeLocationRead, computeCatalogRead, computeDisks, computeInstances,
+		networkRead, []string{PermProjectsGet, PermComputeProjectsGet, PermImagesUseReadOnly, PermSubnetworksUse}))
+	sameSet("roles/compute.networkUser", slices.Concat(networkRead, []string{PermProjectsGet, PermSubnetworksUse}))
+
+	for _, permission := range slices.Concat(computeInstances, []string{PermSubnetworksUse}) {
+		for _, role := range []string{"roles/owner", "roles/editor"} {
+			if !holds(role, permission) {
+				t.Errorf("%s lacks %s", role, permission)
+			}
+		}
+		if holds("roles/viewer", permission) != isRead(permission) {
+			t.Errorf("viewer: unexpected grant state of %s", permission)
+		}
+	}
+	if !holds("roles/viewer", PermInstancesGetSerialPortOutput) || holds("roles/viewer", PermInstancesStop) {
+		t.Error("the viewer reads the serial console and stops nothing")
+	}
+	if !holds("roles/compute.networkAdmin", PermSubnetworksUse) {
+		t.Error("networkAdmin lacks the use of subnetworks")
+	}
+	for _, permission := range []string{PermFirewallsCreate, PermNetworksCreate, PermSubnetworksCreate} {
+		if holds("roles/compute.instanceAdmin.v1", permission) {
+			t.Errorf("instanceAdmin holds %s", permission)
 		}
 	}
 }

@@ -77,6 +77,18 @@ variable "disk_tier" {
   default     = "bronze"
 }
 
+variable "machine_type" {
+  description = "Machine type of the instance, created when the installation has both backends."
+  type        = string
+  default     = "e2-micro"
+}
+
+variable "instance_tag" {
+  description = "Network tag, label and startup message of the instance. Changing it updates all three in place."
+  type        = string
+  default     = "web"
+}
+
 variable "web_port" {
   description = "Port the web firewall rule allows. Changing it updates the rule in place."
   type        = number
@@ -209,4 +221,59 @@ resource "google_compute_disk" "boot" {
     managed_by = "terraform"
     tier       = var.disk_tier
   }
+}
+
+locals {
+  # Instances need a disk from the compute backend and an interface from the network backend.
+  instances = var.network_backend && var.compute_backend
+}
+
+resource "google_compute_disk" "data" {
+  count = local.instances ? 1 : 0
+  name  = "tf-data"
+  zone  = var.zone
+  type  = "pd-standard"
+  size  = 1
+}
+
+resource "google_compute_instance" "main" {
+  count        = local.instances ? 1 : 0
+  name         = "tf-vm"
+  description  = "Created by Terraform"
+  zone         = var.zone
+  machine_type = var.machine_type
+  tags         = [var.instance_tag]
+
+  labels = {
+    managed_by = "terraform"
+    tag        = var.instance_tag
+  }
+
+  metadata = {
+    startup-script = "echo tf-started-${var.instance_tag}"
+  }
+
+  boot_disk {
+    initialize_params {
+      image = data.google_compute_image.boot[0].self_link
+    }
+  }
+
+  network_interface {
+    subnetwork = google_compute_subnetwork.main[0].id
+
+    access_config {}
+  }
+
+  lifecycle {
+    # The data disk is attached by its own resource below.
+    ignore_changes = [attached_disk]
+  }
+}
+
+resource "google_compute_attached_disk" "data" {
+  count       = local.instances ? 1 : 0
+  disk        = google_compute_disk.data[0].id
+  instance    = google_compute_instance.main[0].id
+  device_name = "data"
 }

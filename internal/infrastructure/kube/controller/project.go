@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +39,21 @@ type ProjectReconciler struct {
 	Client client.Client
 	// APIReader reads straight from the API server, bypassing the cache.
 	APIReader client.Reader
+	// Grants are the rights bound in each project namespace; none on an installation that
+	// serves no instance.
+	Grants []RoleGrant
+}
+
+// RoleGrant gives a service account of the platform a ClusterRole inside project namespaces
+// only: the installation binds that role nowhere, and the controller binds it in each project
+// namespace it creates. This is how the platform holds, there and nowhere else, rights that
+// would be the keys to the cluster if held on all of it.
+type RoleGrant struct {
+	// Role names the ClusterRole.
+	Role string
+	// ServiceAccount is the name of the service account, and Namespace where it lives.
+	ServiceAccount string
+	Namespace      string
 }
 
 // SetupWithManager registers the reconciler.
@@ -66,6 +82,9 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, request ctrl.Request)
 		if errors.Is(err, errNamespaceConflict) {
 			return ctrl.Result{}, r.markFailed(ctx, project, err)
 		}
+		return ctrl.Result{}, err
+	}
+	if err := r.ensureGrants(ctx, project); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.ensurePolicy(ctx, project); err != nil {
@@ -119,6 +138,32 @@ func (r *ProjectReconciler) ensureNamespace(ctx context.Context, project *v1alph
 	if !metav1.IsControlledBy(existing, project) {
 		return fmt.Errorf("%w: namespace %s already exists and does not belong to project %s",
 			errNamespaceConflict, existing.Name, project.Name)
+	}
+	return nil
+}
+
+// ensureGrants binds, in the namespace of a project, the rights the platform needs there to run
+// instances. A project is ready only once they are in place.
+func (r *ProjectReconciler) ensureGrants(ctx context.Context, project *v1alpha1.Project) error {
+	for _, grant := range r.Grants {
+		binding := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: v1alpha1.ProjectNamespace(project.Name), Name: grant.Role,
+				Labels: map[string]string{v1alpha1.ProjectIDLabel: project.Name},
+			},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: grant.Role},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: grant.ServiceAccount, Namespace: grant.Namespace}},
+		}
+		err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(binding), &rbacv1.RoleBinding{})
+		if err == nil {
+			continue
+		}
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		if err := r.Client.Create(ctx, binding); client.IgnoreAlreadyExists(err) != nil {
+			return err
+		}
 	}
 	return nil
 }

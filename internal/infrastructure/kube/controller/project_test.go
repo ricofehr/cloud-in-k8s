@@ -6,6 +6,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -55,6 +56,13 @@ func TestProjectReconciler(t *testing.T) {
 		}
 	}
 	one, two := readyProject(t, env, "project-one"), readyProject(t, env, "project-two")
+
+	t.Run("no workload rights where no instance is served", func(t *testing.T) {
+		bindings := &rbacv1.RoleBindingList{}
+		if err := env.Client.List(ctx, bindings, client.InNamespace("gcp-project-one")); err != nil || len(bindings.Items) != 0 {
+			t.Errorf("role bindings of a project without instances: %d, %v", len(bindings.Items), err)
+		}
+	})
 
 	t.Run("number and namespace", func(t *testing.T) {
 		if one.Status.ProjectNumber < 100_000_000_000 || one.Status.ProjectNumber == two.Status.ProjectNumber {

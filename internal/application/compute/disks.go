@@ -42,32 +42,38 @@ func (s *Service) InsertDisk(ctx context.Context, caller auth.Principal, disk do
 	if err := s.zone(disk.Zone); err != nil {
 		return operation.Ref{}, err
 	}
-	var image *domain.Image
-	if sourceImage != "" {
-		var err error
-		if image, err = s.sourceImage(ctx, sourceImage); err != nil {
-			return operation.Ref{}, err
-		}
-	}
-	if err := s.Topology.Catalog.PrepareDisk(&disk, image); err != nil {
-		return operation.Ref{}, err
-	}
-	held, err := s.Disks.List(ctx, disk.ProjectID)
-	if err != nil {
-		return operation.Ref{}, err
-	}
-	if err := domain.CheckDiskQuotas(s.Topology.EffectiveQuotas(), held, true, disk.SizeGB); err != nil {
-		return operation.Ref{}, err
-	}
-	if disk.ID, err = s.NewID(); err != nil {
-		return operation.Ref{}, err
-	}
-	disk.Volume, disk.Users = "", nil
-	created, err := s.Disks.Create(ctx, disk)
+	created, err := s.createDisk(ctx, disk, sourceImage)
 	if err != nil {
 		return operation.Ref{}, err
 	}
 	return operationRef(operation.VerbCreate, KindDisk, created.Meta, created.Zone), nil
+}
+
+// createDisk validates and stores a new disk for a caller already allowed to create it in the
+// zone it names.
+func (s *Service) createDisk(ctx context.Context, disk domain.Disk, sourceImage string) (domain.Disk, error) {
+	var image *domain.Image
+	if sourceImage != "" {
+		var err error
+		if image, err = s.sourceImage(ctx, sourceImage); err != nil {
+			return domain.Disk{}, err
+		}
+	}
+	if err := s.Topology.Catalog.PrepareDisk(&disk, image); err != nil {
+		return domain.Disk{}, err
+	}
+	held, err := s.Disks.List(ctx, disk.ProjectID)
+	if err != nil {
+		return domain.Disk{}, err
+	}
+	if err := domain.CheckDiskQuotas(s.Topology.EffectiveQuotas(), held, true, disk.SizeGB); err != nil {
+		return domain.Disk{}, err
+	}
+	if disk.ID, err = s.NewID(); err != nil {
+		return domain.Disk{}, err
+	}
+	disk.Volume, disk.Users = "", nil
+	return s.Disks.Create(ctx, disk)
 }
 
 // diskAccess checks what every call on the disks of a zone needs.
@@ -180,7 +186,15 @@ func (s *Service) DeleteDisk(ctx context.Context, caller auth.Principal, project
 		return operation.Ref{}, err
 	}
 	if len(disk.Users) > 0 {
-		return operation.Ref{}, domain.InUse("disk %q is in use by %s", name, disk.Users[0])
+		return operation.Ref{}, domain.InUse("disk %q is in use by instance %q", name, disk.Users[0])
+	}
+	// An instance names its disks before the platform has recorded it among their users.
+	instances, err := s.instancesUsing(ctx, projectID)
+	if err != nil {
+		return operation.Ref{}, err
+	}
+	if user, used := domain.DiskUser(instances, zone, name); used {
+		return operation.Ref{}, domain.InUse("disk %q is in use by instance %q", name, user.Name)
 	}
 	if err := s.Disks.Delete(ctx, projectID, zone, name); err != nil {
 		return operation.Ref{}, err

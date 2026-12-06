@@ -3,6 +3,7 @@ package compute
 import (
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,6 +36,10 @@ func TestParseReference(t *testing.T) {
 		{"https://www.googleapis.com/compute/v1/projects/demo-project/regions/r1/subnetworks/sub-a", Subnetworks, Reference{Region: "r1", Name: "sub-a"}},
 		{"regions/r2/subnetworks/sub-a", Subnetworks, Reference{Region: "r2", Name: "sub-a"}},
 		{"sub-a", Subnetworks, Reference{Region: "r1", Name: "sub-a"}},
+		{"disk-a", Disks, Reference{Region: "r1", Name: "disk-a"}},
+		{"zones/r2-a/disks/disk-a", Disks, Reference{Region: "r2-a", Name: "disk-a"}},
+		{"projects/demo-project/zones/r2-a/disks/disk-a", Disks, Reference{Region: "r2-a", Name: "disk-a"}},
+		{"https://cloud.example.test/compute/v1/projects/demo-project/zones/r2-a/instances/vm-a", Instances, Reference{Region: "r2-a", Name: "vm-a"}},
 	}
 	for _, tc := range cases {
 		got, err := ParseReference(tc.raw, tc.collection, "demo-project", "r1")
@@ -50,7 +55,12 @@ func TestParseReference(t *testing.T) {
 			t.Errorf("%q: got %v, want INVALID_ARGUMENT", raw, err)
 		}
 	}
-	if Disks.Scope() != ScopeZones || Subnetworks.Scope() != ScopeRegions || Networks.Scope() != ScopeGlobal {
+	for _, raw := range []string{"regions/r1/disks/disk-a", "global/disks/disk-a", "zones/r1-a/instances/disk-a", "zones/R1/disks/disk-a"} {
+		if _, err := ParseReference(raw, Disks, "demo-project", "r1-a"); !apierror.Is(err, apierror.InvalidArgument) {
+			t.Errorf("%q: got %v, want INVALID_ARGUMENT", raw, err)
+		}
+	}
+	if Disks.Scope() != ScopeZones || Instances.Scope() != ScopeZones || Subnetworks.Scope() != ScopeRegions || Networks.Scope() != ScopeGlobal {
 		t.Error("collections report the wrong scope")
 	}
 	_, err := ParseReference("projects/other-project/global/networks/net-a", Networks, "demo-project", "r1")
@@ -98,6 +108,13 @@ func TestQuotas(t *testing.T) {
 	want.Networks, want.Routers = 3, 1
 	if err != nil || configured.EffectiveQuotas() != want {
 		t.Errorf("configured quotas: %+v, %v", configured.EffectiveQuotas(), err)
+	}
+	if DefaultQuotas.Instances != 20 || DefaultQuotas.CPUs != 24 {
+		t.Errorf("default instance quotas: %+v", DefaultQuotas)
+	}
+	withInstances := strings.Replace(validTopology, `"reservedRanges"`, `"quotas":{"instances":2,"cpus":4},"reservedRanges"`, 1)
+	if limited, err := ParseTopology([]byte(withInstances)); err != nil || limited.EffectiveQuotas().Instances != 2 || limited.EffectiveQuotas().CPUs != 4 {
+		t.Errorf("instance quotas: %+v, %v", limited.EffectiveQuotas(), err)
 	}
 	if err := CheckQuota("networks", 2, 3); err != nil {
 		t.Errorf("below the quota: %v", err)
@@ -246,5 +263,24 @@ func TestNATCovers(t *testing.T) {
 	}
 	if !listed.Covers(router, subA) || listed.Covers(router, subB) || listed.Covers(router, foreign) {
 		t.Error("listed subnetworks: wrong coverage")
+	}
+}
+
+func TestDNSServers(t *testing.T) {
+	defaults, err := ParseTopology([]byte(validTopology))
+	if err != nil || !slices.Equal(defaults.EffectiveDNSServers(), DefaultDNSServers) {
+		t.Errorf("resolvers of a configuration that names none: %v, %v", defaults.EffectiveDNSServers(), err)
+	}
+	with := func(servers string) string {
+		return strings.Replace(validTopology, `"reservedRanges"`, `"compute":{"dnsServers":`+servers+`},"reservedRanges"`, 1)
+	}
+	configured, err := ParseTopology([]byte(with(`["192.0.2.53"]`)))
+	if err != nil || !slices.Equal(configured.EffectiveDNSServers(), []netip.Addr{netip.MustParseAddr("192.0.2.53")}) {
+		t.Errorf("configured resolvers: %v, %v", configured.EffectiveDNSServers(), err)
+	}
+	for _, invalid := range []string{`["dns.example.test"]`, `["2001:db8::53"]`, `[""]`} {
+		if _, err := ParseTopology([]byte(with(invalid))); err == nil || !strings.Contains(err.Error(), "compute.dnsServers") {
+			t.Errorf("%s: got %v, want a refusal naming compute.dnsServers", invalid, err)
+		}
 	}
 }

@@ -52,6 +52,14 @@ compute:
     disks: 100
     # Total size of the disks of one project, in GB.
     totalDiskSizeGb: 500
+    instances: 20
+    # Total of the vCPUs of the instances of one project, stopped ones included.
+    cpus: 24
+  # DNS servers handed to instances, as IPv4 addresses. Instances sit on their VPC network,
+  # outside the cluster network, and cannot use the cluster's own DNS.
+  dnsServers:
+    - 1.1.1.1
+    - 8.8.8.8
   # Largest size of one disk, in GB.
   maxDiskSizeGb: 100
   # Machine types the Compute API offers, identically in every zone.

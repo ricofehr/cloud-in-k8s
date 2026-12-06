@@ -76,6 +76,11 @@ func startPlatformOn(t *testing.T, env *kubetest.Env, topology compute.Topology)
 	t.Cleanup(server.Close)
 	p := &platform{t: t, env: env, url: server.URL, config: wiring.Config{ExternalURL: server.URL, Namespace: kubetest.PlatformNamespace, Topology: topology}}
 	var err error
+	if topology.InstancesServed() {
+		if p.config.Console, err = store.NewSerial(env.Config, env.Client); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if handler, err = wiring.NewGateway(ctx, env.Client, p.config); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +364,7 @@ func TestGateway(t *testing.T) {
 		permissions, _ := viewer.body["includedPermissions"].([]any)
 		for _, permission := range permissions {
 			verb := permission.(string)[strings.LastIndex(permission.(string), ".")+1:]
-			if verb != "get" && verb != "list" && verb != "getIamPolicy" {
+			if verb != "get" && verb != "list" && verb != "getIamPolicy" && verb != "getSerialPortOutput" {
 				t.Errorf("roles/viewer holds %v", permission)
 			}
 		}

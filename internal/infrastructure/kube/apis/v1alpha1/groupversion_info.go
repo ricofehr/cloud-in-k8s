@@ -32,6 +32,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&ComputeFirewall{}, &ComputeFirewallList{},
 		&ComputeRouter{}, &ComputeRouterList{},
 		&ComputeDisk{}, &ComputeDiskList{},
+		&ComputeInstance{}, &ComputeInstanceList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil
@@ -42,6 +43,9 @@ const (
 	ProjectIDLabel = "gcpk8s.dev/project-id"
 	// ServiceAccountLabel marks a key with the account id of its service account.
 	ServiceAccountLabel = "gcpk8s.dev/service-account"
+	// OwnerUIDLabel marks what the platform makes in the cluster for one of its resources with
+	// the UID of that resource.
+	OwnerUIDLabel = "gcpk8s.dev/owner-uid"
 	// ProjectPolicyName is the name of the one IAMPolicy of a project namespace.
 	ProjectPolicyName = "project"
 	// PlatformPolicyName is the name of the administrator IAMPolicy in the platform namespace.

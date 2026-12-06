@@ -4,6 +4,7 @@ package wiring
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -41,6 +42,9 @@ type Config struct {
 	// Topology is the locations and the catalogue the installation exposes, and how its networks
 	// and disks are backed.
 	Topology compute.Topology
+	// Console reads the serial port of instances; the gateway needs it on an installation that
+	// serves instances.
+	Console appcompute.SerialConsole
 }
 
 // LoadTopology reads the installation's configuration file.
@@ -60,13 +64,23 @@ const networkBackendMissing = "this installation has no network backend: network
 
 const computeBackendMissing = "this installation has no compute backend: disks"
 
+// instancesMissing says which backend an installation lacks to serve instances.
+func instancesMissing(topology compute.Topology) string {
+	missing := "network"
+	if !topology.Catalog.Enabled {
+		missing = "compute"
+	}
+	return "this installation has no " + missing + " backend, which instances need: instances"
+}
+
 // newCompute builds the Compute use cases. Without a network backend the networking
-// collections answer UNIMPLEMENTED, without a compute backend so do disks and the catalogues;
-// regions and zones are always served.
-func newCompute(kubeClient client.Client, config Config, authorizer appcompute.Authorizer) *appcompute.Service {
+// collections answer UNIMPLEMENTED, without a compute backend so do disks and the catalogues,
+// and instances need both; regions and zones are always served.
+func newCompute(kubeClient client.Client, config Config, authorizer appcompute.Authorizer) (*appcompute.Service, error) {
 	topology := config.Topology
 	service := &appcompute.Service{
-		Topology: topology, Authorizer: authorizer, NewID: appcompute.RandomID,
+		Instances: store.Unavailable[compute.Instance]{Reason: instancesMissing(topology)},
+		Topology:  topology, Authorizer: authorizer, NewID: appcompute.RandomID,
 		Networks:    store.Unavailable[compute.Network]{Reason: networkBackendMissing},
 		Subnetworks: store.Unavailable[compute.Subnetwork]{Reason: networkBackendMissing},
 		Firewalls:   store.Unavailable[compute.Firewall]{Reason: networkBackendMissing},
@@ -81,7 +95,13 @@ func newCompute(kubeClient client.Client, config Config, authorizer appcompute.A
 	if topology.Catalog.Enabled {
 		service.Disks = store.NewDisks(kubeClient)
 	}
-	return service
+	if topology.InstancesServed() {
+		if config.Console == nil {
+			return nil, errors.New("this installation serves instances: the gateway needs a reader of their serial port")
+		}
+		service.Instances, service.Serial = store.NewInstances(kubeClient), config.Console
+	}
+	return service, nil
 }
 
 type stores struct {
@@ -144,13 +164,15 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 	if err != nil {
 		return nil, err
 	}
+	computeService, err := newCompute(kubeClient, config, iamService.Authorizer)
+	if err != nil {
+		return nil, err
+	}
 	return &httpapi.Router{
 		Services: map[string]http.Handler{
-			iamv1.ServiceName: &iamv1.Handler{IAM: iamService},
-			crmv1.ServiceName: &crmv1.Handler{Projects: projects, IAM: iamService},
-			computev1.ServiceName: &computev1.Handler{
-				Compute: newCompute(kubeClient, config, iamService.Authorizer), ExternalURL: externalURL,
-			},
+			iamv1.ServiceName:     &iamv1.Handler{IAM: iamService},
+			crmv1.ServiceName:     &crmv1.Handler{Projects: projects, IAM: iamService},
+			computev1.ServiceName: &computev1.Handler{Compute: computeService, ExternalURL: externalURL},
 		},
 		Authenticator: authentication,
 		Ready:         ClusterReachable(kubeClient),

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/controller"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
 	"github.com/ricofehr/gcp-in-k8s/internal/wiring"
 )
 
@@ -100,11 +102,23 @@ func runGateway(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	kubeClient, err := newClient()
+	restConfig, err := ctrl.GetConfig()
 	if err != nil {
 		return err
 	}
-	handler, err := wiring.NewGateway(ctx, kubeClient, wiring.Config{ExternalURL: *externalURL, Namespace: *namespace, Topology: topology})
+	kubeClient, err := client.New(restConfig, client.Options{Scheme: kube.NewScheme()})
+	if err != nil {
+		return err
+	}
+	config := wiring.Config{ExternalURL: *externalURL, Namespace: *namespace, Topology: topology}
+	if topology.InstancesServed() {
+		// The serial port of an instance is read from the log of its pod, which only an
+		// installation serving instances holds the right to read.
+		if config.Console, err = store.NewSerial(restConfig, kubeClient); err != nil {
+			return err
+		}
+	}
+	handler, err := wiring.NewGateway(ctx, kubeClient, config)
 	if err != nil {
 		return err
 	}
@@ -125,10 +139,37 @@ func runGateway(ctx context.Context, args []string) error {
 	return nil
 }
 
+// projectGrants collects the --project-grant flags of the controller.
+type projectGrants []controller.RoleGrant
+
+func (g *projectGrants) String() string { return fmt.Sprint(*g) }
+
+// Set reads one "<ClusterRole>=<service account>" pair.
+func (g *projectGrants) Set(value string) error {
+	role, account, found := strings.Cut(value, "=")
+	if !found || role == "" || account == "" {
+		return fmt.Errorf("%q is not written <ClusterRole>=<service account>", value)
+	}
+	*g = append(*g, controller.RoleGrant{Role: role, ServiceAccount: account})
+	return nil
+}
+
+// in returns the grants for service accounts of the platform namespace.
+func (g projectGrants) in(namespace string) []controller.RoleGrant {
+	grants := make([]controller.RoleGrant, 0, len(g))
+	for _, grant := range g {
+		grant.Namespace = namespace
+		grants = append(grants, grant)
+	}
+	return grants
+}
+
 func runController(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("controller", flag.ExitOnError)
 	healthAddress := flags.String("health-address", ":8081", "listen address of the health endpoints")
 	leaderElect := flags.Bool("leader-elect", true, "elect a leader among replicas")
+	var grants projectGrants
+	flags.Var(&grants, "project-grant", "<ClusterRole>=<service account of the platform namespace>: a role to bind in each project namespace; repeat for each one")
 	namespace, configPath := namespaceFlag(flags), configFlag(flags)
 	_ = flags.Parse(args)
 	if err := requireFlags(map[string]string{"namespace": *namespace, "config": *configPath}); err != nil {
@@ -138,13 +179,17 @@ func runController(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if topology.InstancesServed() && len(grants) == 0 {
+		// Without them the platform would hold no right on what instances are made of.
+		return errors.New("this installation serves instances: flag --project-grant is required")
+	}
 	restConfig, err := ctrl.GetConfig()
 	if err != nil {
 		return err
 	}
 	manager, err := controller.NewManager(restConfig, controller.Options{
 		Scheme: kube.NewScheme(), Namespace: *namespace, HealthAddress: *healthAddress, LeaderElect: *leaderElect,
-		Topology: topology,
+		Topology: topology, ProjectGrants: grants.in(*namespace),
 	})
 	if err != nil {
 		return err

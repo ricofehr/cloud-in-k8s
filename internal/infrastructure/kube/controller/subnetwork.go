@@ -3,9 +3,11 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,8 +27,6 @@ const (
 	cniVersion      = "0.3.1"
 	cniType         = "kube-ovn"
 	cniServerSocket = "/run/openvswitch/kube-ovn-daemon.sock"
-	// providerSuffix ends the provider name that ties a subnet to its attachment.
-	providerSuffix = ".ovn"
 )
 
 func formatID(id uint64) string { return strconv.FormatUint(id, 10) }
@@ -37,6 +37,22 @@ type SubnetworkReconciler struct {
 	Client client.Client
 	// ExternalSubnet names the cluster network NAT addresses come from; empty when there is none.
 	ExternalSubnet string
+	// DNSServers are the resolvers the subnets hand to what is attached to them.
+	DNSServers []netip.Addr
+}
+
+// dhcpLeaseSeconds is how long an address handed by a subnet is good for before it is asked
+// for again; the address itself never changes.
+const dhcpLeaseSeconds = 3600
+
+// dhcpOptions writes the DHCP options of a subnet the way Kube-OVN reads them. The router is
+// left out: Kube-OVN states the gateway of the subnet itself.
+func dhcpOptions(dnsServers []netip.Addr) string {
+	servers := make([]string, 0, len(dnsServers))
+	for _, server := range dnsServers {
+		servers = append(servers, server.String())
+	}
+	return fmt.Sprintf("lease_time=%d,dns_server={%s}", dhcpLeaseSeconds, strings.Join(servers, ","))
 }
 
 // SetupWithManager registers the reconciler.
@@ -121,7 +137,7 @@ func (r *SubnetworkReconciler) provision(ctx context.Context, subnetwork *v1alph
 		return "", err
 	}
 	name := backendName(subnetwork)
-	provider := name + "." + subnetwork.Namespace + providerSuffix
+	provider := kubeovn.Provider(name, subnetwork.Namespace)
 
 	attachment := &nad.NetworkAttachmentDefinition{ObjectMeta: metav1.ObjectMeta{Namespace: subnetwork.Namespace, Name: name}}
 	var ownershipErr error
@@ -141,6 +157,7 @@ func (r *SubnetworkReconciler) provision(ctx context.Context, subnetwork *v1alph
 	err = ensure(ctx, r.Client, subnetwork, subnet, func() {
 		subnet.Spec.Vpc, subnet.Spec.Protocol, subnet.Spec.Provider = backendName(network), kubeovn.ProtocolIPv4, provider
 		subnet.Spec.CIDRBlock, subnet.Spec.Gateway = ipRange.String(), reserved[0]
+		subnet.Spec.EnableDHCP, subnet.Spec.DHCPv4Options = true, dhcpOptions(r.DNSServers)
 		// The backend rewrites this list in its own form (order, ranges): it is only touched
 		// while one of the platform's addresses is missing from it.
 		if !containsAll(subnet.Spec.ExcludeIPs, reserved) {

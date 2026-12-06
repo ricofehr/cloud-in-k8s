@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks that the chart refuses invalid region, zone, range, machine type, disk type and image
+# Checks that the chart refuses invalid region, zone, range, machine type, disk type, image and DNS
 # configurations at render time, with a message that names the fault. Usage: validation.sh <chart directory>
 set -euo pipefail
 
@@ -49,6 +49,10 @@ image() {
 
 expect_refusal 'compute.quotas.disks must be at least 1' 'compute.quotas.disks=0'
 expect_refusal 'compute.maxDiskSizeGb must be at least 1' 'compute.maxDiskSizeGb=0'
+expect_refusal 'compute.quotas.instances must be at least 1' 'compute.quotas.instances=0'
+expect_refusal 'compute.dnsServers: "dns.example.test" is not an IPv4 address' 'compute.dnsServers=["dns.example.test"]'
+expect_refusal 'compute.dnsServers: "1.2.3.256" is not an IPv4 address' 'compute.dnsServers=["1.2.3.256"]'
+expect_refusal 'compute.dnsServers must name at least one DNS server' 'compute.dnsServers=[]'
 expect_refusal 'needs a checksum' "compute.images=[$(image img-a https://images.example.test/a.qcow2 '')]"
 expect_refusal 'needs a checksum' "compute.images=[$(image img-a https://images.example.test/a.qcow2 md5:abcd)]"
 expect_refusal 'the url must start with https://' "compute.images=[$(image img-a http://images.example.test/a.qcow2 "${checksum}")]"
@@ -103,7 +107,7 @@ expect_rule() {
   local granted
   granted="$(grep --after-context=1 --fixed-strings "resources: ${resources}" <<<"${rights}" || true)"
   if ! grep --quiet --fixed-strings "verbs: ${verbs}" <<<"${granted}"; then
-    echo "chart validation: with the compute backend, ${what}: expected ${resources} with ${verbs}" >&2
+    echo "chart validation: ${what}: expected ${resources} with ${verbs}" >&2
     exit 1
   fi
 }
@@ -117,3 +121,76 @@ if [[ "$(grep --count 'cdi\.kubevirt\.io' <<<"${rights}")" != 3 ]]; then
   exit 1
 fi
 echo "chart validation: with the compute backend, the workloads hold exactly the expected rights on its kinds"
+
+# Instances need both backends. With one only, the workloads hold no access right on KubeVirt's
+# kinds, on pods or their logs, nor on Secrets outside the platform namespace.
+platform_secret_rules="$(helm template check "${chart}" --namespace gcp-in-k8s \
+  --set gateway.externalURL=https://cloud.example.test --show-only templates/rbac.yaml | grep --count '"secrets"')"
+for values in network-values.yaml compute-values.yaml; do
+  rights="$(helm template check "${chart}" --namespace gcp-in-k8s \
+    --values "${chart}/ci/${values}" --show-only templates/rbac.yaml)"
+  if grep --quiet --extended-regexp '"kubevirt\.io"|"pods"|"pods/log"|computeinstances|rolebindings|ValidatingAdmissionPolicy' <<<"${rights}"; then
+    echo "chart validation: with ${values}, one backend only, the chart grants access rights on virtual machines or pods" >&2
+    exit 1
+  fi
+  if [[ "$(grep --count '"secrets"' <<<"${rights}")" != "${platform_secret_rules}" ]]; then
+    echo "chart validation: with ${values}, one backend only, the chart grants access rights on Secrets beyond the platform's own" >&2
+    exit 1
+  fi
+done
+echo "chart validation: with one backend only, the workloads hold no access right on virtual machines, pods or project Secrets"
+
+# With both, the controller drives virtual machines, resets them through their instance, follows
+# and patches the pods that run them, and manages the Secret of each instance without listing
+# any; the gateway finds those pods and reads their log.
+rights="$(helm template check "${chart}" --namespace gcp-in-k8s \
+  --values "${chart}/ci/instances-values.yaml" --show-only templates/rbac.yaml)"
+expect_rule "the controller drives virtual machines" '["virtualmachines"]' '["get", "list", "watch", "create", "patch", "delete"]'
+expect_rule "the controller resets virtual machines" '["virtualmachineinstances"]' '["get", "list", "watch", "delete"]'
+expect_rule "the controller follows the pods of instances" '["pods"]' '["list", "watch"]'
+expect_rule "the controller patches the pods of instances, in project namespaces" '["pods"]' '["patch"]'
+expect_rule "the controller binds its rights in project namespaces" '["rolebindings"]' '["get", "create"]'
+expect_rule "the controller manages the Secret of an instance" '["secrets"]' '["get", "create", "patch", "delete"]'
+expect_rule "the controller deletes the disks of an instance" '["computedisks"]' '["delete"]'
+expect_rule "the controller reconciles instances" '["computeinstances"]' '["get", "list", "watch", "update"]'
+expect_rule "the gateway stores instances" '["computeinstances"]' '["get", "list", "create", "update", "delete"]'
+expect_rule "the gateway reads the serial port of instances, in project namespaces" '["pods/log"]' '["get"]'
+if [[ "$(grep --count '"kubevirt\.io"' <<<"${rights}")" != 2 || "$(grep --count '"pods"' <<<"${rights}")" != 2 ||
+  "$(grep --count '"pods/log"' <<<"${rights}")" != 1 || "$(grep --count '"secrets"' <<<"${rights}")" != "$((platform_secret_rules + 1))" ]]; then
+  echo "chart validation: with both backends, the chart grants more on virtual machines, pods or Secrets than the rules checked" >&2
+  exit 1
+fi
+secret_rules="$(grep --after-context=1 '"secrets"' <<<"${rights}")"
+if grep --quiet --extended-regexp '"list"|"watch"' <<<"${secret_rules}"; then
+  echo "chart validation: with both backends, a workload may list or watch Secrets" >&2
+  exit 1
+fi
+# The rights on Secrets and the right to patch pods are in a role the chart binds nowhere: the
+# controller binds it to itself in project namespaces, and an admission policy holds it to that.
+bound="$(helm template check "${chart}" --namespace gcp-in-k8s --values "${chart}/ci/instances-values.yaml" \
+  --show-only templates/rbac.yaml | grep --after-context=12 --extended-regexp '^kind: (Cluster)?RoleBinding$')"
+if grep --quiet --extended-regexp 'instance-(workloads|console)' <<<"${bound}"; then
+  echo "chart validation: the chart binds the roles of project namespaces itself" >&2
+  exit 1
+fi
+workload_role="$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-instance-workloads/,/^---$/p')"
+controller_role="$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-controller$/,/^---$/p')"
+if ! grep --quiet '"secrets"' <<<"${workload_role}" || grep --quiet '"secrets"' <<<"${controller_role}"; then
+  echo "chart validation: the controller holds rights on Secrets in every namespace, rather than in project namespaces only" >&2
+  exit 1
+fi
+console_role="$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-instance-console/,/^---$/p')"
+gateway_role="$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-gateway$/,/^---$/p')"
+if ! grep --quiet '"pods/log"' <<<"${console_role}" || grep --quiet '"pods' <<<"${gateway_role}"; then
+  echo "chart validation: the gateway holds rights on pods in every namespace, rather than on their logs in project namespaces only" >&2
+  exit 1
+fi
+for expected in 'kind: ValidatingAdmissionPolicy' 'kind: ValidatingAdmissionPolicyBinding' \
+  'request.userInfo.username == "system:serviceaccount:gcp-in-k8s:check-controller"' \
+  '"gcpk8s.dev/project-id" in namespaceObject.metadata.labels' 'validationActions: ["Deny"]'; do
+  if ! grep --quiet --fixed-strings -- "${expected}" <<<"${rights}"; then
+    echo "chart validation: with both backends, the admission policy on the controller's role bindings lacks: ${expected}" >&2
+    exit 1
+  fi
+done
+echo "chart validation: with both backends, the workloads hold exactly the expected rights on virtual machines, pods and Secrets"

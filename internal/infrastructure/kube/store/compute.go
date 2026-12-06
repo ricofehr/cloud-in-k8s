@@ -17,7 +17,8 @@ import (
 )
 
 // Compute stores the resources of one Compute collection as custom resources in their project
-// namespace. Build one with NewNetworks, NewSubnetworks, NewFirewalls, NewRouters or NewDisks.
+// namespace. Build one with NewNetworks, NewSubnetworks, NewFirewalls, NewRouters, NewDisks or
+// NewInstances.
 type Compute[T any, O client.Object] struct {
 	client client.Client
 	label  string

@@ -108,6 +108,13 @@ type SubnetSpec struct {
 	ExcludeIPs []string `json:"excludeIps,omitempty"`
 	// Provider ties the subnet to a NetworkAttachmentDefinition: "<name>.<namespace>.ovn".
 	Provider string `json:"provider"`
+	// EnableDHCP makes the subnet answer the DHCP requests of what is attached to it, with the
+	// options of DHCPv4Options, written "<option>=<value>,..."; Kube-OVN adds the router, the
+	// server and the lease time that are not stated.
+	// +optional
+	EnableDHCP bool `json:"enableDHCP,omitempty"`
+	// +optional
+	DHCPv4Options string `json:"dhcpV4Options,omitempty"`
 }
 
 // SubnetCondition is a condition of a subnet.
@@ -304,4 +311,41 @@ type IptablesSnatRuleList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []IptablesSnatRule `json:"items"`
+}
+
+// providerSuffix ends the provider name that ties a subnet to its attachment.
+const providerSuffix = ".ovn"
+
+// Provider names the provider of the subnet behind a NetworkAttachmentDefinition. Kube-OVN
+// reads what a pod asks of that subnet from annotations prefixed with it.
+func Provider(attachment, namespace string) string {
+	return attachment + "." + namespace + providerSuffix
+}
+
+func providerAnnotation(provider, name string) string { return provider + ".kubernetes.io/" + name }
+
+// IPAddressAnnotation is the pod annotation that asks for an address on a provider's subnet,
+// and in which Kube-OVN writes the one the pod got.
+func IPAddressAnnotation(provider string) string { return providerAnnotation(provider, "ip_address") }
+
+// PortSecurityAnnotation is the pod annotation that, set to "true", makes the port of the pod
+// obey its security groups.
+func PortSecurityAnnotation(provider string) string {
+	return providerAnnotation(provider, "port_security")
+}
+
+// SecurityGroupsAnnotation is the pod annotation listing, separated by commas, the security
+// groups of the port of the pod.
+func SecurityGroupsAnnotation(provider string) string {
+	return providerAnnotation(provider, "security_groups")
+}
+
+// RoutesAnnotation is the pod annotation holding, as a JSON list of Route, the routes Kube-OVN
+// adds on the interface of the pod.
+func RoutesAnnotation(provider string) string { return providerAnnotation(provider, "routes") }
+
+// Route is a route of a pod interface, as RoutesAnnotation lists them.
+type Route struct {
+	Destination string `json:"dst"`
+	Gateway     string `json:"gw"`
 }

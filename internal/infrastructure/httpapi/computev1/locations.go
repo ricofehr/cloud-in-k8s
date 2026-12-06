@@ -90,3 +90,35 @@ func (h *Handler) matchZones(method string, at scope, rest []string) endpoint {
 		return h.renderZone(at.project, found), err
 	}
 }
+
+// computeProject is what Compute keeps about a project. The platform keeps nothing there:
+// the project has no metadata common to its instances, no shared VPC and no usage to report.
+type computeProject struct {
+	Kind                   string           `json:"kind"`
+	ID                     string           `json:"id"`
+	Name                   string           `json:"name"`
+	CommonInstanceMetadata instanceMetadata `json:"commonInstanceMetadata"`
+	XPNProjectStatus       string           `json:"xpnProjectStatus"`
+	DefaultNetworkTier     string           `json:"defaultNetworkTier"`
+	SelfLink               string           `json:"selfLink"`
+}
+
+// matchProject routes a call on the project itself, which gcloud reads before it creates an
+// instance.
+func (h *Handler) matchProject(method, project string) endpoint {
+	switch method {
+	case http.MethodGet:
+		return func(_ http.ResponseWriter, r *http.Request) (any, error) {
+			if err := h.Compute.CheckProjectRead(r.Context(), httpapi.Caller(r), project); err != nil {
+				return nil, err
+			}
+			return computeProject{
+				Kind: "compute#project", ID: stableID("projects/" + project), Name: project,
+				CommonInstanceMetadata: instanceMetadata{Kind: "compute#metadata", Fingerprint: domain.MetadataFingerprint(nil)},
+				XPNProjectStatus:       "UNSPECIFIED_XPN_PROJECT_STATUS", DefaultNetworkTier: "PREMIUM",
+				SelfLink: h.projectURL(project),
+			}, nil
+		}
+	}
+	return nil
+}

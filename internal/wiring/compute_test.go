@@ -87,6 +87,9 @@ func TestChartConfigurationIsReadable(t *testing.T) {
 		catalog.EffectiveMaxDiskSizeGB() != 100 || quotas.Disks != 100 || quotas.DiskSizeGB != 500 {
 		t.Errorf("catalogue read from the chart: %+v, quotas %+v", catalog, quotas)
 	}
+	if quotas.Instances != 20 || quotas.CPUs != 24 || len(topology.DNSServers) != 2 || topology.DNSServers[0].String() != "1.1.1.1" {
+		t.Errorf("instance configuration read from the chart: quotas %+v, DNS servers %v", quotas, topology.DNSServers)
+	}
 	if members := catalog.Family("debian-cloud", "debian-12"); len(members) != 1 || members[0].SizeGB != 3 || !strings.HasPrefix(members[0].Checksum, "sha512:") {
 		t.Errorf("default Debian image: %+v", members)
 	}

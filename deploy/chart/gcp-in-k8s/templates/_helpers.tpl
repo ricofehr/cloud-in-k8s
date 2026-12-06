@@ -139,6 +139,14 @@ the install instead of crash-looping the workloads; the binary applies the same 
 {{- end -}}
 {{- $autoRanges = append $autoRanges (dict "cidr" $region.autoSubnetCidr "bounds" $bounds) -}}
 {{- end -}}
+{{- if not .Values.compute.dnsServers -}}
+{{- fail "compute.dnsServers must name at least one DNS server" -}}
+{{- end -}}
+{{- range $server := .Values.compute.dnsServers -}}
+{{- if not (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$" (toString $server)) -}}
+{{- fail (printf "compute.dnsServers: %q is not an IPv4 address" (toString $server)) -}}
+{{- end -}}
+{{- end -}}
 {{- if lt (int .Values.compute.maxDiskSizeGb) 1 -}}
 {{- fail "compute.maxDiskSizeGb must be at least 1" -}}
 {{- end -}}
@@ -180,7 +188,7 @@ the install instead of crash-looping the workloads; the binary applies the same 
 {{- fail (printf "%s: the url must start with https://" $what) -}}
 {{- end -}}
 {{- end -}}
-{{- dict "regions" .Values.compute.regions "reservedRanges" (.Values.compute.reservedRanges | default list) "networkBackend" (dict "enabled" .Values.networkBackend.enabled "externalSubnet" .Values.networkBackend.externalSubnet) "quotas" .Values.compute.quotas "computeBackend" (dict "enabled" .Values.computeBackend.enabled) "machineTypes" (.Values.compute.machineTypes | default list) "diskTypes" (.Values.compute.diskTypes | default list) "images" (.Values.compute.images | default list) "maxDiskSizeGb" .Values.compute.maxDiskSizeGb | toJson -}}
+{{- dict "regions" .Values.compute.regions "reservedRanges" (.Values.compute.reservedRanges | default list) "networkBackend" (dict "enabled" .Values.networkBackend.enabled "externalSubnet" .Values.networkBackend.externalSubnet) "quotas" .Values.compute.quotas "computeBackend" (dict "enabled" .Values.computeBackend.enabled) "machineTypes" (.Values.compute.machineTypes | default list) "diskTypes" (.Values.compute.diskTypes | default list) "images" (.Values.compute.images | default list) "maxDiskSizeGb" .Values.compute.maxDiskSizeGb "compute" (dict "dnsServers" .Values.compute.dnsServers) | toJson -}}
 {{- end }}
 
 {{/* Mount of the configuration file, shared by the workloads that read it. */}}

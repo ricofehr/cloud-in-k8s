@@ -15,8 +15,12 @@ const (
 	zonePath        = projectPath + "/zones/{zone}"
 	imagesPath      = projectPath + "/global/images"
 	disksPath       = zonePath + "/disks"
+	instancesPath   = zonePath + "/instances"
+	instancePath    = instancesPath + "/{instance}"
 
 	imagesReadable = "authentication only in an image project; `compute.images.get` or `compute.images.list` in another project"
+
+	instanceDisks = "`compute.instances.create`, `compute.subnetworks.use`, `compute.disks.create` for a new boot disk and `compute.disks.use` for an existing disk"
 
 	targetReadable = "read access to the resource the operation targets"
 )
@@ -24,6 +28,7 @@ const (
 // Routes lists the methods of the Compute Engine API the platform implements.
 func Routes() []httpapi.Route {
 	return []httpapi.Route{
+		httpapi.Get(projectPath, "Get what Compute keeps about a project, which clients read before creating an instance", iam.PermComputeProjectsGet),
 		httpapi.Get(projectPath+"/regions", "List the regions of the installation", iam.PermRegionsList),
 		httpapi.Get(regionPath, "Get a region", iam.PermRegionsGet),
 		httpapi.Get(projectPath+"/zones", "List the zones of the installation", iam.PermZonesList),
@@ -73,6 +78,21 @@ func Routes() []httpapi.Route {
 		httpapi.Post(disksPath+"/{disk}/resize", "Grow a disk; returns an operation", iam.PermDisksResize),
 		httpapi.Post(disksPath+"/{disk}/setLabels", "Replace the labels of a disk; returns an operation", iam.PermDisksSetLabels),
 		httpapi.Get(projectPath+"/aggregated/disks", "List the disks of a project per zone", iam.PermDisksList),
+
+		httpapi.Post(instancesPath, "Create an instance, with a new boot disk or an existing one; returns an operation").Requiring(instanceDisks),
+		httpapi.Get(instancesPath, "List the instances of a zone", iam.PermInstancesList),
+		httpapi.Get(instancePath, "Get an instance", iam.PermInstancesGet),
+		httpapi.Delete(instancePath, "Delete an instance and the disks attached with autoDelete; returns an operation", iam.PermInstancesDelete),
+		httpapi.Post(instancePath+"/start", "Start a stopped instance; returns an operation", iam.PermInstancesStart),
+		httpapi.Post(instancePath+"/stop", "Stop a running instance; returns an operation", iam.PermInstancesStop),
+		httpapi.Post(instancePath+"/reset", "Power a running instance off and on again; returns an operation", iam.PermInstancesReset),
+		httpapi.Post(instancePath+"/setMetadata", "Replace the metadata of an instance, read by its guest at the next boot; returns an operation", iam.PermInstancesSetMetadata),
+		httpapi.Post(instancePath+"/setLabels", "Replace the labels of an instance; returns an operation", iam.PermInstancesSetLabels),
+		httpapi.Post(instancePath+"/setTags", "Replace the network tags of an instance; returns an operation", iam.PermInstancesSetTags),
+		httpapi.Post(instancePath+"/attachDisk", "Attach a disk to an instance, running or not; returns an operation", iam.PermInstancesAttachDisk, iam.PermDisksUse),
+		httpapi.Post(instancePath+"/detachDisk", "Detach a disk from an instance by its device name; returns an operation", iam.PermInstancesDetachDisk),
+		httpapi.Get(instancePath+"/serialPort", "Read what an instance wrote to its first serial port", iam.PermInstancesGetSerialPortOutput),
+		httpapi.Get(projectPath+"/aggregated/instances", "List the instances of a project per zone", iam.PermInstancesList),
 
 		httpapi.Get(projectPath+"/global/operations/{operation}", "Poll a global operation").Requiring(targetReadable),
 		httpapi.Post(projectPath+"/global/operations/{operation}/wait", "Wait for a global operation, for a bounded time").Requiring(targetReadable),

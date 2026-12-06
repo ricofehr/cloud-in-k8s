@@ -1,6 +1,6 @@
 // Package compute holds the Compute Engine use cases: locations, VPC networks, subnetworks,
-// firewall rules, routers, disks, the catalogues of images, machine types and disk types, and
-// the operations that track changes.
+// firewall rules, routers, disks, instances, the catalogues of images, machine types and disk
+// types, and the operations that track changes.
 package compute
 
 import (
@@ -49,8 +49,11 @@ type Service struct {
 	Firewalls   Store[domain.Firewall]
 	Routers     Store[domain.Router]
 	Disks       Store[domain.Disk]
+	Instances   Store[domain.Instance]
 	// Images reports the state of the import of the catalogue's images.
-	Images     ImageStatus
+	Images ImageStatus
+	// Serial reads the serial port of instances.
+	Serial     SerialConsole
 	Authorizer Authorizer
 	// NewID draws the numeric id of a new resource.
 	NewID func() (uint64, error)
@@ -84,6 +87,12 @@ func (s *Service) region(name string) (domain.Region, error) {
 		return domain.Region{}, apierror.New(apierror.NotFound, "region %q not found", name)
 	}
 	return region, nil
+}
+
+// CheckProjectRead checks that a caller may read what Compute keeps about a project. The
+// platform keeps nothing there of its own: clients read it before they create an instance.
+func (s *Service) CheckProjectRead(ctx context.Context, caller auth.Principal, projectID string) error {
+	return s.require(ctx, caller, projectID, iam.PermComputeProjectsGet)
 }
 
 // ListRegions returns the regions of the installation.
@@ -167,6 +176,8 @@ var operationTargets = map[string]operationTarget{
 		metaOf(func(s *Service) Store[domain.Router] { return s.Routers }, func(n domain.Router) domain.Meta { return n.Meta })},
 	KindDisk: {domain.Disks, iam.PermDisksGet,
 		metaOf(func(s *Service) Store[domain.Disk] { return s.Disks }, func(n domain.Disk) domain.Meta { return n.Meta })},
+	KindInstance: {domain.Instances, iam.PermInstancesGet,
+		metaOf(func(s *Service) Store[domain.Instance] { return s.Instances }, func(n domain.Instance) domain.Meta { return n.Meta })},
 }
 
 // CollectionOf returns the collection of the resources an operation of the given kind targets.

@@ -66,6 +66,13 @@ rules:
     resources: ["computedisks"]
     verbs: ["get", "list", "create", "update", "delete"]
   {{- end }}
+  {{- if and .Values.computeBackend.enabled .Values.networkBackend.enabled }}
+  # With both backends it serves instances. It reads their serial port from the log of the pod
+  # that runs each one, a right it holds in project namespaces only: see the roles below.
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["computeinstances"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  {{- end }}
 ---
 # It creates the token signing key on first start, then only reads it.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -158,6 +165,121 @@ rules:
     resources: ["persistentvolumeclaims"]
     verbs: ["get", "list", "watch", "patch"]
   {{- end }}
+  {{- if and .Values.computeBackend.enabled .Values.networkBackend.enabled }}
+  # With both backends it also turns instances into KubeVirt virtual machines, and only ever
+  # changes or deletes those it made itself. It deletes the disks an instance takes with it.
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["computeinstances"]
+    verbs: ["get", "list", "watch", "update"]
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["computeinstances/status"]
+    verbs: ["update"]
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["computeinstances/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["gcpk8s.dev"]
+    resources: ["computedisks"]
+    verbs: ["delete"]
+  - apiGroups: ["kubevirt.io"]
+    resources: ["virtualmachines"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  # A reset deletes the running instance of a machine, which KubeVirt then starts again.
+  - apiGroups: ["kubevirt.io"]
+    resources: ["virtualmachineinstances"]
+    verbs: ["get", "list", "watch", "delete"]
+  # It follows the pods that run instances, to read the address each one got. Of all pods, it
+  # watches those labelled as running an instance.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "watch"]
+  # What it writes for an instance outside the platform's own kinds, it may write in project
+  # namespaces only, and the gateway reads pod logs there only: it binds the two roles below, to
+  # itself and to the gateway, in each project namespace it creates, and an admission policy
+  # lets it bind nothing else, nowhere else.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "create"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["{{ .Release.Name }}-instance-workloads", "{{ .Release.Name }}-instance-console"]
+    verbs: ["bind"]
+  {{- end }}
+{{- if and .Values.computeBackend.enabled .Values.networkBackend.enabled }}
+---
+# What the controller may do inside a project namespace to run instances there. The chart binds
+# this role nowhere: the controller binds it to itself, one project namespace at a time.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-instance-workloads
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  # The configuration cloud-init reads in a guest is a Secret named after its instance, read
+  # and written by name, never listed nor watched.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "patch", "delete"]
+  # The security groups of a running instance are an annotation of its pod, which Kube-OVN
+  # follows there.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["patch"]
+---
+# What the gateway may do inside a project namespace: read the log of a pod, which is where the
+# serial port of an instance is read. Which pod, the controller publishes on the instance. The
+# chart binds this role nowhere either.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-instance-console
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+# The controller may create role bindings only to give itself and the gateway their role above,
+# and only in the namespace of a project: holding the right to bind must not become a way to
+# act elsewhere.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-instance-workloads
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["rolebindings"]
+  matchConditions:
+    - name: by-the-controller
+      expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-controller"
+  validations:
+    - expression: has(namespaceObject.metadata.labels) && "gcpk8s.dev/project-id" in namespaceObject.metadata.labels
+      message: the controller binds roles in project namespaces only
+    - expression: >-
+        object.roleRef.kind == "ClusterRole" && has(object.subjects) && object.subjects.size() == 1
+        && object.subjects[0].kind == "ServiceAccount" && object.subjects[0].namespace == "{{ .Release.Namespace }}"
+        && ((object.roleRef.name == "{{ .Release.Name }}-instance-workloads" && object.subjects[0].name == "{{ .Release.Name }}-controller")
+        || (object.roleRef.name == "{{ .Release.Name }}-instance-console" && object.subjects[0].name == "{{ .Release.Name }}-gateway"))
+      message: the controller binds its own project role to itself and the console role to the gateway, and nothing else
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-instance-workloads
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  policyName: {{ .Release.Name }}-instance-workloads
+  validationActions: ["Deny"]
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

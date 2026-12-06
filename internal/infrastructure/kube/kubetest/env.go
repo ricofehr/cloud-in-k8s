@@ -28,6 +28,9 @@ const (
 	// SecurityGroupSettle is how long the test controllers wait for a security group's report
 	// to settle: long enough to see the simulator answer, short enough for tests.
 	SecurityGroupSettle = 300 * time.Millisecond
+	// WorkloadRole is the role the test controllers bind to themselves in project namespaces
+	// when the topology serves instances.
+	WorkloadRole = "test-instance-workloads"
 	// ImageSyncInterval is how often the test controllers compare the image catalogue with
 	// the cluster.
 	ImageSyncInterval = 200 * time.Millisecond
@@ -42,6 +45,8 @@ type Env struct {
 	// simulatorPaused stops the simulated backend from answering, as a backend that is slow
 	// or down would.
 	simulatorPaused atomic.Bool
+	// unschedulable makes the simulated cluster unable to place the pod of a machine.
+	unschedulable atomic.Bool
 }
 
 // Option adjusts the test API server.
@@ -59,6 +64,15 @@ func WithNetworkBackend() Option { return withBackendCRDs }
 // WithComputeBackend installs the CRDs of the compute backend as well, as a cluster running
 // CDI has them. Nothing acts on them unless the test starts the volume simulator.
 func WithComputeBackend() Option { return withBackendCRDs }
+
+// WithMachines installs the CRDs of KubeVirt as well, which instances need on top of both
+// backends. Nothing acts on them unless the test starts the machine simulator.
+func WithMachines() Option {
+	return func(environment *envtest.Environment) {
+		withBackendCRDs(environment)
+		environment.CRDDirectoryPaths = append(environment.CRDDirectoryPaths, repoPath("test", "crds", "kubevirt"))
+	}
+}
 
 // withBackendCRDs installs the third-party CRDs of both backends, which share one directory.
 func withBackendCRDs(environment *envtest.Environment) {
@@ -104,6 +118,7 @@ func (e *Env) StartControllers(t testing.TB, topology compute.Topology) {
 	manager, err := controller.NewManager(e.Config, controller.Options{
 		Scheme: e.Scheme, AllowDuplicateNames: true, Topology: topology, SecurityGroupSettle: SecurityGroupSettle,
 		Namespace: PlatformNamespace, ImageSyncInterval: ImageSyncInterval,
+		ProjectGrants: []controller.RoleGrant{{Role: WorkloadRole, ServiceAccount: "controller", Namespace: PlatformNamespace}},
 	})
 	if err != nil {
 		t.Fatal(err)

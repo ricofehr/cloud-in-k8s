@@ -1,0 +1,186 @@
+package wiring_test
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
+)
+
+const (
+	chartRelease     = "check"
+	workloadRoleName = chartRelease + "-instance-workloads"
+	consoleRoleName  = chartRelease + "-instance-console"
+	controllerUser   = "system:serviceaccount:" + kubetest.PlatformNamespace + ":" + chartRelease + "-controller"
+	gatewayUser      = "system:serviceaccount:" + kubetest.PlatformNamespace + ":" + chartRelease + "-gateway"
+)
+
+// applyChartRights installs, on the test API server, the access rules and the admission policy
+// the chart renders for an installation that serves instances.
+func applyChartRights(t *testing.T, env *kubetest.Env) {
+	t.Helper()
+	chart := filepath.Join("..", "..", "deploy", "chart", "gcp-in-k8s")
+	rendered, err := exec.Command("helm", "template", chartRelease, chart, "--namespace", kubetest.PlatformNamespace,
+		"--values", filepath.Join(chart, "ci", "instances-values.yaml"), "--show-only", "templates/rbac.yaml").Output()
+	if err != nil {
+		t.Fatalf("render the chart: %v", err)
+	}
+	decoder := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(rendered), 4096)
+	for {
+		object := &unstructured.Unstructured{}
+		if err := decoder.Decode(object); errors.Is(err, io.EOF) {
+			return
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if object.GetKind() == "" {
+			continue
+		}
+		if err := env.Client.Create(ctx, object); err != nil {
+			t.Fatalf("apply %s %s: %v", object.GetKind(), object.GetName(), err)
+		}
+	}
+}
+
+func workloadBinding(namespace, role, account string) *rbacv1.RoleBinding {
+	return &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, GenerateName: "probe-"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: account, Namespace: kubetest.PlatformNamespace}},
+	}
+}
+
+// TestControllerRightsStayInProjectNamespaces runs the chart's own access rules: as the
+// controller, Secrets and pods can be written in a project namespace once the controller bound
+// its role there, and nowhere else, and the right to bind gives it nothing more.
+func TestControllerRightsStayInProjectNamespaces(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is not installed")
+	}
+	env := kubetest.Start(t)
+	applyChartRights(t, env)
+	const projectNamespace, otherNamespace = "gcp-rights-project", "rights-other"
+	for name, labels := range map[string]map[string]string{projectNamespace: {v1alpha1.ProjectIDLabel: "rights-project"}, otherNamespace: nil} {
+		if err := env.Client.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := rest.CopyConfig(env.Config)
+	config.Impersonate = rest.ImpersonationConfig{UserName: controllerUser}
+	controller, err := client.New(config, client.Options{Scheme: env.Scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := func(namespace string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, GenerateName: "probe-"}}
+	}
+
+	if err := controller.Create(ctx, secret(projectNamespace)); !apierrors.IsForbidden(err) {
+		t.Errorf("a Secret in a project namespace before the role is bound there: %v", err)
+	}
+	// An admission policy takes a moment to be in force: until it is, the binding it must
+	// refuse is not attempted, by waiting for it to refuse a binding that is harmless.
+	refused := func(binding *rbacv1.RoleBinding) bool { return apierrors.IsInvalid(controller.Create(ctx, binding)) }
+	deadline := time.Now().Add(30 * time.Second)
+	for !refused(workloadBinding(otherNamespace, workloadRoleName, "nobody")) {
+		if time.Now().After(deadline) {
+			t.Fatal("the admission policy never refused a binding outside a project namespace")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	for name, binding := range map[string]*rbacv1.RoleBinding{
+		"its own role outside a project namespace": workloadBinding(otherNamespace, workloadRoleName, chartRelease+"-controller"),
+		"its own role in the platform namespace":   workloadBinding(kubetest.PlatformNamespace, workloadRoleName, chartRelease+"-controller"),
+		"its own role to another account":          workloadBinding(projectNamespace, workloadRoleName, chartRelease+"-gateway"),
+		"another role in a project namespace":      workloadBinding(projectNamespace, chartRelease+"-controller", chartRelease+"-controller"),
+		"cluster-admin in a project namespace":     workloadBinding(projectNamespace, "cluster-admin", chartRelease+"-controller"),
+	} {
+		if err := controller.Create(ctx, binding); !apierrors.IsInvalid(err) && !apierrors.IsForbidden(err) {
+			t.Errorf("the controller bound %s: %v", name, err)
+		}
+	}
+
+	if err := controller.Create(ctx, workloadBinding(projectNamespace, workloadRoleName, chartRelease+"-controller")); err != nil {
+		t.Fatalf("the controller cannot bind its role in a project namespace: %v", err)
+	}
+	created := secret(projectNamespace)
+	if err := controller.Create(ctx, created); err != nil {
+		t.Errorf("a Secret in a project namespace once the role is bound there: %v", err)
+	}
+	if err := controller.Get(ctx, client.ObjectKeyFromObject(created), &corev1.Secret{}); err != nil {
+		t.Errorf("reading that Secret by name: %v", err)
+	}
+	for name, attempt := range map[string]error{
+		"create a Secret in another namespace":      controller.Create(ctx, secret(otherNamespace)),
+		"create a Secret in the platform namespace": controller.Create(ctx, secret(kubetest.PlatformNamespace)),
+		"create a Secret in kube-system":            controller.Create(ctx, secret("kube-system")),
+		"read the signing key":                      controller.Get(ctx, client.ObjectKey{Namespace: kubetest.PlatformNamespace, Name: "gcp-in-k8s-signing-key"}, &corev1.Secret{}),
+		"list the Secrets of a project namespace":   controller.List(ctx, &corev1.SecretList{}, client.InNamespace(projectNamespace)),
+		"patch a pod outside a project namespace": controller.Patch(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "none"}},
+			client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"annotations":{"a":"b"}}}`))),
+		"create a pod in a project namespace": controller.Create(ctx, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: projectNamespace, Name: "intruder"},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "example.test/c"}}},
+		}),
+	} {
+		if !apierrors.IsForbidden(attempt) {
+			t.Errorf("the controller could %s: %v", name, attempt)
+		}
+	}
+	// In a project namespace, a pod that does not exist is looked for, which the right to patch allows.
+	err = controller.Patch(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: projectNamespace, Name: "none"}},
+		client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"annotations":{"a":"b"}}}`)))
+	if !apierrors.IsNotFound(err) {
+		t.Errorf("patching a pod of a project namespace: %v", err)
+	}
+
+	// The gateway reads the log of pods, where the serial port of instances is, in project
+	// namespaces only and once the controller bound that right there.
+	gatewayConfig := rest.CopyConfig(env.Config)
+	gatewayConfig.Impersonate = rest.ImpersonationConfig{UserName: gatewayUser}
+	gateway, err := kubernetes.NewForConfig(gatewayConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readLog := func(namespace string) error {
+		_, err := gateway.CoreV1().Pods(namespace).GetLogs("none", &corev1.PodLogOptions{}).DoRaw(ctx)
+		return err
+	}
+	if err := readLog(projectNamespace); !apierrors.IsForbidden(err) {
+		t.Errorf("the gateway reading a pod log of a project namespace before the right is bound there: %v", err)
+	}
+	if err := controller.Create(ctx, workloadBinding(projectNamespace, consoleRoleName, chartRelease+"-gateway")); err != nil {
+		t.Fatalf("the controller cannot bind the gateway's role in a project namespace: %v", err)
+	}
+	if err := readLog(projectNamespace); !apierrors.IsNotFound(err) {
+		t.Errorf("the gateway reading the log of a pod of a project namespace: %v", err)
+	}
+	_, listErr := gateway.CoreV1().Pods(projectNamespace).List(ctx, metav1.ListOptions{})
+	_, secretErr := gateway.CoreV1().Secrets(projectNamespace).Get(ctx, created.Name, metav1.GetOptions{})
+	for name, attempt := range map[string]error{
+		"read a pod log outside a project namespace": readLog("kube-system"),
+		"read a pod log of the platform namespace":   readLog(kubetest.PlatformNamespace),
+		"list the pods of a project namespace":       listErr,
+		"read a Secret of a project namespace":       secretErr,
+	} {
+		if !apierrors.IsForbidden(attempt) {
+			t.Errorf("the gateway could %s: %v", name, attempt)
+		}
+	}
+}
