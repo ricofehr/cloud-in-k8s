@@ -297,6 +297,9 @@ jobs:
           ${CDI_CR_SHA256}  ${RUNNER_TEMP}/cdi-cr.yaml
           EOF
           kubectl apply --filename "${RUNNER_TEMP}/cdi-operator.yaml"
+          # A definition is served a moment after it is created: the resource of its kind is
+          # applied only once the API server has established it.
+          kubectl wait customresourcedefinition cdis.cdi.kubevirt.io --for=condition=Established --timeout=2m
           kubectl apply --filename "${RUNNER_TEMP}/cdi-cr.yaml"
           kubectl wait cdi cdi --for=condition=Available --timeout=10m
       - name: Install the chart with the compute backend
@@ -443,9 +446,13 @@ jobs:
           ${KUBEVIRT_CR_SHA256}  ${RUNNER_TEMP}/kubevirt-cr.yaml
           EOF
           kubectl apply --filename "${RUNNER_TEMP}/cdi-operator.yaml"
+          # A definition is served a moment after it is created: the resource of its kind is
+          # applied only once the API server has established it.
+          kubectl wait customresourcedefinition cdis.cdi.kubevirt.io --for=condition=Established --timeout=2m
           kubectl apply --filename "${RUNNER_TEMP}/cdi-cr.yaml"
           # KubeVirt's own definition is too large for the annotation a client-side apply keeps.
           kubectl apply --server-side --filename "${RUNNER_TEMP}/kubevirt-operator.yaml"
+          kubectl wait customresourcedefinition kubevirts.kubevirt.io --for=condition=Established --timeout=2m
           kubectl apply --filename "${RUNNER_TEMP}/kubevirt-cr.yaml"
           # Volumes are plugged declaratively, which the platform relies on; the processor of
           # guests is emulated where the runner offers no hardware virtualisation; and one
@@ -490,7 +497,12 @@ jobs:
           kubectl get datavolumes.cdi.kubevirt.io,persistentvolumeclaims --all-namespaces --output wide || true
           kubectl get subnets.kubeovn.io,security-groups.kubeovn.io,vpc-nat-gateways.kubeovn.io,ips.kubeovn.io --output wide || true
           kubectl get pods --all-namespaces --selector kubevirt.io=virt-launcher --output yaml || true
-          kubectl logs --all-namespaces --selector kubevirt.io=virt-launcher --all-containers --tail=200 --prefix || true
+          # Logs are read one namespace at a time, and the launchers run in the projects' ones.
+          kubectl get pods --all-namespaces --selector kubevirt.io=virt-launcher \
+            --output jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' \
+            | while read -r namespace pod; do
+              kubectl --namespace "${namespace}" logs "${pod}" --all-containers --tail=200 --prefix || true
+            done
           kubectl -n kubevirt logs --selector kubevirt.io=virt-controller --tail=200 --prefix || true
           kubectl -n kubevirt logs --selector kubevirt.io=virt-handler --tail=200 --prefix || true
           kubectl -n kube-system logs deployment/kube-ovn-controller --tail=200 || true
