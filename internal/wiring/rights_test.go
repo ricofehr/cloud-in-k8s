@@ -66,6 +66,19 @@ func workloadBinding(namespace, role, account string) *rbacv1.RoleBinding {
 	}
 }
 
+// onceGranted makes an attempt until the binding that allows it is in force: the API server
+// learns of a binding a moment after it stored it.
+func onceGranted(attempt func() error) error {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := attempt()
+		if !apierrors.IsForbidden(err) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // TestControllerRightsStayInProjectNamespaces runs the chart's own access rules: as the
 // controller, Secrets and pods can be written in a project namespace once the controller bound
 // its role there, and nowhere else, and the right to bind gives it nothing more.
@@ -120,7 +133,7 @@ func TestControllerRightsStayInProjectNamespaces(t *testing.T) {
 		t.Fatalf("the controller cannot bind its role in a project namespace: %v", err)
 	}
 	created := secret(projectNamespace)
-	if err := controller.Create(ctx, created); err != nil {
+	if err := onceGranted(func() error { return controller.Create(ctx, created) }); err != nil {
 		t.Errorf("a Secret in a project namespace once the role is bound there: %v", err)
 	}
 	if err := controller.Get(ctx, client.ObjectKeyFromObject(created), &corev1.Secret{}); err != nil {
@@ -168,7 +181,7 @@ func TestControllerRightsStayInProjectNamespaces(t *testing.T) {
 	if err := controller.Create(ctx, workloadBinding(projectNamespace, consoleRoleName, chartRelease+"-gateway")); err != nil {
 		t.Fatalf("the controller cannot bind the gateway's role in a project namespace: %v", err)
 	}
-	if err := readLog(projectNamespace); !apierrors.IsNotFound(err) {
+	if err := onceGranted(func() error { return readLog(projectNamespace) }); !apierrors.IsNotFound(err) {
 		t.Errorf("the gateway reading the log of a pod of a project namespace: %v", err)
 	}
 	_, listErr := gateway.CoreV1().Pods(projectNamespace).List(ctx, metav1.ListOptions{})

@@ -1,6 +1,8 @@
 package controller_test
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -8,11 +10,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/cdi"
@@ -527,6 +532,45 @@ func TestProjectDeletionLeavesNoMachine(t *testing.T) {
 		}
 		return true
 	})
+}
+
+// withoutSecrets reads the cluster as the controller does in a project namespace where its
+// rights are no longer bound.
+type withoutSecrets struct{ client.Reader }
+
+func (r withoutSecrets) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	if _, isSecret := object.(*corev1.Secret); isSecret {
+		return apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, key.Name, errors.New("not bound in this namespace"))
+	}
+	return r.Reader.Get(ctx, key, object, options...)
+}
+
+// Deleting a project deletes its namespace, and the cluster may remove the binding of the
+// controller's rights there before the instances are finalized.
+func TestInstanceIsFinalizedOnceItsRightsAreGone(t *testing.T) {
+	env := kubetest.Start(t, kubetest.WithMachines())
+	b := backend{t: t, env: env}
+	if err := env.Client.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: netNamespace}}); err != nil {
+		t.Fatal(err)
+	}
+	instance := &v1alpha1.ComputeInstance{
+		ObjectMeta: metav1.ObjectMeta{Name: kubetest.Zone + ".vm-1", Finalizers: []string{"gcpk8s.dev/compute"}},
+		Spec: v1alpha1.ComputeInstanceSpec{
+			ID: "9", Name: "vm-1", Zone: kubetest.Zone, MachineType: "e2-micro", Disks: []v1alpha1.InstanceDisk{bootDisk("vm-1")},
+			NetworkInterface: v1alpha1.InstanceNetworkInterface{Network: "net-a", Subnetwork: "sub-a"},
+		},
+	}
+	b.create(instance)
+	if err := env.Client.Delete(ctx, instance); err != nil {
+		t.Fatal(err)
+	}
+	reconciler := &controller.InstanceReconciler{Client: env.Client, APIReader: withoutSecrets{env.Client}, Topology: kubetest.InstanceTopology()}
+	if _, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(instance)}); err != nil {
+		t.Fatalf("finalizing an instance whose Secret can no longer be read: %v", err)
+	}
+	if !b.gone(instance) {
+		t.Error("the instance kept its finalizer")
+	}
 }
 
 func TestInstancesNeedKubeVirt(t *testing.T) {

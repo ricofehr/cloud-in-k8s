@@ -657,10 +657,17 @@ func (r *InstanceReconciler) finalize(ctx context.Context, instance *v1alpha1.Co
 	return ctrl.Result{}, r.Client.Update(ctx, instance)
 }
 
+// removeUserData deletes the configuration of the guest. The right to read it is bound in the
+// namespace of the project and goes with it: when a project is deleted, the cluster may remove
+// that binding before the instance is finalized. The Secret is then left to the cluster, which
+// deletes it with its namespace, or with the instance that owns it.
 func (r *InstanceReconciler) removeUserData(ctx context.Context, instance *v1alpha1.ComputeInstance) error {
 	secret := &corev1.Secret{}
 	key := client.ObjectKey{Namespace: instance.Namespace, Name: backendName(instance)}
 	if err := r.APIReader.Get(ctx, key, secret); err != nil {
+		if apierrors.IsForbidden(err) {
+			return nil
+		}
 		return client.IgnoreNotFound(err)
 	}
 	if secret.Labels[ownerUIDLabel] != string(instance.UID) {
