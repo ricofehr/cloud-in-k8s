@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 )
 
 const blockSize = "4096"

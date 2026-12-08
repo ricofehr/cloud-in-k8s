@@ -1,5 +1,5 @@
 image:
-  repository: ghcr.io/ricofehr/gcp-in-k8s
+  repository: ghcr.io/ricofehr/cloud-in-k8s
   # Defaults to the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent
@@ -140,7 +140,7 @@ networkBackend:
 
 bootstrap:
   # Creates the platform administrator after install; its key file lands in the Secret
-  # gcp-in-k8s-admin-key. Running it again never creates a second key.
+  # cloud-in-k8s-admin-key. Running it again never creates a second key.
   enabled: true
   timeout: 5m
 

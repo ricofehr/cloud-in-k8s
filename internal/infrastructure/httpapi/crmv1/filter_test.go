@@ -3,8 +3,8 @@ package crmv1
 import (
 	"testing"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/resourcemanager"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
 )
 
 func TestParseFilter(t *testing.T) {

@@ -12,11 +12,11 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
 )
 
 // cluster stands for the part of the Kubernetes API a serial console is read through: the
@@ -30,7 +30,7 @@ type cluster struct {
 }
 
 func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	const pods = "/api/v1/namespaces/gcp-demo-project/pods/"
+	const pods = "/api/v1/namespaces/cloud-demo-project/pods/"
 	c.requests++
 	if !strings.HasPrefix(r.URL.Path, pods) || !strings.HasSuffix(r.URL.Path, "/log") || r.URL.Query().Get("container") != "guest-console-log" {
 		http.NotFound(w, r)
@@ -56,7 +56,7 @@ func TestSerialConsole(t *testing.T) {
 	server := httptest.NewServer(api)
 	defer server.Close()
 	object := &v1alpha1.ComputeInstance{ObjectMeta: metav1.ObjectMeta{
-		Namespace: "gcp-demo-project", Name: "us-central1-a.vm-1", UID: "0123-abcd",
+		Namespace: "cloud-demo-project", Name: "us-central1-a.vm-1", UID: "0123-abcd",
 	}}
 	instances := fake.NewClientBuilder().WithScheme(kube.NewScheme()).WithObjects(object).WithStatusSubresource(object).Build()
 	serial, err := store.NewSerial(&rest.Config{Host: server.URL}, instances)

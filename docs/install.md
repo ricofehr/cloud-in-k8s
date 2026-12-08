@@ -10,8 +10,8 @@
 ## Install
 
 ```sh
-helm install gcp-in-k8s deploy/chart/gcp-in-k8s \
-  --namespace gcp-in-k8s --create-namespace \
+helm install cloud-in-k8s deploy/chart/cloud-in-k8s \
+  --namespace cloud-in-k8s --create-namespace \
   --set gateway.externalURL=https://cloud.example.com \
   --set exposure.type=ingress \
   --set exposure.ingress.className=example \
@@ -19,8 +19,15 @@ helm install gcp-in-k8s deploy/chart/gcp-in-k8s \
   --wait
 ```
 
-The chart installs eight CustomResourceDefinitions (group `gcpk8s.dev`), the gateway, the
+The chart installs eight CustomResourceDefinitions (group `cloudk8s.dev`), the gateway, the
 controller, a bootstrap Job and a ConfigMap holding the installation's configuration.
+
+**Namespaces named `cloud-*` belong to the platform.** Each project lives in the namespace
+`cloud-<project id>`, which the controller creates and deletes with the project. Don't create
+namespaces with that prefix for anything else. The controller never takes over a namespace that
+already exists, so creating such a namespace first only makes the project with that ID fail.
+Putting a workload into a namespace the controller already created is worse: deleting the project
+deletes the namespace and that workload with it.
 
 ### Values
 
@@ -65,7 +72,7 @@ The bootstrap Job creates the system project `platform-system`, the service acco
 creator rights, and one key, delivered once as a Secret:
 
 ```sh
-kubectl -n gcp-in-k8s get secret gcp-in-k8s-admin-key \
+kubectl -n cloud-in-k8s get secret cloud-in-k8s-admin-key \
   -o jsonpath='{.data.key\.json}' | base64 --decode > admin.json
 ```
 
@@ -74,7 +81,7 @@ have stored the key file safely you may delete the Secret's content from the clu
 the Secret object itself, or the next upgrade issues a new key.
 
 If the key is lost: delete the `IAMServiceAccountKey` objects in namespace
-`gcp-platform-system`, delete the Secret, and run `helm upgrade` to get a fresh one.
+`cloud-platform-system`, delete the Secret, and run `helm upgrade` to get a fresh one.
 
 ## Network backend
 
@@ -101,7 +108,7 @@ log names them.
 Then:
 
 ```sh
-helm upgrade gcp-in-k8s deploy/chart/gcp-in-k8s --namespace gcp-in-k8s --reuse-values \
+helm upgrade cloud-in-k8s deploy/chart/cloud-in-k8s --namespace cloud-in-k8s --reuse-values \
   --set networkBackend.enabled=true \
   --set networkBackend.externalSubnet=<external subnet> \
   --set-json 'compute.reservedRanges=["<pod range>","<service range>","<node range>","<external range>"]'
@@ -123,7 +130,7 @@ else can create pods on the cluster is not held by project networks:
   another network joins it.
 
 If project networks must be closed to other users of the cluster, restrict, with an admission
-policy, who may set the `k8s.v1.cni.cncf.io/networks` annotation to an attachment of a `gcp-*`
+policy, who may set the `k8s.v1.cni.cncf.io/networks` annotation to an attachment of a `cloud-*`
 namespace or set those two annotations. Multus `namespaceIsolation` closes the first gap too,
 but **it is not compatible with Cloud NAT**: a NAT gateway pod runs in Kube-OVN's namespace and
 attaches to the subnetwork of a project, which is a cross-namespace attachment that
@@ -163,7 +170,7 @@ names the missing kind.
 Then:
 
 ```sh
-helm upgrade gcp-in-k8s deploy/chart/gcp-in-k8s --namespace gcp-in-k8s --reuse-values \
+helm upgrade cloud-in-k8s deploy/chart/cloud-in-k8s --namespace cloud-in-k8s --reuse-values \
   --set computeBackend.enabled=true
 ```
 
@@ -189,7 +196,7 @@ compute:
 a volume of the platform namespace, on the StorageClass of the first disk type. The cluster
 therefore needs outbound HTTPS access to the URLs of the catalogue, and room for the images:
 the default catalogue takes 7 GB. An image is offered (`READY`) only once its content matched
-its checksum; `kubectl -n gcp-in-k8s get datavolumes` shows the imports.
+its checksum; `kubectl -n cloud-in-k8s get datavolumes` shows the imports.
 
 - To offer **other images**, replace the catalogue. Pin a dated build, never a `latest` URL, and
   take the checksum from the publisher. `diskSizeGb` is the virtual size of the image, rounded
@@ -250,7 +257,7 @@ they sit on their VPC network, and reach outside it only through Cloud NAT.
 **Project namespaces run virtual machine pods.** KubeVirt runs each instance in a pod of its
 project namespace. Those pods need more than the `restricted` Pod Security Standard allows; the
 platform sets no Pod Security label on project namespaces, so a cluster that enforces
-`restricted` by default must exempt the `gcp-*` namespaces as KubeVirt documents.
+`restricted` by default must exempt the `cloud-*` namespaces as KubeVirt documents.
 
 **Sizing.** An instance asks its node for all the memory of its machine type, plus what
 KubeVirt adds for the machine itself, and for a tenth of a core per vCPU when its machine type
@@ -305,7 +312,7 @@ rights above.
 ## Uninstall
 
 ```sh
-helm uninstall gcp-in-k8s --namespace gcp-in-k8s
+helm uninstall cloud-in-k8s --namespace cloud-in-k8s
 ```
 
 The CustomResourceDefinitions are kept on purpose, and with them every project, account, key
@@ -314,16 +321,30 @@ and policy: they carry `helm.sh/resource-policy: keep` for Helm and
 release or the Application does not delete them. To remove everything:
 
 ```sh
-kubectl delete projects.gcpk8s.dev --all        # removes every gcp-* namespace
-kubectl delete crd projects.gcpk8s.dev iamserviceaccounts.gcpk8s.dev \
-  iamserviceaccountkeys.gcpk8s.dev iampolicies.gcpk8s.dev computenetworks.gcpk8s.dev \
-  computesubnetworks.gcpk8s.dev computefirewalls.gcpk8s.dev computerouters.gcpk8s.dev \
-  computedisks.gcpk8s.dev computeinstances.gcpk8s.dev
-kubectl delete namespace gcp-in-k8s
+kubectl delete projects.cloudk8s.dev --all        # removes every cloud-* namespace
+kubectl delete crd projects.cloudk8s.dev iamserviceaccounts.cloudk8s.dev \
+  iamserviceaccountkeys.cloudk8s.dev iampolicies.cloudk8s.dev computenetworks.cloudk8s.dev \
+  computesubnetworks.cloudk8s.dev computefirewalls.cloudk8s.dev computerouters.cloudk8s.dev \
+  computedisks.cloudk8s.dev computeinstances.cloudk8s.dev
+kubectl delete namespace cloud-in-k8s
 ```
 
 Delete the projects **before** uninstalling the chart: the controller is what removes their
 namespaces and what they hold in Kube-OVN, CDI and KubeVirt.
+
+### Moving from a `gcp-in-k8s` release
+
+The project was called `gcp-in-k8s` before. Its API group was `gcpk8s.dev` and the namespaces it
+created started with `gcp-`. The new chart neither reads nor adopts those resources, so an old
+release cannot be upgraded in place: remove it the same way, with its own names, then install
+the new chart.
+
+```sh
+kubectl delete projects.gcpk8s.dev --all          # the old controller removes every gcp-* namespace
+helm uninstall gcp-in-k8s --namespace gcp-in-k8s
+kubectl get crd -o name | grep '\.gcpk8s\.dev$' | xargs kubectl delete
+kubectl delete namespace gcp-in-k8s
+```
 
 ## Prerequisites for the services to come
 

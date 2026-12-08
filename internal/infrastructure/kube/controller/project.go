@@ -25,14 +25,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 )
 
 var errNamespaceConflict = errors.New("namespace conflict")
 
 const (
-	projectFinalizer = "gcpk8s.dev/project"
+	projectFinalizer = "cloudk8s.dev/project"
 	// Project numbers are 12-digit, like Google's.
 	minProjectNumber     = 100_000_000_000
 	projectNumberSpan    = 900_000_000_000

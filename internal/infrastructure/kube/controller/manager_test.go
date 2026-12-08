@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/controller"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/controller"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
 )
 
 func freeAddress(t *testing.T) string {

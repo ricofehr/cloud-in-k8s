@@ -109,7 +109,7 @@ expect_report() {
 launcher_uid() {
   local owner
   owner="$(kubectl --namespace "${NAMESPACE}" get computeinstance "${ZONE}.${INSTANCE}" --output 'jsonpath={.metadata.uid}')"
-  kubectl --namespace "${NAMESPACE}" get pods --selector "gcpk8s.dev/owner-uid=${owner},kubevirt.io=virt-launcher" \
+  kubectl --namespace "${NAMESPACE}" get pods --selector "cloudk8s.dev/owner-uid=${owner},kubevirt.io=virt-launcher" \
     --field-selector=status.phase=Running --output 'jsonpath={.items[*].metadata.uid}'
 }
 
@@ -129,7 +129,7 @@ metadata:
   name: $1
   namespace: ${NAMESPACE}
   annotations:
-    e2e.gcpk8s.dev/role: sink
+    e2e.cloudk8s.dev/role: sink
 ${2:-}
 spec:
   automountServiceAccountToken: false
@@ -265,7 +265,7 @@ instances_main() {
   export CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE="${gateway_url}/compute/v1/"
 
   PROJECT="vm-e2e-$(date +%s)"
-  NAMESPACE="gcp-${PROJECT}"
+  NAMESPACE="cloud-${PROJECT}"
   readonly PROJECT NAMESPACE
 
   step "gcloud: project ${PROJECT}, a network, a rule for a tag, and Cloud NAT"
@@ -414,7 +414,7 @@ instances_main() {
   local attempt remaining
   for ((attempt = 0; attempt < 120; attempt++)); do
     remaining="$(kubectl get vpcs.kubeovn.io,subnets.kubeovn.io,security-groups.kubeovn.io,vpc-nat-gateways.kubeovn.io,iptables-eips.kubeovn.io,iptables-snat-rules.kubeovn.io,network-attachment-definitions.k8s.cni.cncf.io,virtualmachines.kubevirt.io,virtualmachineinstances.kubevirt.io,datavolumes.cdi.kubevirt.io,persistentvolumeclaims,secrets,pods \
-      --all-namespaces --selector "gcpk8s.dev/project-id=${PROJECT}" --output name)"
+      --all-namespaces --selector "cloudk8s.dev/project-id=${PROJECT}" --output name)"
     if [[ -z "${remaining}" ]] && ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
       echo
       echo "instances e2e: PASSED"

@@ -264,7 +264,7 @@ main() {
   export CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE="${gateway_url}/compute/v1/"
 
   PROJECT="net-e2e-$(date +%s)"
-  NAMESPACE="gcp-${PROJECT}"
+  NAMESPACE="cloud-${PROJECT}"
   readonly PROJECT NAMESPACE
 
   step "gcloud: project ${PROJECT}, three networks, two of them with the same range"
@@ -353,7 +353,7 @@ main() {
   local attempt remaining
   for ((attempt = 0; attempt < 60; attempt++)); do
     remaining="$(kubectl get vpcs.kubeovn.io,subnets.kubeovn.io,security-groups.kubeovn.io,vpc-nat-gateways.kubeovn.io,iptables-eips.kubeovn.io,iptables-snat-rules.kubeovn.io,network-attachment-definitions.k8s.cni.cncf.io \
-      --all-namespaces --selector "gcpk8s.dev/project-id=${PROJECT}" --output name)"
+      --all-namespaces --selector "cloudk8s.dev/project-id=${PROJECT}" --output name)"
     if [[ -z "${remaining}" ]] && ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
       echo
       echo "network e2e: PASSED"

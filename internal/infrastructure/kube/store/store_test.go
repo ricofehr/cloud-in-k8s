@@ -12,13 +12,13 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/resourcemanager"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
 )
 
 const projectID = "demo-project"

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/resourcemanager"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
 )
 
 // Memory is an in-memory datastore. Its Projects, Accounts, Keys and Policies fields implement

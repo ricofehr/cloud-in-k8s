@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/application/auth"
-	"github.com/ricofehr/gcp-in-k8s/internal/application/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/token/tokentest"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/auth"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/token/tokentest"
 )
 
 const (

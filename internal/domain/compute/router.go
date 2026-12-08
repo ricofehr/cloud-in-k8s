@@ -3,7 +3,7 @@ package compute
 import (
 	"slices"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
 )
 
 // NAT is a Cloud NAT configuration of a router.

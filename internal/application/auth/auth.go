@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/resourcemanager"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
 )
 
 // GoogleTokenAudience is the audience Google's auth libraries put in every assertion, whatever

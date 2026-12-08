@@ -9,7 +9,7 @@ terraform {
 }
 
 variable "gateway_url" {
-  description = "Base URL of the gcp-in-k8s gateway, without trailing slash."
+  description = "Base URL of the cloud-in-k8s gateway, without trailing slash."
   type        = string
 }
 

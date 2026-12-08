@@ -13,19 +13,19 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/application/auth"
-	"github.com/ricofehr/gcp-in-k8s/internal/application/bootstrap"
-	appcompute "github.com/ricofehr/gcp-in-k8s/internal/application/compute"
-	appiam "github.com/ricofehr/gcp-in-k8s/internal/application/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/application/resourcemanager"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi/computev1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi/crmv1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi/iamv1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/token"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/auth"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/bootstrap"
+	appcompute "github.com/ricofehr/cloud-in-k8s/internal/application/compute"
+	appiam "github.com/ricofehr/cloud-in-k8s/internal/application/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/resourcemanager"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/computev1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/crmv1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/iamv1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/token"
 )
 
 const (
@@ -181,7 +181,7 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 }
 
 const (
-	apiTitle = "gcp-in-k8s"
+	apiTitle = "cloud-in-k8s"
 	// apiVersion is the version of the API description, not of the Google APIs it lists.
 	apiVersion = "v1alpha1"
 )

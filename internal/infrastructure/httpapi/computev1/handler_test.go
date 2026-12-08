@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/application/apptest"
-	"github.com/ricofehr/gcp-in-k8s/internal/application/auth"
-	"github.com/ricofehr/gcp-in-k8s/internal/application/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/application/iam"
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	domainiam "github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi/computev1"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/apptest"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/auth"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/iam"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	domainiam "github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/computev1"
 )
 
 const (

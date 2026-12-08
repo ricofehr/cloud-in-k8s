@@ -55,9 +55,9 @@ The roles `roles/compute.networkAdmin`, `roles/compute.securityAdmin` and
 | Firewall rule | rules inside the security groups of its network |
 | Router with a NAT | a `VpcNatGateway` pod, an `IptablesEIP`, one `IptablesSnatRule` per covered range, and the default route of the VPC |
 
-Backend objects are named `gcp-<12 hex digits>` after the unique id of the resource they were
-made for, never after its name, and are labelled `gcpk8s.dev/project-id` and
-`gcpk8s.dev/owner-uid`. A resource created again under the same name gets objects of its own.
+Backend objects are named `cloud-<12 hex digits>` after the unique id of the resource they were
+made for, never after its name, and are labelled `cloudk8s.dev/project-id` and
+`cloudk8s.dev/owner-uid`. A resource created again under the same name gets objects of its own.
 The platform never adopts an object it did not create: if the name is taken, the operation ends
 with an error.
 
@@ -68,9 +68,9 @@ use, and that a pod in the project namespace can use too, is published in the st
 custom resources:
 
 ```sh
-kubectl -n gcp-<project> get computesubnetwork <region>.<name> -o jsonpath='{.status.attachment}'
-kubectl -n gcp-<project> get computenetwork <name> -o jsonpath='{.status.securityGroup}'
-kubectl -n gcp-<project> get computenetwork <name> -o jsonpath='{.status.tagSecurityGroups}'
+kubectl -n cloud-<project> get computesubnetwork <region>.<name> -o jsonpath='{.status.attachment}'
+kubectl -n cloud-<project> get computenetwork <name> -o jsonpath='{.status.securityGroup}'
+kubectl -n cloud-<project> get computenetwork <name> -o jsonpath='{.status.tagSecurityGroups}'
 ```
 
 A pod joins a subnetwork, and is subject to the firewall rules of its network, with these
@@ -78,14 +78,14 @@ annotations, where `<attachment>` is the value published by the subnetwork:
 
 ```yaml
 metadata:
-  namespace: gcp-<project>
+  namespace: cloud-<project>
   annotations:
-    k8s.v1.cni.cncf.io/networks: gcp-<project>/<attachment>
-    <attachment>.gcp-<project>.ovn.kubernetes.io/port_security: "true"
+    k8s.v1.cni.cncf.io/networks: cloud-<project>/<attachment>
+    <attachment>.cloud-<project>.ovn.kubernetes.io/port_security: "true"
     # The group of the network, then the group of each network tag the workload carries.
-    <attachment>.gcp-<project>.ovn.kubernetes.io/security_groups: <securityGroup>,<tag group>
+    <attachment>.cloud-<project>.ovn.kubernetes.io/security_groups: <securityGroup>,<tag group>
     # What the pod reaches through the network rather than through the cluster's pod network.
-    <attachment>.gcp-<project>.ovn.kubernetes.io/routes: '[{"dst":"10.10.0.0/16","gw":"<gatewayAddress>"}]'
+    <attachment>.cloud-<project>.ovn.kubernetes.io/routes: '[{"dst":"10.10.0.0/16","gw":"<gatewayAddress>"}]'
 ```
 
 A tag that no firewall rule names has no group and needs none. This is how

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
 )
 
 // MachineType is a size of instance the installation offers.

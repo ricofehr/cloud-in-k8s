@@ -6,27 +6,27 @@ metadata:
     argocd.argoproj.io/sync-options: Delete=false,Prune=false
     controller-gen.kubebuilder.io/version: v0.23.0
     helm.sh/resource-policy: keep
-  name: projects.gcpk8s.dev
+  name: computenetworks.cloudk8s.dev
 spec:
-  group: gcpk8s.dev
+  group: cloudk8s.dev
   names:
-    kind: Project
-    listKind: ProjectList
-    plural: projects
-    singular: project
-  scope: Cluster
+    kind: ComputeNetwork
+    listKind: ComputeNetworkList
+    plural: computenetworks
+    singular: computenetwork
+  scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .status.projectNumber
-      name: Number
-      type: integer
+    - jsonPath: .spec.autoCreateSubnetworks
+      name: Auto
+      type: boolean
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Project is a Google Cloud project.
+        description: ComputeNetwork is a Compute Engine VPC network.
         properties:
           apiVersion:
             description: |-
@@ -46,26 +46,33 @@ spec:
           metadata:
             type: object
           spec:
-            description: ProjectSpec is the desired state of a project. The project
-              id is the object name.
+            description: ComputeNetworkSpec is the desired state of a VPC network.
+              The network name is the object name.
             properties:
-              creator:
-                description: Creator is the email of the service account that created
-                  the project; it becomes owner.
+              autoCreateSubnetworks:
+                type: boolean
+              description:
+                maxLength: 2048
                 type: string
-              creatorUniqueId:
-                description: CreatorUniqueID is the unique id of that service account.
+              id:
+                description: ID is the numeric id of the resource, as a decimal string.
+                pattern: ^[0-9]{1,20}$
                 type: string
-              displayName:
-                maxLength: 30
+                x-kubernetes-validations:
+                - message: id is immutable
+                  rule: self == oldSelf
+              mtu:
+                format: int32
+                type: integer
+              routingMode:
                 type: string
-              labels:
-                additionalProperties:
-                  type: string
-                type: object
+            required:
+            - id
+            - mtu
+            - routingMode
             type: object
           status:
-            description: ProjectStatus is the observed state of a project.
+            description: ComputeNetworkStatus is the observed state of a VPC network.
             properties:
               conditions:
                 items:
@@ -126,17 +133,26 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              namespace:
-                description: Namespace is the namespace holding the project's resources.
-                type: string
-              projectNumber:
+              observedGeneration:
+                description: ObservedGeneration is the newest generation the controller
+                  has acted on.
                 format: int64
                 type: integer
+              securityGroup:
+                description: SecurityGroup names the backend security group every
+                  port of the network joins.
+                type: string
+              tagSecurityGroups:
+                additionalProperties:
+                  type: string
+                description: |-
+                  TagSecurityGroups names, per network tag used by a firewall rule, the backend security
+                  group the ports of instances carrying that tag join as well.
+                type: object
             type: object
+        required:
+        - spec
         type: object
-        x-kubernetes-validations:
-        - message: invalid project id
-          rule: self.metadata.name.matches('^[a-z][a-z0-9-]{4,28}[a-z0-9]$')
     served: true
     storage: true
     subresources:

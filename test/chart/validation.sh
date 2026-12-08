@@ -8,7 +8,7 @@ chart="${1:?usage: validation.sh <chart directory>}"
 # expect_refusal <expected message fragment> <helm --set-json argument>
 expect_refusal() {
   local expected="$1" override="$2" output
-  if output="$(helm template check "${chart}" --namespace gcp-in-k8s \
+  if output="$(helm template check "${chart}" --namespace cloud-in-k8s \
     --set gateway.externalURL=https://cloud.example.test --set-json "${override}" 2>&1)"; then
     echo "chart validation: accepted ${override}" >&2
     return 1
@@ -69,7 +69,7 @@ expect_refusal 'compute.machineTypes must name at least one machine type' '{"com
 echo "chart validation: every invalid configuration is refused"
 
 # Without the network backend, which is the default, the workloads hold no access right on its kinds.
-rights="$(helm template check "${chart}" --namespace gcp-in-k8s \
+rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
   --set gateway.externalURL=https://cloud.example.test --show-only templates/rbac.yaml)"
 if grep --quiet --extended-regexp 'kubeovn\.io|k8s\.cni\.cncf\.io|computenetworks' <<<"${rights}"; then
   echo "chart validation: the default installation grants access rights on the network backend" >&2
@@ -78,7 +78,7 @@ fi
 echo "chart validation: the default installation grants no access right on the network backend"
 
 # With the backend, the controller changes backend objects by patch: the verb must be granted.
-rights="$(helm template check "${chart}" --namespace gcp-in-k8s \
+rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
   --values "${chart}/ci/network-values.yaml" --show-only templates/rbac.yaml)"
 backend_rights="$(grep --after-context=2 'kubeovn\.io' <<<"${rights}")"
 if ! grep --quiet '"patch"' <<<"${backend_rights}"; then
@@ -89,7 +89,7 @@ echo "chart validation: with the network backend, the controller may patch its o
 
 # Without the compute backend, which is the default, the workloads hold no access right on its
 # kinds nor on claims.
-rights="$(helm template check "${chart}" --namespace gcp-in-k8s \
+rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
   --set gateway.externalURL=https://cloud.example.test --show-only templates/rbac.yaml)"
 if grep --quiet --extended-regexp 'cdi\.kubevirt\.io|persistentvolumeclaims|computedisks' <<<"${rights}"; then
   echo "chart validation: the default installation grants access rights on the compute backend" >&2
@@ -100,7 +100,7 @@ echo "chart validation: the default installation grants no access right on the c
 # With it, the controller creates, patches and deletes DataVolumes, grows claims without being
 # able to create or delete them, and may clone the images of the platform namespace; the gateway
 # only reads DataVolumes, and only there.
-rights="$(helm template check "${chart}" --namespace gcp-in-k8s \
+rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
   --set gateway.externalURL=https://cloud.example.test --set computeBackend.enabled=true --show-only templates/rbac.yaml)"
 expect_rule() {
   local what="$1" resources="$2" verbs="$3"
@@ -124,10 +124,10 @@ echo "chart validation: with the compute backend, the workloads hold exactly the
 
 # Instances need both backends. With one only, the workloads hold no access right on KubeVirt's
 # kinds, on pods or their logs, nor on Secrets outside the platform namespace.
-platform_secret_rules="$(helm template check "${chart}" --namespace gcp-in-k8s \
+platform_secret_rules="$(helm template check "${chart}" --namespace cloud-in-k8s \
   --set gateway.externalURL=https://cloud.example.test --show-only templates/rbac.yaml | grep --count '"secrets"')"
 for values in network-values.yaml compute-values.yaml; do
-  rights="$(helm template check "${chart}" --namespace gcp-in-k8s \
+  rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
     --values "${chart}/ci/${values}" --show-only templates/rbac.yaml)"
   if grep --quiet --extended-regexp '"kubevirt\.io"|"pods"|"pods/log"|computeinstances|rolebindings|ValidatingAdmissionPolicy' <<<"${rights}"; then
     echo "chart validation: with ${values}, one backend only, the chart grants access rights on virtual machines or pods" >&2
@@ -143,7 +143,7 @@ echo "chart validation: with one backend only, the workloads hold no access righ
 # With both, the controller drives virtual machines, resets them through their instance, follows
 # and patches the pods that run them, and manages the Secret of each instance without listing
 # any; the gateway finds those pods and reads their log.
-rights="$(helm template check "${chart}" --namespace gcp-in-k8s \
+rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
   --values "${chart}/ci/instances-values.yaml" --show-only templates/rbac.yaml)"
 expect_rule "the controller drives virtual machines" '["virtualmachines"]' '["get", "list", "watch", "create", "patch", "delete"]'
 expect_rule "the controller resets virtual machines" '["virtualmachineinstances"]' '["get", "list", "watch", "delete"]'
@@ -167,7 +167,7 @@ if grep --quiet --extended-regexp '"list"|"watch"' <<<"${secret_rules}"; then
 fi
 # The rights on Secrets and the right to patch pods are in a role the chart binds nowhere: the
 # controller binds it to itself in project namespaces, and an admission policy holds it to that.
-bound="$(helm template check "${chart}" --namespace gcp-in-k8s --values "${chart}/ci/instances-values.yaml" \
+bound="$(helm template check "${chart}" --namespace cloud-in-k8s --values "${chart}/ci/instances-values.yaml" \
   --show-only templates/rbac.yaml | grep --after-context=12 --extended-regexp '^kind: (Cluster)?RoleBinding$')"
 if grep --quiet --extended-regexp 'instance-(workloads|console)' <<<"${bound}"; then
   echo "chart validation: the chart binds the roles of project namespaces itself" >&2
@@ -186,8 +186,8 @@ if ! grep --quiet '"pods/log"' <<<"${console_role}" || grep --quiet '"pods' <<<"
   exit 1
 fi
 for expected in 'kind: ValidatingAdmissionPolicy' 'kind: ValidatingAdmissionPolicyBinding' \
-  'request.userInfo.username == "system:serviceaccount:gcp-in-k8s:check-controller"' \
-  '"gcpk8s.dev/project-id" in namespaceObject.metadata.labels' 'validationActions: ["Deny"]'; do
+  'request.userInfo.username == "system:serviceaccount:cloud-in-k8s:check-controller"' \
+  '"cloudk8s.dev/project-id" in namespaceObject.metadata.labels' 'validationActions: ["Deny"]'; do
   if ! grep --quiet --fixed-strings -- "${expected}" <<<"${rights}"; then
     echo "chart validation: with both backends, the admission policy on the controller's role bindings lacks: ${expected}" >&2
     exit 1

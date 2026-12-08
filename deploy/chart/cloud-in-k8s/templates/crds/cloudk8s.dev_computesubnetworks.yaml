@@ -6,27 +6,30 @@ metadata:
     argocd.argoproj.io/sync-options: Delete=false,Prune=false
     controller-gen.kubebuilder.io/version: v0.23.0
     helm.sh/resource-policy: keep
-  name: computenetworks.gcpk8s.dev
+  name: computesubnetworks.cloudk8s.dev
 spec:
-  group: gcpk8s.dev
+  group: cloudk8s.dev
   names:
-    kind: ComputeNetwork
-    listKind: ComputeNetworkList
-    plural: computenetworks
-    singular: computenetwork
+    kind: ComputeSubnetwork
+    listKind: ComputeSubnetworkList
+    plural: computesubnetworks
+    singular: computesubnetwork
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.autoCreateSubnetworks
-      name: Auto
-      type: boolean
+    - jsonPath: .spec.network
+      name: Network
+      type: string
+    - jsonPath: .spec.ipCidrRange
+      name: Range
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: ComputeNetwork is a Compute Engine VPC network.
+        description: ComputeSubnetwork is a Compute Engine subnetwork.
         properties:
           apiVersion:
             description: |-
@@ -46,34 +49,57 @@ spec:
           metadata:
             type: object
           spec:
-            description: ComputeNetworkSpec is the desired state of a VPC network.
-              The network name is the object name.
+            description: |-
+              ComputeSubnetworkSpec is the desired state of a subnetwork. The object name is
+              "<region>.<name>".
             properties:
-              autoCreateSubnetworks:
+              automatic:
+                description: Automatic marks a subnetwork an auto mode network created
+                  for itself.
                 type: boolean
               description:
                 maxLength: 2048
                 type: string
               id:
-                description: ID is the numeric id of the resource, as a decimal string.
                 pattern: ^[0-9]{1,20}$
                 type: string
                 x-kubernetes-validations:
                 - message: id is immutable
                   rule: self == oldSelf
-              mtu:
-                format: int32
-                type: integer
-              routingMode:
+              ipCidrRange:
+                type: string
+              name:
+                type: string
+              network:
+                description: Network is the name of the network the subnetwork belongs
+                  to.
+                type: string
+              region:
                 type: string
             required:
             - id
-            - mtu
-            - routingMode
+            - ipCidrRange
+            - name
+            - network
+            - region
             type: object
+            x-kubernetes-validations:
+            - message: a subnetwork cannot change network, region, name or range
+              rule: self.network == oldSelf.network && self.ipCidrRange == oldSelf.ipCidrRange
+                && self.region == oldSelf.region && self.name == oldSelf.name
           status:
-            description: ComputeNetworkStatus is the observed state of a VPC network.
+            description: ComputeSubnetworkStatus is the observed state of a subnetwork.
             properties:
+              addressesInUse:
+                description: AddressesInUse counts the addresses workloads hold in
+                  the range.
+                format: int32
+                type: integer
+              attachment:
+                description: |-
+                  Attachment names the NetworkAttachmentDefinition, in this namespace, through which a pod
+                  gets an interface on the subnetwork.
+                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -138,17 +164,6 @@ spec:
                   has acted on.
                 format: int64
                 type: integer
-              securityGroup:
-                description: SecurityGroup names the backend security group every
-                  port of the network joins.
-                type: string
-              tagSecurityGroups:
-                additionalProperties:
-                  type: string
-                description: |-
-                  TagSecurityGroups names, per network tag used by a firewall rule, the backend security
-                  group the ports of instances carrying that tag join as well.
-                type: object
             type: object
         required:
         - spec

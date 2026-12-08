@@ -1,30 +1,30 @@
-{{- define "gcp-in-k8s.labels" -}}
-app.kubernetes.io/name: gcp-in-k8s
+{{- define "cloud-in-k8s.labels" -}}
+app.kubernetes.io/name: cloud-in-k8s
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
-{{- define "gcp-in-k8s.selector" -}}
-app.kubernetes.io/name: gcp-in-k8s
+{{- define "cloud-in-k8s.selector" -}}
+app.kubernetes.io/name: cloud-in-k8s
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: {{ .component }}
 {{- end }}
 
-{{- define "gcp-in-k8s.image" -}}
+{{- define "cloud-in-k8s.image" -}}
 {{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}
 {{- end }}
 
-{{- define "gcp-in-k8s.externalURL" -}}
+{{- define "cloud-in-k8s.externalURL" -}}
 {{- required "gateway.externalURL is required, e.g. https://cloud.example.com" .Values.gateway.externalURL -}}
 {{- end }}
 
-{{- define "gcp-in-k8s.host" -}}
-{{- (urlParse (include "gcp-in-k8s.externalURL" .)).host -}}
+{{- define "cloud-in-k8s.host" -}}
+{{- (urlParse (include "cloud-in-k8s.externalURL" .)).host -}}
 {{- end }}
 
 {{/* Pod-level settings shared by every workload: restricted Pod Security Standard. */}}
-{{- define "gcp-in-k8s.podSecurity" -}}
+{{- define "cloud-in-k8s.podSecurity" -}}
 securityContext:
   runAsNonRoot: true
   runAsUser: 65532
@@ -37,7 +37,7 @@ imagePullSecrets:
 {{- end }}
 {{- end }}
 
-{{- define "gcp-in-k8s.containerSecurity" -}}
+{{- define "cloud-in-k8s.containerSecurity" -}}
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true
@@ -45,7 +45,7 @@ securityContext:
     drop: ["ALL"]
 {{- end }}
 
-{{- define "gcp-in-k8s.namespaceEnv" -}}
+{{- define "cloud-in-k8s.namespaceEnv" -}}
 - name: POD_NAMESPACE
   valueFrom:
     fieldRef:
@@ -56,7 +56,7 @@ securityContext:
 Bounds of an IPv4 range as "<first address> <last address>", both as integers. Fails, naming
 what the range is for, unless it is an IPv4 CIDR block written at its network address.
 */}}
-{{- define "gcp-in-k8s.rangeBounds" -}}
+{{- define "cloud-in-k8s.rangeBounds" -}}
 {{- $cidr := .cidr | toString -}}
 {{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$" $cidr) -}}
 {{- fail (printf "%s: %q is not an IPv4 range such as 10.128.0.0/20" .what $cidr) -}}
@@ -87,7 +87,7 @@ what the range is for, unless it is an IPv4 CIDR block written at its network ad
 The installation's configuration file, as JSON. It is validated here so that a mistake stops
 the install instead of crash-looping the workloads; the binary applies the same rules.
 */}}
-{{- define "gcp-in-k8s.config" -}}
+{{- define "cloud-in-k8s.config" -}}
 {{- if not .Values.compute.regions -}}
 {{- fail "compute.regions must name at least one region" -}}
 {{- end -}}
@@ -101,7 +101,7 @@ the install instead of crash-looping the workloads; the binary applies the same 
 {{- end -}}
 {{- $reserved := list -}}
 {{- range $cidr := .Values.compute.reservedRanges -}}
-{{- $bounds := include "gcp-in-k8s.rangeBounds" (dict "cidr" $cidr "what" "compute.reservedRanges") -}}
+{{- $bounds := include "cloud-in-k8s.rangeBounds" (dict "cidr" $cidr "what" "compute.reservedRanges") -}}
 {{- $reserved = append $reserved (dict "cidr" $cidr "bounds" $bounds) -}}
 {{- end -}}
 {{- $regions := dict -}}
@@ -125,7 +125,7 @@ the install instead of crash-looping the workloads; the binary applies the same 
 {{- end -}}
 {{- $_ := set $zones $zone true -}}
 {{- end -}}
-{{- $bounds := include "gcp-in-k8s.rangeBounds" (dict "cidr" $region.autoSubnetCidr "what" (printf "%s: autoSubnetCidr" $what)) -}}
+{{- $bounds := include "cloud-in-k8s.rangeBounds" (dict "cidr" $region.autoSubnetCidr "what" (printf "%s: autoSubnetCidr" $what)) -}}
 {{- $bits := index (splitList "/" $region.autoSubnetCidr) 1 | atoi -}}
 {{- if or (lt $bits 8) (gt $bits 29) -}}
 {{- fail (printf "%s: autoSubnetCidr %s must be between /8 and /29" $what $region.autoSubnetCidr) -}}
@@ -192,13 +192,13 @@ the install instead of crash-looping the workloads; the binary applies the same 
 {{- end }}
 
 {{/* Mount of the configuration file, shared by the workloads that read it. */}}
-{{- define "gcp-in-k8s.configVolumeMount" -}}
+{{- define "cloud-in-k8s.configVolumeMount" -}}
 - name: config
-  mountPath: /etc/gcp-in-k8s
+  mountPath: /etc/cloud-in-k8s
   readOnly: true
 {{- end }}
 
-{{- define "gcp-in-k8s.configVolume" -}}
+{{- define "cloud-in-k8s.configVolume" -}}
 - name: config
   configMap:
     name: {{ .Release.Name }}-config

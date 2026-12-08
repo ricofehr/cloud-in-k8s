@@ -19,13 +19,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/cdi"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubeovn"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubevirt"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/controller"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/cdi"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubeovn"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubevirt"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/controller"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
 )
 
 // startInstances starts a test API server with both backends and KubeVirt simulated, the
@@ -406,7 +406,7 @@ func TestProjectsBindWorkloadRightsWhereInstancesAreServed(t *testing.T) {
 		t.Fatal(err)
 	}
 	project := readyProject(t, b.env, created.Name)
-	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "gcp-" + project.Name, Name: kubetest.WorkloadRole}}
+	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "cloud-" + project.Name, Name: kubetest.WorkloadRole}}
 	if !b.get(binding) {
 		t.Fatal("a project of an installation that serves instances has no binding of the workload role")
 	}
@@ -468,11 +468,11 @@ func TestInstanceOfARetiredMachineTypeCanBeStopped(t *testing.T) {
 	machine := &kubevirt.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: netNamespace, Name: backendName(instance),
-			Labels:      map[string]string{ownerUID: string(instance.UID), "gcpk8s.dev/owner-kind": "ComputeInstance"},
-			Annotations: map[string]string{"gcpk8s.dev/owner-namespace": netNamespace, "gcpk8s.dev/owner-name": instance.Name},
+			Labels:      map[string]string{ownerUID: string(instance.UID), "cloudk8s.dev/owner-kind": "ComputeInstance"},
+			Annotations: map[string]string{"cloudk8s.dev/owner-namespace": netNamespace, "cloudk8s.dev/owner-name": instance.Name},
 		},
 		Spec: kubevirt.VirtualMachineSpec{RunStrategy: kubevirt.RunStrategyAlways, Template: &kubevirt.Template{
-			ObjectMeta: kubevirt.TemplateMeta{Labels: map[string]string{ownerUID: string(instance.UID), "gcpk8s.dev/owner-kind": "ComputeInstance"}},
+			ObjectMeta: kubevirt.TemplateMeta{Labels: map[string]string{ownerUID: string(instance.UID), "cloudk8s.dev/owner-kind": "ComputeInstance"}},
 		}},
 	}
 	if err := b.env.Client.Create(ctx, machine); err != nil {
@@ -582,7 +582,7 @@ func TestInstanceIsFinalizedOnceItsRightsWentWithItsNamespace(t *testing.T) {
 	b, reconciler := startUnbound(t)
 	disk := b.heldDisk("vm-1", "vm-1")
 	instance := &v1alpha1.ComputeInstance{
-		ObjectMeta: metav1.ObjectMeta{Name: kubetest.Zone + ".vm-1", Finalizers: []string{"gcpk8s.dev/compute"}},
+		ObjectMeta: metav1.ObjectMeta{Name: kubetest.Zone + ".vm-1", Finalizers: []string{"cloudk8s.dev/compute"}},
 		Spec: v1alpha1.ComputeInstanceSpec{
 			ID: "9", Name: "vm-1", Zone: kubetest.Zone, MachineType: "e2-micro", Disks: []v1alpha1.InstanceDisk{bootDisk("vm-1")},
 			NetworkInterface: v1alpha1.InstanceNetworkInterface{Network: "net-a", Subnetwork: "sub-a"},

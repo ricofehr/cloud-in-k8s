@@ -34,9 +34,9 @@ linters:
               desc: the domain must not depend on Kubernetes
             - pkg: net/http
               desc: the domain must not depend on a transport
-            - pkg: github.com/ricofehr/gcp-in-k8s/internal/application
+            - pkg: github.com/ricofehr/cloud-in-k8s/internal/application
               desc: the domain must not depend on the application layer
-            - pkg: github.com/ricofehr/gcp-in-k8s/internal/infrastructure
+            - pkg: github.com/ricofehr/cloud-in-k8s/internal/infrastructure
               desc: the domain must not depend on infrastructure
         application:
           files:
@@ -49,7 +49,7 @@ linters:
               desc: use cases must not depend on Kubernetes
             - pkg: net/http
               desc: use cases must not depend on a transport
-            - pkg: github.com/ricofehr/gcp-in-k8s/internal/infrastructure
+            - pkg: github.com/ricofehr/cloud-in-k8s/internal/infrastructure
               desc: use cases must depend on ports, not on adapters
   exclusions:
     rules:
@@ -65,4 +65,4 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/ricofehr/gcp-in-k8s
+        - github.com/ricofehr/cloud-in-k8s

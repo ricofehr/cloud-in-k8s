@@ -154,11 +154,11 @@ func (d *DataVolume) Failure() (string, bool) {
 const (
 	// PlatformImageLabel marks the DataVolumes the platform made for the images of its
 	// catalogue, and the two annotations name the image.
-	PlatformImageLabel     = "gcpk8s.dev/platform-image"
-	ImageProjectAnnotation = "gcpk8s.dev/image-project"
-	ImageNameAnnotation    = "gcpk8s.dev/image-name"
+	PlatformImageLabel     = "cloudk8s.dev/platform-image"
+	ImageProjectAnnotation = "cloudk8s.dev/image-project"
+	ImageNameAnnotation    = "cloudk8s.dev/image-name"
 
-	imageVolumePrefix = "gcp-image-"
+	imageVolumePrefix = "cloud-image-"
 	imageVolumeDigits = 12
 )
 

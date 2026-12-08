@@ -1,4 +1,4 @@
-{{- $labels := include "gcp-in-k8s.labels" . }}
+{{- $labels := include "cloud-in-k8s.labels" . }}
 {{- range $component := list "gateway" "controller" "bootstrap" }}
 ---
 apiVersion: v1
@@ -50,26 +50,26 @@ metadata:
   labels:
     {{- $labels | nindent 4 }}
 rules:
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["projects", "iamserviceaccounts", "iamserviceaccountkeys"]
     verbs: ["get", "list", "create", "update", "delete"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["iampolicies"]
     verbs: ["get", "update"]
   {{- if .Values.networkBackend.enabled }}
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters"]
     verbs: ["get", "list", "create", "update", "delete"]
   {{- end }}
   {{- if .Values.computeBackend.enabled }}
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computedisks"]
     verbs: ["get", "list", "create", "update", "delete"]
   {{- end }}
   {{- if and .Values.computeBackend.enabled .Values.networkBackend.enabled }}
   # With both backends it serves instances. It reads their serial port from the log of the pod
   # that runs each one, a right it holds in project namespaces only: see the roles below.
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computeinstances"]
     verbs: ["get", "list", "create", "update", "delete"]
   {{- end }}
@@ -88,7 +88,7 @@ rules:
     verbs: ["create"]
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["gcp-in-k8s-signing-key"]
+    resourceNames: ["cloud-in-k8s-signing-key"]
     verbs: ["get"]
   {{- if .Values.computeBackend.enabled }}
   # With a compute backend it reads, in this namespace only, whether each image of the catalogue
@@ -106,16 +106,16 @@ metadata:
   labels:
     {{- $labels | nindent 4 }}
 rules:
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["projects"]
     verbs: ["get", "list", "watch", "update"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["projects/status"]
     verbs: ["update"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["projects/finalizers"]
     verbs: ["update"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["iampolicies"]
     verbs: ["create"]
   - apiGroups: [""]
@@ -124,16 +124,16 @@ rules:
   {{- if .Values.networkBackend.enabled }}
   # With a network backend it also turns networks, subnetworks, firewall rules and routers into
   # Kube-OVN objects and Multus attachments, and only ever changes those it made itself.
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters"]
     verbs: ["get", "list", "watch", "update"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computesubnetworks"]
     verbs: ["create", "delete"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computenetworks/status", "computesubnetworks/status", "computefirewalls/status", "computerouters/status"]
     verbs: ["update"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computenetworks/finalizers", "computesubnetworks/finalizers", "computefirewalls/finalizers", "computerouters/finalizers"]
     verbs: ["update"]
   # Backend objects are changed by patch, never replaced: Kube-OVN writes fields of its own
@@ -149,13 +149,13 @@ rules:
   # With a compute backend it also imports the images of the catalogue and turns disks into CDI
   # DataVolumes, and only ever changes or deletes those it made itself. A disk grows through
   # the claim CDI made for its DataVolume, hence the patch on claims.
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computedisks"]
     verbs: ["get", "list", "watch", "update"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computedisks/status"]
     verbs: ["update"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computedisks/finalizers"]
     verbs: ["update"]
   - apiGroups: ["cdi.kubevirt.io"]
@@ -168,16 +168,16 @@ rules:
   {{- if and .Values.computeBackend.enabled .Values.networkBackend.enabled }}
   # With both backends it also turns instances into KubeVirt virtual machines, and only ever
   # changes or deletes those it made itself. It deletes the disks an instance takes with it.
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computeinstances"]
     verbs: ["get", "list", "watch", "update"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computeinstances/status"]
     verbs: ["update"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computeinstances/finalizers"]
     verbs: ["update"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["computedisks"]
     verbs: ["delete"]
   - apiGroups: ["kubevirt.io"]
@@ -262,7 +262,7 @@ spec:
     - name: by-the-controller
       expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-controller"
   validations:
-    - expression: has(namespaceObject.metadata.labels) && "gcpk8s.dev/project-id" in namespaceObject.metadata.labels
+    - expression: has(namespaceObject.metadata.labels) && "cloudk8s.dev/project-id" in namespaceObject.metadata.labels
       message: the controller binds roles in project namespaces only
     - expression: >-
         object.roleRef.kind == "ClusterRole" && has(object.subjects) && object.subjects.size() == 1
@@ -312,10 +312,10 @@ metadata:
   labels:
     {{- $labels | nindent 4 }}
 rules:
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["projects", "iamserviceaccounts"]
     verbs: ["get", "create"]
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["iamserviceaccountkeys"]
     verbs: ["get", "list", "create", "delete"]
 ---
@@ -327,7 +327,7 @@ metadata:
   labels:
     {{- $labels | nindent 4 }}
 rules:
-  - apiGroups: ["gcpk8s.dev"]
+  - apiGroups: ["cloudk8s.dev"]
     resources: ["iampolicies"]
     verbs: ["create"]
   - apiGroups: [""]
@@ -335,5 +335,5 @@ rules:
     verbs: ["create"]
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["gcp-in-k8s-admin-key"]
+    resourceNames: ["cloud-in-k8s-admin-key"]
     verbs: ["get"]

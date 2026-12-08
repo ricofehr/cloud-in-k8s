@@ -10,7 +10,7 @@ metadata:
   name: {{ .Release.Name }}-gateway
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "gcp-in-k8s.labels" . | nindent 4 }}
+    {{- include "cloud-in-k8s.labels" . | nindent 4 }}
   {{- if or $ingress.annotations $ingress.tls.clusterIssuer }}
   annotations:
     {{- with $ingress.tls.clusterIssuer }}
@@ -27,11 +27,11 @@ spec:
   {{- if $ingress.tls.enabled }}
   tls:
     - hosts:
-        - {{ include "gcp-in-k8s.host" . | quote }}
+        - {{ include "cloud-in-k8s.host" . | quote }}
       secretName: {{ $ingress.tls.secretName | default (printf "%s-tls" .Release.Name) }}
   {{- end }}
   rules:
-    - host: {{ include "gcp-in-k8s.host" . | quote }}
+    - host: {{ include "cloud-in-k8s.host" . | quote }}
       http:
         paths:
           - path: /
@@ -48,12 +48,12 @@ metadata:
   name: {{ .Release.Name }}-gateway
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "gcp-in-k8s.labels" . | nindent 4 }}
+    {{- include "cloud-in-k8s.labels" . | nindent 4 }}
 spec:
   parentRefs:
     {{- required "exposure.httpRoute.parentRefs is required when exposure.type is httpRoute" .Values.exposure.httpRoute.parentRefs | toYaml | nindent 4 }}
   hostnames:
-    - {{ include "gcp-in-k8s.host" . | quote }}
+    - {{ include "cloud-in-k8s.host" . | quote }}
   rules:
     - backendRefs:
         - name: {{ .Release.Name }}-gateway

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 )
 
 // Collections of the read-only zonal catalogues, as they appear in Compute paths.

@@ -24,11 +24,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
-	"github.com/ricofehr/gcp-in-k8s/internal/wiring"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/wiring"
 )
 
 const namespaceSweepInterval = 500 * time.Millisecond

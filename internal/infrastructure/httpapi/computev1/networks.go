@@ -3,8 +3,8 @@ package computev1
 import (
 	"net/http"
 
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 )
 
 // enforcementOrder is the only firewall policy enforcement order there is without firewall

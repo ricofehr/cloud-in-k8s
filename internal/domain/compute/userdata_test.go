@@ -90,7 +90,7 @@ func TestRenderUserDataKeys(t *testing.T) {
 	if got := g.read("home/bob/.ssh/authorized_keys"); got != bobKey+"\n" {
 		t.Errorf("keys of bob: %q", got)
 	}
-	if got := g.read("etc/sudoers.d/90-gcp-in-k8s-alice"); got != "alice ALL=(ALL) NOPASSWD:ALL\n" {
+	if got := g.read("etc/sudoers.d/90-cloud-in-k8s-alice"); got != "alice ALL=(ALL) NOPASSWD:ALL\n" {
 		t.Errorf("sudo rule of alice: %q", got)
 	}
 	if g.exists("home/carol") || g.exists("var/lib/cloud/scripts/per-boot/startup-script") {
@@ -102,7 +102,7 @@ func TestRenderUserDataKeys(t *testing.T) {
 	if got := g.read("home/alice/.ssh/authorized_keys"); got != aliceKey+"\n" {
 		t.Errorf("keys of alice after the change: %q", got)
 	}
-	if got := g.read("home/bob/.ssh/authorized_keys"); got != "" || g.exists("etc/sudoers.d/90-gcp-in-k8s-bob") {
+	if got := g.read("home/bob/.ssh/authorized_keys"); got != "" || g.exists("etc/sudoers.d/90-cloud-in-k8s-bob") {
 		t.Errorf("bob kept access: keys %q", got)
 	}
 }

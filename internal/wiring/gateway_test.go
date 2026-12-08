@@ -18,14 +18,14 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/token/tokentest"
-	"github.com/ricofehr/gcp-in-k8s/internal/wiring"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/token/tokentest"
+	"github.com/ricofehr/cloud-in-k8s/internal/wiring"
 )
 
 const (
@@ -257,7 +257,7 @@ func TestGateway(t *testing.T) {
 	t.Run("bootstrap is idempotent", func(t *testing.T) {
 		p.bootstrap()
 		keys := &v1alpha1.IAMServiceAccountKeyList{}
-		if err := p.env.Client.List(ctx, keys, client.InNamespace("gcp-platform-system")); err != nil || len(keys.Items) != 1 {
+		if err := p.env.Client.List(ctx, keys, client.InNamespace("cloud-platform-system")); err != nil || len(keys.Items) != 1 {
 			t.Errorf("%d administrator keys after a second bootstrap, %v", len(keys.Items), err)
 		}
 		if again := p.adminKey(); again.PrivateKeyID != adminKey.PrivateKeyID {
@@ -393,7 +393,7 @@ func TestGateway(t *testing.T) {
 		p.want("deleting the system project", p.call(admin, http.MethodDelete, crmAPI+"/projects/platform-system", nil),
 			http.StatusBadRequest, "FAILED_PRECONDITION")
 
-		taken := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "gcp-project-taken"}}
+		taken := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cloud-project-taken"}}
 		if err := p.env.Client.Create(ctx, taken); err != nil {
 			t.Fatal(err)
 		}
@@ -558,7 +558,7 @@ func TestGateway(t *testing.T) {
 
 		// The account is removed behind the API's back, which leaves its key in place, as an
 		// interrupted deletion would.
-		orphaned := &v1alpha1.IAMServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "gcp-project-a", Name: "phoenix"}}
+		orphaned := &v1alpha1.IAMServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "cloud-project-a", Name: "phoenix"}}
 		if err := p.env.Client.Delete(ctx, orphaned); err != nil {
 			t.Fatal(err)
 		}
@@ -610,7 +610,7 @@ func TestGateway(t *testing.T) {
 		if pending := p.call(admin, http.MethodGet, crmAPI+"/projects/project-a", nil); pending.status == http.StatusOK && pending.body["lifecycleState"] != "DELETE_REQUESTED" {
 			t.Errorf("project being deleted: %v", pending.body)
 		}
-		if err := p.env.FinalizeNamespace(ctx, "gcp-project-a"); err != nil {
+		if err := p.env.FinalizeNamespace(ctx, "cloud-project-a"); err != nil {
 			t.Fatal(err)
 		}
 		deadline := time.Now().Add(20 * time.Second)

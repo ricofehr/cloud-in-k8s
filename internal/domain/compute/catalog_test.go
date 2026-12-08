@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
 )
 
 const testChecksum = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -244,7 +244,7 @@ func TestLabels(t *testing.T) {
 func TestDiskStatus(t *testing.T) {
 	for want, disk := range map[string]Disk{
 		StatusCreating: {},
-		StatusReady:    {Volume: "gcp-123"},
+		StatusReady:    {Volume: "cloud-123"},
 		StatusFailed:   {Meta: Meta{Failure: "no such storage class"}},
 	} {
 		if got := disk.Status(); got != want {

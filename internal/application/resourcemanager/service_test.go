@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/application/apptest"
-	"github.com/ricofehr/gcp-in-k8s/internal/application/auth"
-	"github.com/ricofehr/gcp-in-k8s/internal/application/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/application/resourcemanager"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	domainiam "github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/operation"
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/resourcemanager"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/apptest"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/auth"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/resourcemanager"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	domainiam "github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/operation"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
 )
 
 var (
@@ -97,7 +97,7 @@ func TestFailedCreationEndsTheOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed.Failure = "namespace gcp-demo-project already exists"
+	failed.Failure = "namespace cloud-demo-project already exists"
 	if _, err := memory.Projects.Update(ctx, failed); err != nil {
 		t.Fatal(err)
 	}

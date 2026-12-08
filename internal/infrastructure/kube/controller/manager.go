@@ -21,17 +21,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	appcompute "github.com/ricofehr/gcp-in-k8s/internal/application/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/cdi"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubeovn"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubevirt"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/nad"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	appcompute "github.com/ricofehr/cloud-in-k8s/internal/application/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/cdi"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubeovn"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubevirt"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/nad"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 )
 
 const (
-	leaderElectionID = "gcp-in-k8s-controller"
+	leaderElectionID = "cloud-in-k8s-controller"
 	disabledAddress  = "0"
 )
 

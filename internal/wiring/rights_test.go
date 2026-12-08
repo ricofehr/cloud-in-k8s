@@ -19,8 +19,8 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
 )
 
 const (
@@ -35,7 +35,7 @@ const (
 // the chart renders for an installation that serves instances.
 func applyChartRights(t *testing.T, env *kubetest.Env) {
 	t.Helper()
-	chart := filepath.Join("..", "..", "deploy", "chart", "gcp-in-k8s")
+	chart := filepath.Join("..", "..", "deploy", "chart", "cloud-in-k8s")
 	rendered, err := exec.Command("helm", "template", chartRelease, chart, "--namespace", kubetest.PlatformNamespace,
 		"--values", filepath.Join(chart, "ci", "instances-values.yaml"), "--show-only", "templates/rbac.yaml").Output()
 	if err != nil {
@@ -88,7 +88,7 @@ func TestControllerRightsStayInProjectNamespaces(t *testing.T) {
 	}
 	env := kubetest.Start(t)
 	applyChartRights(t, env)
-	const projectNamespace, otherNamespace = "gcp-rights-project", "rights-other"
+	const projectNamespace, otherNamespace = "cloud-rights-project", "rights-other"
 	for name, labels := range map[string]map[string]string{projectNamespace: {v1alpha1.ProjectIDLabel: "rights-project"}, otherNamespace: nil} {
 		if err := env.Client.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}); err != nil {
 			t.Fatal(err)
@@ -143,7 +143,7 @@ func TestControllerRightsStayInProjectNamespaces(t *testing.T) {
 		"create a Secret in another namespace":      controller.Create(ctx, secret(otherNamespace)),
 		"create a Secret in the platform namespace": controller.Create(ctx, secret(kubetest.PlatformNamespace)),
 		"create a Secret in kube-system":            controller.Create(ctx, secret("kube-system")),
-		"read the signing key":                      controller.Get(ctx, client.ObjectKey{Namespace: kubetest.PlatformNamespace, Name: "gcp-in-k8s-signing-key"}, &corev1.Secret{}),
+		"read the signing key":                      controller.Get(ctx, client.ObjectKey{Namespace: kubetest.PlatformNamespace, Name: "cloud-in-k8s-signing-key"}, &corev1.Secret{}),
 		"list the Secrets of a project namespace":   controller.List(ctx, &corev1.SecretList{}, client.InNamespace(projectNamespace)),
 		"patch a pod outside a project namespace": controller.Patch(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "none"}},
 			client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"annotations":{"a":"b"}}}`))),

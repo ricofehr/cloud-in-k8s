@@ -6,9 +6,9 @@ metadata:
     argocd.argoproj.io/sync-options: Delete=false,Prune=false
     controller-gen.kubebuilder.io/version: v0.23.0
     helm.sh/resource-policy: keep
-  name: iampolicies.gcpk8s.dev
+  name: iampolicies.cloudk8s.dev
 spec:
-  group: gcpk8s.dev
+  group: cloudk8s.dev
   names:
     kind: IAMPolicy
     listKind: IAMPolicyList

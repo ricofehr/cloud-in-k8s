@@ -12,8 +12,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
 )
 
 const (
@@ -59,7 +59,7 @@ func TestProjectReconciler(t *testing.T) {
 
 	t.Run("no workload rights where no instance is served", func(t *testing.T) {
 		bindings := &rbacv1.RoleBindingList{}
-		if err := env.Client.List(ctx, bindings, client.InNamespace("gcp-project-one")); err != nil || len(bindings.Items) != 0 {
+		if err := env.Client.List(ctx, bindings, client.InNamespace("cloud-project-one")); err != nil || len(bindings.Items) != 0 {
 			t.Errorf("role bindings of a project without instances: %d, %v", len(bindings.Items), err)
 		}
 	})
@@ -69,20 +69,20 @@ func TestProjectReconciler(t *testing.T) {
 			t.Errorf("project numbers %d and %d", one.Status.ProjectNumber, two.Status.ProjectNumber)
 		}
 		namespace := &corev1.Namespace{}
-		if err := env.Client.Get(ctx, client.ObjectKey{Name: "gcp-project-one"}, namespace); err != nil {
+		if err := env.Client.Get(ctx, client.ObjectKey{Name: "cloud-project-one"}, namespace); err != nil {
 			t.Fatal(err)
 		}
 		if namespace.Labels[v1alpha1.ProjectIDLabel] != "project-one" || !metav1.IsControlledBy(namespace, one) {
 			t.Errorf("namespace labels %v, owners %v", namespace.Labels, namespace.OwnerReferences)
 		}
-		if one.Status.Namespace != "gcp-project-one" {
+		if one.Status.Namespace != "cloud-project-one" {
 			t.Errorf("status.namespace = %q", one.Status.Namespace)
 		}
 	})
 
 	t.Run("creator is owner and the policy is not overwritten", func(t *testing.T) {
 		policy := &v1alpha1.IAMPolicy{}
-		key := client.ObjectKey{Namespace: "gcp-project-one", Name: v1alpha1.ProjectPolicyName}
+		key := client.ObjectKey{Namespace: "cloud-project-one", Name: v1alpha1.ProjectPolicyName}
 		if err := env.Client.Get(ctx, key, policy); err != nil {
 			t.Fatal(err)
 		}
@@ -116,13 +116,13 @@ func TestProjectReconciler(t *testing.T) {
 		}
 		namespace := &corev1.Namespace{}
 		eventually(t, "the namespace to be deleted", func() bool {
-			err := env.Client.Get(ctx, client.ObjectKey{Name: "gcp-project-two"}, namespace)
+			err := env.Client.Get(ctx, client.ObjectKey{Name: "cloud-project-two"}, namespace)
 			return err == nil && !namespace.DeletionTimestamp.IsZero()
 		})
 		if err := env.Client.Get(ctx, client.ObjectKey{Name: "project-two"}, two); err != nil {
 			t.Fatalf("project gone before its namespace: %v", err)
 		}
-		if err := env.FinalizeNamespace(ctx, "gcp-project-two"); err != nil {
+		if err := env.FinalizeNamespace(ctx, "cloud-project-two"); err != nil {
 			t.Fatal(err)
 		}
 		eventually(t, "the project to disappear", func() bool {
@@ -131,7 +131,7 @@ func TestProjectReconciler(t *testing.T) {
 	})
 
 	t.Run("a foreign namespace is never adopted", func(t *testing.T) {
-		foreign := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "gcp-project-three"}}
+		foreign := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cloud-project-three"}}
 		if err := env.Client.Create(ctx, foreign); err != nil {
 			t.Fatal(err)
 		}
@@ -153,7 +153,7 @@ func TestProjectReconciler(t *testing.T) {
 		eventually(t, "the failed project to be deletable", func() bool {
 			return apierrors.IsNotFound(env.Client.Get(ctx, client.ObjectKey{Name: "project-three"}, project))
 		})
-		if err := env.Client.Get(ctx, client.ObjectKey{Name: "gcp-project-three"}, foreign); err != nil || !foreign.DeletionTimestamp.IsZero() {
+		if err := env.Client.Get(ctx, client.ObjectKey{Name: "cloud-project-three"}, foreign); err != nil || !foreign.DeletionTimestamp.IsZero() {
 			t.Errorf("the foreign namespace was touched: %v, deletion %v", err, foreign.DeletionTimestamp)
 		}
 	})

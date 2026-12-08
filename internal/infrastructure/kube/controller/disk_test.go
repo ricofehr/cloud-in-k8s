@@ -12,12 +12,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/cdi"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/controller"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/cdi"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/controller"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
 )
 
 // startStorage starts a test API server with the CDI kind, the simulated CDI and the
@@ -86,12 +86,12 @@ func TestImageImport(t *testing.T) {
 	first, shadowed := topology.Catalog.Images[0], topology.Catalog.Images[1]
 
 	removed := &cdi.DataVolume{ObjectMeta: metav1.ObjectMeta{
-		Namespace: kubetest.PlatformNamespace, Name: "gcp-image-000000000000", Labels: map[string]string{cdi.PlatformImageLabel: "true"},
+		Namespace: kubetest.PlatformNamespace, Name: "cloud-image-000000000000", Labels: map[string]string{cdi.PlatformImageLabel: "true"},
 	}}
 	// A volume of an image that left the catalogue while a disk is still being filled from it:
 	// the simulated CDI leaves a volume without storage alone, so the copy never finishes.
 	inUse := &cdi.DataVolume{ObjectMeta: metav1.ObjectMeta{
-		Namespace: kubetest.PlatformNamespace, Name: "gcp-image-111111111111", Labels: map[string]string{cdi.PlatformImageLabel: "true"},
+		Namespace: kubetest.PlatformNamespace, Name: "cloud-image-111111111111", Labels: map[string]string{cdi.PlatformImageLabel: "true"},
 	}}
 	copying := &cdi.DataVolume{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "copy-in-progress"},
@@ -176,7 +176,7 @@ func TestImageVolumeNameFollowsContent(t *testing.T) {
 	if other := cdi.ImageVolumeName(image.Project, image.Name, strings.Replace(image.Checksum, "0", "1", 1)); other == name {
 		t.Error("another checksum keeps the same volume name: the new content would never be imported")
 	}
-	if !strings.HasPrefix(name, "gcp-image-") || len(name) != len("gcp-image-")+12 {
+	if !strings.HasPrefix(name, "cloud-image-") || len(name) != len("cloud-image-")+12 {
 		t.Errorf("volume name %q", name)
 	}
 }
@@ -341,7 +341,7 @@ func TestDiskVolumesAreNeverAdopted(t *testing.T) {
 	if !b.get(disk) {
 		t.Fatal("the disk is gone")
 	}
-	disk.Annotations = map[string]string{"test.gcpk8s.dev/touched": "true"}
+	disk.Annotations = map[string]string{"test.cloudk8s.dev/touched": "true"}
 	if err := b.env.Client.Update(ctx, disk); err != nil {
 		t.Fatal(err)
 	}

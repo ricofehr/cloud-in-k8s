@@ -13,8 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/cdi"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/cdi"
 )
 
 const (
@@ -63,7 +63,7 @@ func (e *Env) StartVolumeSimulator(t testing.TB) {
 	// The API server only lets a claim grow on a storage class that allows it.
 	expansion := true
 	expandable := &storagev1.StorageClass{
-		ObjectMeta: metav1.ObjectMeta{Name: ExpandableStorageClass}, Provisioner: "test.gcpk8s.dev/simulated", AllowVolumeExpansion: &expansion,
+		ObjectMeta: metav1.ObjectMeta{Name: ExpandableStorageClass}, Provisioner: "test.cloudk8s.dev/simulated", AllowVolumeExpansion: &expansion,
 	}
 	if err := e.Client.Create(context.Background(), expandable); err != nil {
 		t.Fatal(err)

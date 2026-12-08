@@ -1,4 +1,4 @@
-module github.com/ricofehr/gcp-in-k8s
+module github.com/ricofehr/cloud-in-k8s
 
 go 1.27.4
 

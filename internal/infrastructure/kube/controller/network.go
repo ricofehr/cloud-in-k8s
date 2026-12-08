@@ -18,10 +18,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubeovn"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubeovn"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
 )
 
 // A security group reports a checksum of the rules it applied, not which version of its spec
@@ -32,13 +32,13 @@ import (
 //   - the hash and the report it last declared in force, which also recognises rules brought
 //     back to a state the group already applied.
 const (
-	rulesHashAnnotation      = "gcpk8s.dev/rules-hash"
-	reportBeforeAnnotation   = "gcpk8s.dev/report-before-change"
-	changedAtAnnotation      = "gcpk8s.dev/changed-at"
-	reportObservedAnnotation = "gcpk8s.dev/report-observed"
-	observedAtAnnotation     = "gcpk8s.dev/observed-at"
-	appliedHashAnnotation    = "gcpk8s.dev/rules-applied"
-	appliedReportAnnotation  = "gcpk8s.dev/report-applied"
+	rulesHashAnnotation      = "cloudk8s.dev/rules-hash"
+	reportBeforeAnnotation   = "cloudk8s.dev/report-before-change"
+	changedAtAnnotation      = "cloudk8s.dev/changed-at"
+	reportObservedAnnotation = "cloudk8s.dev/report-observed"
+	observedAtAnnotation     = "cloudk8s.dev/observed-at"
+	appliedHashAnnotation    = "cloudk8s.dev/rules-applied"
+	appliedReportAnnotation  = "cloudk8s.dev/report-applied"
 
 	// DefaultSettle is how long a report must stay unchanged before its rules count as in force.
 	DefaultSettle = 3 * time.Second

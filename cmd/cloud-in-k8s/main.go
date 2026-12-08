@@ -1,4 +1,4 @@
-// Command gcp-in-k8s runs the components of the platform: the API gateway, the controllers and
+// Command cloud-in-k8s runs the components of the platform: the API gateway, the controllers and
 // the administrator bootstrap.
 package main
 
@@ -17,10 +17,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/controller"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
-	"github.com/ricofehr/gcp-in-k8s/internal/wiring"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/controller"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/wiring"
 )
 
 const (
@@ -30,14 +30,14 @@ const (
 	requestTimeout    = 60 * time.Second
 )
 
-const usage = `Usage: gcp-in-k8s <command> [flags]
+const usage = `Usage: cloud-in-k8s <command> [flags]
 
 Commands:
   gateway     serve the Google-compatible REST API
   controller  run the reconcilers
   bootstrap   create the platform administrator, once
 
-Run "gcp-in-k8s <command> -h" for the flags of a command.
+Run "cloud-in-k8s <command> -h" for the flags of a command.
 `
 
 func main() {

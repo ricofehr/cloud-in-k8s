@@ -81,7 +81,7 @@ func TestRouteExampleIsACallOfTheRoute(t *testing.T) {
 }
 
 func TestOpenAPIDocument(t *testing.T) {
-	raw, err := OpenAPI("gcp-in-k8s", "v1", sampleRoutes)
+	raw, err := OpenAPI("cloud-in-k8s", "v1", sampleRoutes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestOpenAPIDocument(t *testing.T) {
 }
 
 func TestDescriptionEndpoints(t *testing.T) {
-	description, _ := OpenAPI("gcp-in-k8s", "v1", sampleRoutes)
+	description, _ := OpenAPI("cloud-in-k8s", "v1", sampleRoutes)
 	router := &Router{Authenticator: tokens{}, Ready: func(context.Context) error { return nil }, Description: description}
 	get := func(method, path string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
