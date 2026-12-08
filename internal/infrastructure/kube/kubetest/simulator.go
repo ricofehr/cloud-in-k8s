@@ -13,8 +13,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubeovn"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubeovn"
 )
 
 const (

@@ -1,6 +1,6 @@
 // Package v1alpha1 defines the custom resources that are the platform's datastore.
 // +kubebuilder:object:generate=true
-// +groupName=gcpk8s.dev
+// +groupName=cloudk8s.dev
 package v1alpha1
 
 import (
@@ -13,7 +13,7 @@ import (
 
 var (
 	// GroupVersion identifies the API group and version of the platform's resources.
-	GroupVersion = schema.GroupVersion{Group: "gcpk8s.dev", Version: "v1alpha1"}
+	GroupVersion = schema.GroupVersion{Group: "cloudk8s.dev", Version: "v1alpha1"}
 
 	schemeBuilder = runtime.NewSchemeBuilder(addKnownTypes)
 
@@ -40,12 +40,12 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 
 const (
 	// ProjectIDLabel marks a namespace with the project it belongs to.
-	ProjectIDLabel = "gcpk8s.dev/project-id"
+	ProjectIDLabel = "cloudk8s.dev/project-id"
 	// ServiceAccountLabel marks a key with the account id of its service account.
-	ServiceAccountLabel = "gcpk8s.dev/service-account"
+	ServiceAccountLabel = "cloudk8s.dev/service-account"
 	// OwnerUIDLabel marks what the platform makes in the cluster for one of its resources with
 	// the UID of that resource.
-	OwnerUIDLabel = "gcpk8s.dev/owner-uid"
+	OwnerUIDLabel = "cloudk8s.dev/owner-uid"
 	// ProjectPolicyName is the name of the one IAMPolicy of a project namespace.
 	ProjectPolicyName = "project"
 	// PlatformPolicyName is the name of the administrator IAMPolicy in the platform namespace.
@@ -56,7 +56,7 @@ const (
 	// of its name already exists and is not its own.
 	ReasonNamespaceConflict = "NamespaceConflict"
 
-	namespacePrefix = "gcp-"
+	namespacePrefix = "cloud-"
 )
 
 // ProjectNamespace returns the name of the namespace dedicated to a project.

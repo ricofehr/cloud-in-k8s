@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# End-to-end check of a gcp-in-k8s gateway with the real Google tooling: gcloud and Terraform
+# End-to-end check of a cloud-in-k8s gateway with the real Google tooling: gcloud and Terraform
 # create a project, service accounts, keys and IAM bindings, then networks, subnetworks,
 # firewall rules and a router with Cloud NAT, then disks from the public images, then instances
 # on those networks and disks; denied calls are asserted, and everything is torn down.

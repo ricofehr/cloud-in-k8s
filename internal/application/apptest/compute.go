@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
 )
 
 // ComputeStore is an in-memory store of one Compute collection.

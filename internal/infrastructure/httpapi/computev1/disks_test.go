@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
 )
 
 const (
@@ -38,7 +38,7 @@ func testCatalog() domain.Catalog {
 }
 
 func (h *harness) provision(name string) {
-	h.disks.Reconcile("demo-project", zoneName, name, func(d *domain.Disk) { d.Volume = "gcp-0123456789ab" })
+	h.disks.Reconcile("demo-project", zoneName, name, func(d *domain.Disk) { d.Volume = "cloud-0123456789ab" })
 }
 
 func TestImages(t *testing.T) {

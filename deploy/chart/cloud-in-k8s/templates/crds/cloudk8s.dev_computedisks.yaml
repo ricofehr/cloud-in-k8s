@@ -6,22 +6,25 @@ metadata:
     argocd.argoproj.io/sync-options: Delete=false,Prune=false
     controller-gen.kubebuilder.io/version: v0.23.0
     helm.sh/resource-policy: keep
-  name: computerouters.gcpk8s.dev
+  name: computedisks.cloudk8s.dev
 spec:
-  group: gcpk8s.dev
+  group: cloudk8s.dev
   names:
-    kind: ComputeRouter
-    listKind: ComputeRouterList
-    plural: computerouters
-    singular: computerouter
+    kind: ComputeDisk
+    listKind: ComputeDiskList
+    plural: computedisks
+    singular: computedisk
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.network
-      name: Network
+    - jsonPath: .spec.sizeGb
+      name: Size
+      type: integer
+    - jsonPath: .spec.type
+      name: Type
       type: string
-    - jsonPath: .status.natAddress
-      name: NAT address
+    - jsonPath: .status.volume
+      name: Volume
       type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
@@ -29,7 +32,7 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: ComputeRouter is a Compute Engine Cloud Router.
+        description: ComputeDisk is a Compute Engine persistent disk.
         properties:
           apiVersion:
             description: |-
@@ -49,77 +52,80 @@ spec:
           metadata:
             type: object
           spec:
-            description: ComputeRouterSpec is the desired state of a router. The object
-              name is "<region>.<name>".
+            description: ComputeDiskSpec is the desired state of a disk. The object
+              is named <zone>.<name>.
             properties:
-              bgp:
-                description: BGP holds, as a JSON object, the BGP settings stored
-                  and returned without being acted on.
-                maxLength: 16384
-                type: string
               description:
                 maxLength: 2048
                 type: string
               id:
+                description: ID is the numeric id of the resource, as a decimal string.
                 pattern: ^[0-9]{1,20}$
                 type: string
                 x-kubernetes-validations:
                 - message: id is immutable
                   rule: self == oldSelf
+              labels:
+                additionalProperties:
+                  type: string
+                maxProperties: 64
+                type: object
               name:
                 type: string
-              nats:
-                items:
-                  description: RouterNAT is a Cloud NAT configuration of a router.
-                  properties:
-                    allSubnetworks:
-                      description: AllSubnetworks covers every subnetwork of the router's
-                        network in its region.
-                      type: boolean
-                    name:
-                      type: string
-                    primaryRangeOnly:
-                      description: PrimaryRangeOnly names, among Subnetworks, those
-                        listed with their primary range.
-                      items:
-                        type: string
-                      maxItems: 100
-                      type: array
-                      x-kubernetes-list-type: atomic
-                    settings:
-                      description: Settings holds, as a JSON object, the options stored
-                        and returned without being enforced.
-                      maxLength: 16384
-                      type: string
-                    subnetworks:
-                      description: Subnetworks names the covered subnetworks otherwise.
-                      items:
-                        type: string
-                      maxItems: 100
-                      type: array
-                      x-kubernetes-list-type: atomic
-                  required:
-                  - name
-                  type: object
-                maxItems: 1
-                type: array
-                x-kubernetes-list-type: atomic
-              network:
+                x-kubernetes-validations:
+                - message: name is immutable
+                  rule: self == oldSelf
+              sizeGb:
+                description: SizeGB is the size of the disk; it only ever grows.
+                format: int64
+                minimum: 1
+                type: integer
+                x-kubernetes-validations:
+                - message: a disk cannot shrink
+                  rule: self >= oldSelf
+              sourceImage:
+                description: SourceImage is the image the disk holds the content of;
+                  absent for a blank disk.
+                properties:
+                  id:
+                    description: ID is the numeric id the image had when the disk
+                      was created, as a decimal string.
+                    pattern: ^[0-9]{1,20}$
+                    type: string
+                  name:
+                    type: string
+                  project:
+                    description: Project is the image project that holds the image.
+                    type: string
+                required:
+                - id
+                - name
+                - project
+                type: object
+                x-kubernetes-validations:
+                - message: sourceImage is immutable
+                  rule: self == oldSelf
+              type:
+                description: Type names the disk type, which the installation maps
+                  to a storage class.
                 type: string
-              region:
+                x-kubernetes-validations:
+                - message: type is immutable
+                  rule: self == oldSelf
+              zone:
                 type: string
+                x-kubernetes-validations:
+                - message: zone is immutable
+                  rule: self == oldSelf
             required:
             - id
             - name
-            - network
-            - region
+            - sizeGb
+            - type
+            - zone
             type: object
-            x-kubernetes-validations:
-            - message: a router cannot change network, region or name
-              rule: self.network == oldSelf.network && self.region == oldSelf.region
-                && self.name == oldSelf.name
           status:
-            description: ComputeRouterStatus is the observed state of a router.
+            description: ComputeDiskStatus is the observed state of a disk.
             properties:
               conditions:
                 items:
@@ -180,23 +186,22 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              natAddress:
-                description: NATAddress is the address the connections of the router's
-                  NAT leave from.
-                type: string
-              natGatewayAddress:
-                description: |-
-                  NATGatewayAddress is the address of the NAT gateway inside that subnetwork, which the
-                  default route of the network points at.
-                type: string
-              natSubnetwork:
-                description: NATSubnetwork names the subnetwork hosting the NAT gateway.
-                type: string
               observedGeneration:
                 description: ObservedGeneration is the newest generation the controller
                   has acted on.
                 format: int64
                 type: integer
+              users:
+                description: Users names the instances the disk is attached to.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              volume:
+                description: |-
+                  Volume names the claim, in this namespace, that holds the content of the disk, once it
+                  has been provisioned.
+                type: string
             type: object
         required:
         - spec

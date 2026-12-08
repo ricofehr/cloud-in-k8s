@@ -20,11 +20,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubeovn"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubeovn"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
-	"github.com/ricofehr/gcp-in-k8s/internal/wiring"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/wiring"
 )
 
 const computeAPI = "/compute/v1"
@@ -58,8 +58,8 @@ func TestChartConfigurationIsReadable(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm is not installed")
 	}
-	chart := filepath.Join("..", "..", "deploy", "chart", "gcp-in-k8s")
-	rendered, err := exec.Command("helm", "template", "check", chart, "--namespace", "gcp-in-k8s",
+	chart := filepath.Join("..", "..", "deploy", "chart", "cloud-in-k8s")
+	rendered, err := exec.Command("helm", "template", "check", chart, "--namespace", "cloud-in-k8s",
 		"--values", filepath.Join(chart, "ci", "network-values.yaml"), "--show-only", "templates/config.yaml").Output()
 	if err != nil {
 		t.Fatalf("render the chart: %v", err)

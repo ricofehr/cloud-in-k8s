@@ -4,16 +4,16 @@
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: gcp-in-k8s
+  name: cloud-in-k8s
   namespace: argocd
 spec:
   project: default
   source:
-    repoURL: https://github.com/example/gcp-in-k8s.git
+    repoURL: https://github.com/example/cloud-in-k8s.git
     targetRevision: main
-    path: deploy/chart/gcp-in-k8s
+    path: deploy/chart/cloud-in-k8s
     helm:
-      releaseName: gcp-in-k8s
+      releaseName: cloud-in-k8s
       valuesObject:
         gateway:
           externalURL: https://cloud.example.com
@@ -25,7 +25,7 @@ spec:
               clusterIssuer: example-issuer
   destination:
     server: https://kubernetes.default.svc
-    namespace: gcp-in-k8s
+    namespace: cloud-in-k8s
   syncPolicy:
     automated:
       prune: true

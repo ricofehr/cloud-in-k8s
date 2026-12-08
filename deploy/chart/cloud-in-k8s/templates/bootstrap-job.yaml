@@ -5,7 +5,7 @@ metadata:
   name: {{ .Release.Name }}-bootstrap
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "gcp-in-k8s.labels" . | nindent 4 }}
+    {{- include "cloud-in-k8s.labels" . | nindent 4 }}
     app.kubernetes.io/component: bootstrap
   annotations:
     # Runs once the controller is up; idempotent, so every upgrade may run it again.
@@ -17,27 +17,27 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "gcp-in-k8s.selector" (dict "Release" .Release "component" "bootstrap") | nindent 8 }}
+        {{- include "cloud-in-k8s.selector" (dict "Release" .Release "component" "bootstrap") | nindent 8 }}
     spec:
       restartPolicy: Never
       serviceAccountName: {{ .Release.Name }}-bootstrap
       automountServiceAccountToken: true
-      {{- include "gcp-in-k8s.podSecurity" . | nindent 6 }}
+      {{- include "cloud-in-k8s.podSecurity" . | nindent 6 }}
       containers:
         - name: bootstrap
-          image: {{ include "gcp-in-k8s.image" . }}
+          image: {{ include "cloud-in-k8s.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - bootstrap
-            - --external-url={{ include "gcp-in-k8s.externalURL" . }}
+            - --external-url={{ include "cloud-in-k8s.externalURL" . }}
             - --timeout={{ .Values.bootstrap.timeout }}
           env:
-            {{- include "gcp-in-k8s.namespaceEnv" . | nindent 12 }}
+            {{- include "cloud-in-k8s.namespaceEnv" . | nindent 12 }}
           resources:
             requests:
               cpu: 20m
               memory: 32Mi
             limits:
               memory: 128Mi
-          {{- include "gcp-in-k8s.containerSecurity" . | nindent 10 }}
+          {{- include "cloud-in-k8s.containerSecurity" . | nindent 10 }}
 {{- end }}

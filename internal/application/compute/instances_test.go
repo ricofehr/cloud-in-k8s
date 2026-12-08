@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/application/auth"
-	"github.com/ricofehr/gcp-in-k8s/internal/application/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/operation"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/auth"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/operation"
 )
 
 // instance returns an instance on subnetwork sub-a whose boot disk is to be created.
@@ -39,7 +39,7 @@ func instanceFixture(t *testing.T) *fixture {
 func (f *fixture) run(name string) {
 	stored := must(f.instances.Get(ctx, project, zone, name))
 	for _, attached := range stored.Disks {
-		f.disks.Reconcile(project, zone, attached.Disk, func(d *domain.Disk) { d.Volume, d.Users = "gcp-"+attached.Disk, []string{name} })
+		f.disks.Reconcile(project, zone, attached.Disk, func(d *domain.Disk) { d.Volume, d.Users = "cloud-"+attached.Disk, []string{name} })
 	}
 	f.instances.Reconcile(project, zone, name, func(i *domain.Instance) {
 		i.Phase = domain.InstanceTerminated
@@ -57,7 +57,7 @@ func (f *fixture) run(name string) {
 
 func (f *fixture) readyDisk(name string) {
 	must(f.InsertDisk(ctx, owner, disk(name), ""))
-	f.disks.Reconcile(project, zone, name, func(d *domain.Disk) { d.Volume = "gcp-" + name })
+	f.disks.Reconcile(project, zone, name, func(d *domain.Disk) { d.Volume = "cloud-" + name })
 }
 
 func (f *fixture) zonalOperation(ref operation.Ref) compute.Operation {

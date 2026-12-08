@@ -13,18 +13,18 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubeovn"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/nad"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/controller"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubeovn"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/nad"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/controller"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
 )
 
 const (
 	netProject   = "net-project"
-	netNamespace = "gcp-" + netProject
-	ownerUID     = "gcpk8s.dev/owner-uid"
+	netNamespace = "cloud-" + netProject
+	ownerUID     = "cloudk8s.dev/owner-uid"
 )
 
 // backend is a test API server with the backend CRDs and the networking reconcilers running.
@@ -62,7 +62,7 @@ func (b backend) gone(object client.Object) bool {
 
 // backendName mirrors how the reconcilers name the backend objects of a resource.
 func backendName(owner client.Object) string {
-	return "gcp-" + strings.ReplaceAll(string(owner.GetUID()), "-", "")[:12]
+	return "cloud-" + strings.ReplaceAll(string(owner.GetUID()), "-", "")[:12]
 }
 
 type conditioned interface {

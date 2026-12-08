@@ -1,4 +1,4 @@
-# gcp-in-k8s
+# cloud-in-k8s
 
 A private cloud that speaks the **Google Cloud API** on top of a Kubernetes cluster. Point
 `gcloud` or the Terraform Google provider at it with endpoint overrides and they work
@@ -8,6 +8,9 @@ unmodified; behind the API, resources become Kubernetes objects.
 networks, firewall rules, Cloud NAT, public images, persistent disks and virtual machine
 instances are implemented. External addresses for instances, Cloud SQL, Cloud Run, Pub/Sub, load
 balancers and Certificate Manager are on the [roadmap](#roadmap).
+
+Not affiliated with or endorsed by Google. Google Cloud, GCP and Compute Engine are trademarks
+of Google LLC; they are named here only to say which API the platform is compatible with.
 
 ## How it works
 
@@ -25,7 +28,7 @@ balancers and Certificate Manager are on the [roadmap](#roadmap).
               |  custom resources (the only datastore)
               v
  +--------------------------------------------------+
- | controller     Project -> namespace gcp-<id>     |
+ | controller     Project -> namespace cloud-<id>     |
  |                         + initial IAM policy     |
  |                networks, subnetworks, firewall   |
  |                rules, routers -> Kube-OVN        |
@@ -34,7 +37,7 @@ balancers and Certificate Manager are on the [roadmap](#roadmap).
 ```
 
 - One binary, three commands: `gateway`, `controller`, `bootstrap`.
-- State lives in custom resources of group `gcpk8s.dev` (`Project`, `IAMServiceAccount`,
+- State lives in custom resources of group `cloudk8s.dev` (`Project`, `IAMServiceAccount`,
   `IAMServiceAccountKey`, `IAMPolicy`, `ComputeNetwork`, `ComputeSubnetwork`,
   `ComputeFirewall`, `ComputeRouter`, `ComputeDisk`). No database.
 - A Google project is a Kubernetes namespace.
@@ -55,19 +58,19 @@ and how the code implements it: [DEEP.md](DEEP.md).
 ## Quick start on kind
 
 ```sh
-docker build -t gcp-in-k8s:dev .
+docker build -t cloud-in-k8s:dev .
 kind create cluster
-kind load docker-image gcp-in-k8s:dev
+kind load docker-image cloud-in-k8s:dev
 
-helm install gcp-in-k8s deploy/chart/gcp-in-k8s \
-  --namespace gcp-in-k8s --create-namespace \
-  --set image.repository=gcp-in-k8s --set image.tag=dev --set image.pullPolicy=Never \
+helm install cloud-in-k8s deploy/chart/cloud-in-k8s \
+  --namespace cloud-in-k8s --create-namespace \
+  --set image.repository=cloud-in-k8s --set image.tag=dev --set image.pullPolicy=Never \
   --set gateway.externalURL=http://127.0.0.1:8080 \
   --wait
 
-kubectl -n gcp-in-k8s get secret gcp-in-k8s-admin-key \
+kubectl -n cloud-in-k8s get secret cloud-in-k8s-admin-key \
   -o jsonpath='{.data.key\.json}' | base64 --decode > admin.json
-kubectl -n gcp-in-k8s port-forward service/gcp-in-k8s-gateway 8080:80 &
+kubectl -n cloud-in-k8s port-forward service/cloud-in-k8s-gateway 8080:80 &
 ```
 
 For a real cluster, see [docs/install.md](docs/install.md).
@@ -391,3 +394,7 @@ handler package in `infrastructure/httpapi`, its resources and reconciler in
 
 Changes are specified with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under
 [`openspec/`](openspec/).
+
+## License
+
+[MIT](LICENSE).

@@ -76,14 +76,14 @@ itself, even when the disk was created from a family.
 | Machine type, disk type | nothing: they are configuration |
 | Disk | a CDI `DataVolume` in the project namespace, blank or a copy of the volume of its image, on the StorageClass of its disk type |
 
-The volume of a disk is named `gcp-<12 hex digits>` after the unique id of the disk, never after
-its name, and is labelled `gcpk8s.dev/project-id` and `gcpk8s.dev/owner-uid`. A disk created
+The volume of a disk is named `cloud-<12 hex digits>` after the unique id of the disk, never after
+its name, and is labelled `cloudk8s.dev/project-id` and `cloudk8s.dev/owner-uid`. A disk created
 again under the same name gets a volume of its own. The platform never adopts a volume it did
 not create: if the name is taken, the operation ends with an error. The claim that holds the
 content of a disk is published in its status, which is what an instance mounts:
 
 ```sh
-kubectl -n gcp-<project> get computedisk <zone>.<name> -o jsonpath='{.status.volume}'
+kubectl -n cloud-<project> get computedisk <zone>.<name> -o jsonpath='{.status.volume}'
 ```
 
 ## Differences from Google Cloud

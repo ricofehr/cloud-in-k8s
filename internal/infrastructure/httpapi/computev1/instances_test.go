@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
 )
 
 const (
@@ -31,7 +31,7 @@ func (h *harness) run(name string) {
 		h.t.Fatal(err)
 	}
 	for _, attached := range stored.Disks {
-		h.disks.Reconcile("demo-project", zoneName, attached.Disk, func(d *domain.Disk) { d.Volume, d.Users = "gcp-"+attached.Disk, []string{name} })
+		h.disks.Reconcile("demo-project", zoneName, attached.Disk, func(d *domain.Disk) { d.Volume, d.Users = "cloud-"+attached.Disk, []string{name} })
 	}
 	h.instances.Reconcile("demo-project", zoneName, name, func(i *domain.Instance) {
 		i.NetworkIP, i.Phase = "10.10.0.2", domain.InstanceTerminated

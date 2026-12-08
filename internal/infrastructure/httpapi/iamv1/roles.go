@@ -3,9 +3,9 @@ package iamv1
 import (
 	"net/http"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 )
 
 type role struct {

@@ -17,14 +17,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/controller"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/controller"
 )
 
 const (
 	// PlatformNamespace is the namespace the tests use as the platform's own.
-	PlatformNamespace = "gcp-in-k8s"
+	PlatformNamespace = "cloud-in-k8s"
 	// SecurityGroupSettle is how long the test controllers wait for a security group's report
 	// to settle: long enough to see the simulator answer, short enough for tests.
 	SecurityGroupSettle = 300 * time.Millisecond
@@ -87,7 +87,7 @@ func withBackendCRDs(environment *envtest.Environment) {
 func Start(t testing.TB, options ...Option) *Env {
 	t.Helper()
 	environment := &envtest.Environment{
-		CRDDirectoryPaths:     []string{repoPath("deploy", "chart", "gcp-in-k8s", "templates", "crds")},
+		CRDDirectoryPaths:     []string{repoPath("deploy", "chart", "cloud-in-k8s", "templates", "crds")},
 		ErrorIfCRDPathMissing: true,
 	}
 	for _, option := range options {

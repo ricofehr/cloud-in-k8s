@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
 )
 
 // Direction is the direction of the connections a firewall rule applies to.

@@ -24,7 +24,7 @@ const (
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>gcp-in-k8s API</title>
+  <title>cloud-in-k8s API</title>
   <link rel="stylesheet" href="` + swaggerUIBase + `swagger-ui.css" integrity="` + swaggerStyleHash + `" crossorigin="anonymous">
 </head>
 <body>

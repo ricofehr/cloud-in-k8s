@@ -10,7 +10,7 @@
 #
 # Environment:
 #   E2E_REGION           Region of the installation to use (default: us-central1).
-#   E2E_NAMESPACE        Namespace the platform runs in (default: gcp-in-k8s).
+#   E2E_NAMESPACE        Namespace the platform runs in (default: cloud-in-k8s).
 #   E2E_PROBE_IMAGE      Image of the pods that read the volumes; it must provide sh,
 #                        sha256sum, head, tr and wc.
 #   E2E_IMAGE_PROJECT, E2E_IMAGE, E2E_IMAGE_FAMILY, E2E_TAMPERED_IMAGE
@@ -20,7 +20,7 @@
 set -euo pipefail
 
 readonly REGION="${E2E_REGION:-us-central1}"
-readonly PLATFORM_NAMESPACE="${E2E_NAMESPACE:-gcp-in-k8s}"
+readonly PLATFORM_NAMESPACE="${E2E_NAMESPACE:-cloud-in-k8s}"
 readonly PROBE_IMAGE="${E2E_PROBE_IMAGE:-registry.k8s.io/e2e-test-images/busybox:1.37.0-1}"
 readonly IMAGE_PROJECT="${E2E_IMAGE_PROJECT:-cirros-cloud}"
 readonly IMAGE="${E2E_IMAGE:-cirros-063-x86-64}"
@@ -158,7 +158,7 @@ main() {
   gcloud auth activate-service-account --key-file="${admin_key}" --quiet
 
   PROJECT="storage-$(date +%s)"
-  NAMESPACE="gcp-${PROJECT}"
+  NAMESPACE="cloud-${PROJECT}"
   readonly PROJECT NAMESPACE
   step "project ${PROJECT}"
   gcloud projects create "${PROJECT}" --name="Storage check" --no-enable-cloud-apis
@@ -172,9 +172,9 @@ main() {
   wait_for "image ${IMAGE}" READY image_status "${IMAGE}"
   echo "  ready: ${IMAGE} is imported"
   local image_claim image_digest image_size
-  image_claim="$(kubectl --namespace "${PLATFORM_NAMESPACE}" get datavolumes --selector gcpk8s.dev/platform-image=true \
+  image_claim="$(kubectl --namespace "${PLATFORM_NAMESPACE}" get datavolumes --selector cloudk8s.dev/platform-image=true \
     --output json | jq --raw-output --arg image "${IMAGE}" \
-    '.items[] | select(.metadata.annotations["gcpk8s.dev/image-name"] == $image) | .metadata.name')"
+    '.items[] | select(.metadata.annotations["cloudk8s.dev/image-name"] == $image) | .metadata.name')"
   [[ -n "${image_claim}" ]] || fail "no volume of the platform namespace holds image ${IMAGE}"
   # shellcheck disable=SC2016 # The command is expanded by the shell of the pod.
   read -r image_digest image_size < <(read_volume "${PLATFORM_NAMESPACE}" read-image "${image_claim}" \
@@ -231,7 +231,7 @@ main() {
   gcloud projects delete "${PROJECT}"
   wait_for "namespace ${NAMESPACE} to go" "" kubectl get namespace "${NAMESPACE}" --ignore-not-found --output name
   local left
-  left="$(kubectl get datavolumes,persistentvolumeclaims --all-namespaces --selector "gcpk8s.dev/project-id=${PROJECT}" --output name)"
+  left="$(kubectl get datavolumes,persistentvolumeclaims --all-namespaces --selector "cloudk8s.dev/project-id=${PROJECT}" --output name)"
   [[ -z "${left}" ]] || fail "objects made for the project remain: ${left}"
   left="$(kubectl get persistentvolumes --output json |
     jq --raw-output --arg namespace "${NAMESPACE}" '.items[] | select(.spec.claimRef.namespace == $namespace) | .metadata.name')"

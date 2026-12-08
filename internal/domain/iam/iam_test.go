@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
 )
 
 const (

@@ -5,11 +5,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/cdi"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubeovn"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubevirt"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/nad"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/cdi"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubeovn"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubevirt"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/nad"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 )
 
 // NewScheme returns a scheme knowing the built-in resources, the platform's own and the

@@ -71,5 +71,5 @@ tokens that were already issued, on their next use.
   holds, to print the caller's email. That call fails harmlessly, but it does mean a platform
   access token is sent to Google once per run. It is a signed JWT naming the service account
   and is useless anywhere but on this platform.
-- The platform signing key lives in the Secret `gcp-in-k8s-signing-key`. Deleting it and
+- The platform signing key lives in the Secret `cloud-in-k8s-signing-key`. Deleting it and
   restarting the gateway invalidates every access token; key files keep working.

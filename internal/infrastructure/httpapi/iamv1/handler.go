@@ -4,9 +4,9 @@ package iamv1
 import (
 	"net/http"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/application/iam"
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 )
 
 // ServiceName is the path prefix and endpoint-override name of the API.

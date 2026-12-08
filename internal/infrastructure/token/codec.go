@@ -13,11 +13,11 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/application/auth"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/auth"
 )
 
 const (
-	accessTokenIssuer = "gcp-in-k8s"
+	accessTokenIssuer = "cloud-in-k8s"
 	// MaxLifetime bounds every token the platform issues or accepts.
 	MaxLifetime = time.Hour
 	keyIDClaim  = "kid"

@@ -10,11 +10,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
 )
 
 const computeProject = "compute-project"
@@ -253,12 +253,12 @@ func TestComputeStores(t *testing.T) {
 		if err := env.Client.Get(ctx, key, object); err != nil {
 			t.Fatal(err)
 		}
-		object.Status.Volume, object.Status.Users = "gcp-0123456789ab", []string{"instance vm-1"}
+		object.Status.Volume, object.Status.Users = "cloud-0123456789ab", []string{"instance vm-1"}
 		if err := env.Client.Status().Update(ctx, object); err != nil {
 			t.Fatal(err)
 		}
 		provisioned, err := disks.Get(ctx, computeProject, "us-central1-a", "boot-1")
-		if err != nil || provisioned.Volume != "gcp-0123456789ab" || len(provisioned.Users) != 1 || provisioned.Status() != domain.StatusReady {
+		if err != nil || provisioned.Volume != "cloud-0123456789ab" || len(provisioned.Users) != 1 || provisioned.Status() != domain.StatusReady {
 			t.Errorf("provisioned disk: %+v, %v", provisioned, err)
 		}
 		if err := disks.Delete(ctx, computeProject, "us-central1-a", "data-1"); err != nil {

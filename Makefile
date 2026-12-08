@@ -1,8 +1,8 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
 
-IMAGE ?= gcp-in-k8s:dev
-CHART := deploy/chart/gcp-in-k8s
+IMAGE ?= cloud-in-k8s:dev
+CHART := deploy/chart/cloud-in-k8s
 CRD_DIR := $(CHART)/templates/crds
 API_PATHS := ./internal/infrastructure/kube/apis/...
 # CRDs are generated for the platform's own kinds only: the other packages mirror third-party kinds.
@@ -37,18 +37,18 @@ test: ## Run unit and integration tests against a local test API server.
 	KUBEBUILDER_ASSETS="$$($(GOBIN)/setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -race ./...
 
 build: ## Build the binary into bin/.
-	CGO_ENABLED=0 go build -trimpath -o bin/gcp-in-k8s ./cmd/gcp-in-k8s
+	CGO_ENABLED=0 go build -trimpath -o bin/cloud-in-k8s ./cmd/cloud-in-k8s
 
 image: ## Build the container image.
 	$(CONTAINER_TOOL) build -t $(IMAGE) .
 
 chart-lint: ## Lint the chart, validate its rendered manifests in every mode and check it refuses invalid values.
 	helm lint $(CHART) --set gateway.externalURL=$(CHART_URL)
-	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/ingress-values.yaml | $(KUBECONFORM)
-	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/httproute-values.yaml | $(KUBECONFORM)
-	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/network-values.yaml | $(KUBECONFORM)
-	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/compute-values.yaml | $(KUBECONFORM)
-	helm template gcp-in-k8s $(CHART) --namespace gcp-in-k8s -f $(CHART)/ci/instances-values.yaml | $(KUBECONFORM)
+	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/ingress-values.yaml | $(KUBECONFORM)
+	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/httproute-values.yaml | $(KUBECONFORM)
+	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/network-values.yaml | $(KUBECONFORM)
+	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/compute-values.yaml | $(KUBECONFORM)
+	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/instances-values.yaml | $(KUBECONFORM)
 	test/chart/validation.sh $(CHART)
 	$(KUBECONFORM) deploy/argocd/application.yaml
 

@@ -1,11 +1,11 @@
-{{- $selector := include "gcp-in-k8s.selector" (dict "Release" .Release "component" "controller") }}
+{{- $selector := include "cloud-in-k8s.selector" (dict "Release" .Release "component" "controller") }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Release.Name }}-controller
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "gcp-in-k8s.labels" . | nindent 4 }}
+    {{- include "cloud-in-k8s.labels" . | nindent 4 }}
     app.kubernetes.io/component: controller
 spec:
   replicas: {{ .Values.controller.replicas }}
@@ -18,25 +18,25 @@ spec:
         {{- $selector | nindent 8 }}
       annotations:
         # A change of configuration restarts the pods, which read it once.
-        checksum/config: {{ include "gcp-in-k8s.config" . | sha256sum }}
+        checksum/config: {{ include "cloud-in-k8s.config" . | sha256sum }}
     spec:
       serviceAccountName: {{ .Release.Name }}-controller
       automountServiceAccountToken: true
-      {{- include "gcp-in-k8s.podSecurity" . | nindent 6 }}
+      {{- include "cloud-in-k8s.podSecurity" . | nindent 6 }}
       containers:
         - name: controller
-          image: {{ include "gcp-in-k8s.image" . }}
+          image: {{ include "cloud-in-k8s.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - controller
             - --health-address=:8081
-            - --config=/etc/gcp-in-k8s/config.json
+            - --config=/etc/cloud-in-k8s/config.json
             {{- if and .Values.computeBackend.enabled .Values.networkBackend.enabled }}
             - --project-grant={{ .Release.Name }}-instance-workloads={{ .Release.Name }}-controller
             - --project-grant={{ .Release.Name }}-instance-console={{ .Release.Name }}-gateway
             {{- end }}
           env:
-            {{- include "gcp-in-k8s.namespaceEnv" . | nindent 12 }}
+            {{- include "cloud-in-k8s.namespaceEnv" . | nindent 12 }}
           ports:
             - name: health
               containerPort: 8081
@@ -50,8 +50,8 @@ spec:
               port: health
           resources:
             {{- toYaml .Values.controller.resources | nindent 12 }}
-          {{- include "gcp-in-k8s.containerSecurity" . | nindent 10 }}
+          {{- include "cloud-in-k8s.containerSecurity" . | nindent 10 }}
           volumeMounts:
-            {{- include "gcp-in-k8s.configVolumeMount" . | nindent 12 }}
+            {{- include "cloud-in-k8s.configVolumeMount" . | nindent 12 }}
       volumes:
-        {{- include "gcp-in-k8s.configVolume" . | nindent 8 }}
+        {{- include "cloud-in-k8s.configVolume" . | nindent 8 }}

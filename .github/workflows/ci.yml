@@ -56,7 +56,7 @@ jobs:
     name: gcloud and Terraform against kind
     runs-on: ubuntu-latest
     env:
-      NAMESPACE: gcp-in-k8s
+      NAMESPACE: cloud-in-k8s
       GATEWAY_URL: http://127.0.0.1:8080
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,7 +79,7 @@ jobs:
           kubectl label namespace "${NAMESPACE}" pod-security.kubernetes.io/enforce=restricted
       - name: Install the chart
         run: |
-          helm install gcp-in-k8s deploy/chart/gcp-in-k8s \
+          helm install cloud-in-k8s deploy/chart/cloud-in-k8s \
             --namespace "${NAMESPACE}" \
             --set image.repository="${IMAGE}" \
             --set image.tag="${GITHUB_SHA}" \
@@ -88,9 +88,9 @@ jobs:
             --wait --timeout 5m
       - name: Run the end-to-end suite
         run: |
-          kubectl -n "${NAMESPACE}" get secret gcp-in-k8s-admin-key -o jsonpath='{.data.key\.json}' \
+          kubectl -n "${NAMESPACE}" get secret cloud-in-k8s-admin-key -o jsonpath='{.data.key\.json}' \
             | base64 --decode > "${RUNNER_TEMP}/admin.json"
-          kubectl -n "${NAMESPACE}" port-forward service/gcp-in-k8s-gateway 8080:80 > /dev/null &
+          kubectl -n "${NAMESPACE}" port-forward service/cloud-in-k8s-gateway 8080:80 > /dev/null &
           timeout 60 bash -c 'until curl --silent --fail "${GATEWAY_URL}/readyz" > /dev/null; do sleep 1; done'
           export GATEWAY_LOG_CMD="kubectl -n ${NAMESPACE} logs --selector app.kubernetes.io/component=gateway --tail=-1"
           make e2e GATEWAY_URL="${GATEWAY_URL}" ADMIN_KEY_FILE="${RUNNER_TEMP}/admin.json"
@@ -105,35 +105,35 @@ jobs:
           gcloud auth activate-service-account --key-file="${RUNNER_TEMP}/admin.json"
           gcloud projects create upgrade-check --no-enable-cloud-apis
           gcloud iam service-accounts create survivor --project=upgrade-check
-          before="$(kubectl -n "${NAMESPACE}" get secret gcp-in-k8s-admin-key -o jsonpath='{.metadata.uid}')"
+          before="$(kubectl -n "${NAMESPACE}" get secret cloud-in-k8s-admin-key -o jsonpath='{.metadata.uid}')"
 
-          helm upgrade gcp-in-k8s deploy/chart/gcp-in-k8s --namespace "${NAMESPACE}" --reuse-values --wait --timeout 5m
+          helm upgrade cloud-in-k8s deploy/chart/cloud-in-k8s --namespace "${NAMESPACE}" --reuse-values --wait --timeout 5m
           # The same chart changes no pod: restart them, so that the state is read back by new processes.
           kubectl -n "${NAMESPACE}" rollout restart deployment
-          kubectl -n "${NAMESPACE}" rollout status deployment/gcp-in-k8s-gateway --timeout 120s
-          kubectl -n "${NAMESPACE}" rollout status deployment/gcp-in-k8s-controller --timeout 120s
+          kubectl -n "${NAMESPACE}" rollout status deployment/cloud-in-k8s-gateway --timeout 120s
+          kubectl -n "${NAMESPACE}" rollout status deployment/cloud-in-k8s-controller --timeout 120s
           pkill -f 'kubectl.*port-forward' || true
-          kubectl -n "${NAMESPACE}" port-forward service/gcp-in-k8s-gateway 8080:80 > /dev/null &
+          kubectl -n "${NAMESPACE}" port-forward service/cloud-in-k8s-gateway 8080:80 > /dev/null &
           timeout 60 bash -c 'until curl --silent --fail "${GATEWAY_URL}/readyz" > /dev/null; do sleep 1; done'
 
           test "$(gcloud projects describe upgrade-check --format='value(lifecycleState)')" = ACTIVE
           test "$(gcloud iam service-accounts describe "${SURVIVOR}" --format='value(email)')" = "${SURVIVOR}"
-          after="$(kubectl -n "${NAMESPACE}" get secret gcp-in-k8s-admin-key -o jsonpath='{.metadata.uid}')"
+          after="$(kubectl -n "${NAMESPACE}" get secret cloud-in-k8s-admin-key -o jsonpath='{.metadata.uid}')"
           test "${before}" = "${after}"
-          test "$(kubectl get iamserviceaccountkeys -n gcp-platform-system -o name | wc -l)" -eq 1
+          test "$(kubectl get iamserviceaccountkeys -n cloud-platform-system -o name | wc -l)" -eq 1
       - name: Diagnostics
         if: failure()
         run: |
           kubectl get pods,jobs --all-namespaces
           kubectl -n "${NAMESPACE}" describe pods
-          kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=gcp-in-k8s --tail=200 --prefix
+          kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=cloud-in-k8s --tail=200 --prefix
 
   network:
     name: networks, firewall rules and NAT on Kube-OVN
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      NAMESPACE: gcp-in-k8s
+      NAMESPACE: cloud-in-k8s
       GATEWAY_URL: http://127.0.0.1:8080
       # The versions the mirrored types and the CRDs under test/crds were taken from.
       KUBE_OVN_VERSION: v1.17.2
@@ -218,7 +218,7 @@ jobs:
           echo "EXTERNAL_CIDR=${cidr}" >> "${GITHUB_ENV}"
       - name: Install the chart with the network backend
         run: |
-          helm install gcp-in-k8s deploy/chart/gcp-in-k8s \
+          helm install cloud-in-k8s deploy/chart/cloud-in-k8s \
             --namespace "${NAMESPACE}" --create-namespace \
             --set image.repository="${IMAGE}" \
             --set image.tag="${GITHUB_SHA}" \
@@ -230,9 +230,9 @@ jobs:
             --wait --timeout 5m
       - name: Run the dataplane suite
         run: |
-          kubectl -n "${NAMESPACE}" get secret gcp-in-k8s-admin-key -o jsonpath='{.data.key\.json}' \
+          kubectl -n "${NAMESPACE}" get secret cloud-in-k8s-admin-key -o jsonpath='{.data.key\.json}' \
             | base64 --decode > "${RUNNER_TEMP}/admin.json"
-          kubectl -n "${NAMESPACE}" port-forward service/gcp-in-k8s-gateway 8080:80 > /dev/null &
+          kubectl -n "${NAMESPACE}" port-forward service/cloud-in-k8s-gateway 8080:80 > /dev/null &
           timeout 60 bash -c 'until curl --silent --fail "${GATEWAY_URL}/readyz" > /dev/null; do sleep 1; done'
           export E2E_PROBE_IMAGE="${PROBE_IMAGE}"
           export E2E_OUTSIDE_ADDRESS="${OUTSIDE_ADDRESS}"
@@ -254,7 +254,7 @@ jobs:
           kubectl -n kube-system logs deployment/kube-ovn-controller --tail=200 || true
           kubectl get computenetworks,computesubnetworks,computefirewalls,computerouters --all-namespaces --output yaml || true
           kubectl get vpcs.kubeovn.io,subnets.kubeovn.io,security-groups.kubeovn.io,vpc-nat-gateways.kubeovn.io,iptables-eips.kubeovn.io,iptables-snat-rules.kubeovn.io --output yaml || true
-          kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=gcp-in-k8s --tail=300 --prefix || true
+          kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=cloud-in-k8s --tail=300 --prefix || true
           kubectl describe pods --all-namespaces --selector '!app.kubernetes.io/name' | tail -n 300 || true
 
   storage:
@@ -262,7 +262,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      NAMESPACE: gcp-in-k8s
+      NAMESPACE: cloud-in-k8s
       GATEWAY_URL: http://127.0.0.1:8080
       # The version the mirrored type and the CRD under test/crds were taken from.
       CDI_VERSION: v1.67.0
@@ -304,7 +304,7 @@ jobs:
           kubectl wait cdi cdi --for=condition=Available --timeout=10m
       - name: Install the chart with the compute backend
         run: |
-          helm install gcp-in-k8s deploy/chart/gcp-in-k8s \
+          helm install cloud-in-k8s deploy/chart/cloud-in-k8s \
             --namespace "${NAMESPACE}" \
             --values test/e2e/storage/values.yaml \
             --set image.repository="${IMAGE}" \
@@ -314,9 +314,9 @@ jobs:
             --wait --timeout 5m
       - name: Run the storage suite
         run: |
-          kubectl -n "${NAMESPACE}" get secret gcp-in-k8s-admin-key -o jsonpath='{.data.key\.json}' \
+          kubectl -n "${NAMESPACE}" get secret cloud-in-k8s-admin-key -o jsonpath='{.data.key\.json}' \
             | base64 --decode > "${RUNNER_TEMP}/admin.json"
-          kubectl -n "${NAMESPACE}" port-forward service/gcp-in-k8s-gateway 8080:80 > /dev/null &
+          kubectl -n "${NAMESPACE}" port-forward service/cloud-in-k8s-gateway 8080:80 > /dev/null &
           timeout 60 bash -c 'until curl --silent --fail "${GATEWAY_URL}/readyz" > /dev/null; do sleep 1; done'
           make e2e-storage GATEWAY_URL="${GATEWAY_URL}" ADMIN_KEY_FILE="${RUNNER_TEMP}/admin.json"
       - name: Run the end-to-end suite with the compute backend
@@ -334,7 +334,7 @@ jobs:
           kubectl get computedisks,datavolumes,persistentvolumeclaims --all-namespaces --output yaml || true
           kubectl get persistentvolumes --output wide || true
           kubectl -n cdi logs deployment/cdi-deployment --tail=200 || true
-          kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=gcp-in-k8s --tail=300 --prefix || true
+          kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=cloud-in-k8s --tail=300 --prefix || true
           kubectl describe pods --all-namespaces --selector '!app.kubernetes.io/name' | tail -n 300 || true
 
   instances:
@@ -342,7 +342,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      NAMESPACE: gcp-in-k8s
+      NAMESPACE: cloud-in-k8s
       GATEWAY_URL: http://127.0.0.1:8080
       # The versions the mirrored types and the CRDs under test/crds were taken from.
       KUBE_OVN_VERSION: v1.17.2
@@ -470,7 +470,7 @@ jobs:
           kubectl --namespace kubevirt wait kubevirt kubevirt --for=condition=Available --timeout=15m
       - name: Install the chart with both backends
         run: |
-          helm install gcp-in-k8s deploy/chart/gcp-in-k8s \
+          helm install cloud-in-k8s deploy/chart/cloud-in-k8s \
             --namespace "${NAMESPACE}" --create-namespace \
             --values test/e2e/instances/values.yaml \
             --set image.repository="${IMAGE}" \
@@ -483,9 +483,9 @@ jobs:
             --wait --timeout 5m
       - name: Run the instances suite
         run: |
-          kubectl -n "${NAMESPACE}" get secret gcp-in-k8s-admin-key -o jsonpath='{.data.key\.json}' \
+          kubectl -n "${NAMESPACE}" get secret cloud-in-k8s-admin-key -o jsonpath='{.data.key\.json}' \
             | base64 --decode > "${RUNNER_TEMP}/admin.json"
-          kubectl -n "${NAMESPACE}" port-forward service/gcp-in-k8s-gateway 8080:80 > /dev/null &
+          kubectl -n "${NAMESPACE}" port-forward service/cloud-in-k8s-gateway 8080:80 > /dev/null &
           timeout 60 bash -c 'until curl --silent --fail "${GATEWAY_URL}/readyz" > /dev/null; do sleep 1; done'
           export E2E_PROBE_IMAGE="${PROBE_IMAGE}"
           export E2E_OUTSIDE_ADDRESS="${OUTSIDE_ADDRESS}"
@@ -515,7 +515,7 @@ jobs:
           kubectl -n kubevirt logs --selector kubevirt.io=virt-handler --tail=200 --prefix || true
           kubectl -n kube-system logs deployment/kube-ovn-controller --tail=200 || true
           kubectl -n kube-system logs daemonset/kube-ovn-cni --all-containers --tail=80 || true
-          kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=gcp-in-k8s --tail=300 --prefix || true
+          kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=cloud-in-k8s --tail=300 --prefix || true
           kubectl describe pods --all-namespaces --selector '!app.kubernetes.io/name' | tail -n 300 || true
 
   publish:

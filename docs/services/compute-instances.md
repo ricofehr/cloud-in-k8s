@@ -137,14 +137,14 @@ An instance has no metadata server. Three metadata keys are handed to the guest 
 | Interface | an interface of the virtual machine on the attachment of its subnetwork, in the security group of its network and in those of its tags |
 | Serial port | the log of the `guest-console-log` container of the pod that runs the machine |
 
-The virtual machine and the Secret are named `gcp-<12 hex digits>` after the unique id of the
-instance, never after its name, and are labelled `gcpk8s.dev/project-id` and
-`gcpk8s.dev/owner-uid`. The platform never adopts an object it did not create: if the name is
+The virtual machine and the Secret are named `cloud-<12 hex digits>` after the unique id of the
+instance, never after its name, and are labelled `cloudk8s.dev/project-id` and
+`cloudk8s.dev/owner-uid`. The platform never adopts an object it did not create: if the name is
 taken, the operation ends with an error.
 
 ```sh
-kubectl -n gcp-<project> get computeinstances
-kubectl -n gcp-<project> get virtualmachines,virtualmachineinstances
+kubectl -n cloud-<project> get computeinstances
+kubectl -n cloud-<project> get virtualmachines,virtualmachineinstances
 ```
 
 ## Differences from Google Cloud

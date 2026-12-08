@@ -5,7 +5,7 @@ The gateway serves a subset of the Google **Cloud Resource Manager v1** REST API
 project IAM resources call.
 
 A project is the unit that owns every other resource. Each one maps to a dedicated Kubernetes
-namespace, `gcp-<projectId>`, labelled `gcpk8s.dev/project-id`.
+namespace, `cloud-<projectId>`, labelled `cloudk8s.dev/project-id`.
 
 ## Supported methods
 
@@ -34,7 +34,7 @@ caller that created a project becomes its owner.
 - **Deletion is immediate and final.** There is no 30-day recovery period and `undelete`
   answers `501 UNIMPLEMENTED`. A project shows `DELETE_REQUESTED` while its namespace is being
   removed, then disappears. Credentials of its service accounts stop working at once.
-- **A project whose namespace is taken fails.** If a namespace `gcp-<projectId>` already exists
+- **A project whose namespace is taken fails.** If a namespace `cloud-<projectId>` already exists
   and is not the project's, the creation operation ends with an error; delete the project and
   pick another id. The id that would map to the platform's own namespace is reserved.
 - **The system project `platform-system` cannot be deleted.**

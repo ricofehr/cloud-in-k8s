@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
 )
 
 // State is the lifecycle state of a project, named as in the Resource Manager v1 API.

@@ -12,7 +12,7 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/application/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/iam"
 )
 
 const (

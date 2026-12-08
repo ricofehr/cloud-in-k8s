@@ -11,7 +11,7 @@ const (
 	boothookHeader = "#cloud-boothook"
 	// userDataBoundary separates the parts of a multipart user data document. It holds
 	// characters base64 never produces, and callers' parts are sent encoded.
-	userDataBoundary = "==gcp-in-k8s-user-data=="
+	userDataBoundary = "==cloud-in-k8s-user-data=="
 	base64LineLength = 76
 	defaultShebang   = "#!/bin/bash"
 )
@@ -59,7 +59,7 @@ func encodeLines(content string) string {
 const guestSetup = boothookHeader + `
 #!/bin/sh
 # Written by the platform from the metadata of the instance, and applied at every boot.
-state=/var/lib/gcp-in-k8s
+state=/var/lib/cloud-in-k8s
 startup=/var/lib/cloud/scripts/per-boot/startup-script
 mkdir -p "$state" /var/lib/cloud/scripts/per-boot
 
@@ -72,8 +72,8 @@ authorize() {
   chmod 700 "$home/.ssh"
   chmod 600 "$home/.ssh/authorized_keys"
   chown -R "$login:" "$home/.ssh"
-  printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$login" >"/etc/sudoers.d/90-gcp-in-k8s-$login"
-  chmod 440 "/etc/sudoers.d/90-gcp-in-k8s-$login"
+  printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$login" >"/etc/sudoers.d/90-cloud-in-k8s-$login"
+  chmod 440 "/etc/sudoers.d/90-cloud-in-k8s-$login"
   echo "$login" >>"$state/logins"
 }
 
@@ -81,7 +81,7 @@ if [ -f "$state/logins" ]; then
   while read -r login; do
     home="$(getent passwd "$login" | cut -d: -f6)"
     [ -f "$home/.ssh/authorized_keys" ] && : >"$home/.ssh/authorized_keys"
-    rm -f "/etc/sudoers.d/90-gcp-in-k8s-$login"
+    rm -f "/etc/sudoers.d/90-cloud-in-k8s-$login"
   done <"$state/logins"
 fi
 : >"$state/logins"

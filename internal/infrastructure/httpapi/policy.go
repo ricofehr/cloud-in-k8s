@@ -3,7 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
 )
 
 // Policy is the JSON form of an IAM policy, shared by every service that exposes one.

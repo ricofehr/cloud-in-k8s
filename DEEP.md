@@ -1,4 +1,4 @@
-# gcp-in-k8s in depth
+# cloud-in-k8s in depth
 
 This document explains the platform from three angles: **what it serves** (each Google service,
 what is implemented and its REST paths), **how it is designed**, and **how the code implements
@@ -47,7 +47,7 @@ Status of the Google services the platform aims at:
 ### 1.1 Resource Manager
 
 A project is the unit that owns every other resource. Creating one creates a `Project` custom
-resource; the controller gives it a namespace `gcp-<projectId>`, a random 12-digit project
+resource; the controller gives it a namespace `cloud-<projectId>`, a random 12-digit project
 number and an initial IAM policy that makes its creator owner. Creation is a long-running
 operation. Deletion is immediate and final: the namespace goes, and everything in it with it.
 Details and differences: [docs/services/resource-manager.md](docs/services/resource-manager.md).
@@ -330,7 +330,7 @@ Nothing is emulated: a network is a real isolated network, a project a real name
  |   authenticate -> service handler -> use case (authorize) ->   |
  |   store                                                        |
  +----------------------------------------------------------------+
-              |  custom resources of group gcpk8s.dev (the only datastore)
+              |  custom resources of group cloudk8s.dev (the only datastore)
               v
  +----------------------------------------------------------------+
  | controller (one leader)                                        |
@@ -564,7 +564,7 @@ only when both are, the last two confined to project namespaces. See
 ### 3.1 Map
 
 ```
-cmd/gcp-in-k8s/                 main: the gateway, controller and bootstrap commands
+cmd/cloud-in-k8s/                 main: the gateway, controller and bootstrap commands
 internal/domain/
   apierror/                     the canonical error model (status, HTTP code, reason)
   operation/                    operation names and how state is derived from a target
@@ -592,7 +592,7 @@ internal/infrastructure/
   kube/kubetest/                test API server, and simulators of the two backends and of KubeVirt
   token/                        signing and verifying tokens, generating keys
 internal/wiring/                assembles the gateway, the manager and the bootstrap
-deploy/chart/gcp-in-k8s/        Helm chart
+deploy/chart/cloud-in-k8s/        Helm chart
 test/e2e/                       the suite run with the real gcloud and Terraform
 test/e2e/network/               packet-level checks with probe pods
 test/e2e/storage/               content checks of images and disks with pods reading volumes
@@ -742,7 +742,7 @@ its namespace at once, and the finalizers sort out the order.
 `Unavailable`), use cases assembled and handlers registered under their service names. The
 controller manager is built in `kube/controller.NewManager`, which registers the reconcilers of
 a backend only when it is enabled, the instance reconciler only when both are, and refuses to
-start when what is enabled needs kinds the cluster lacks. `cmd/gcp-in-k8s/main.go` parses flags and the configuration
+start when what is enabled needs kinds the cluster lacks. `cmd/cloud-in-k8s/main.go` parses flags and the configuration
 file and calls one of the two.
 
 ### 3.7 Adding a service

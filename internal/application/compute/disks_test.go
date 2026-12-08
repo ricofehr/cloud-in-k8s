@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
 )
 
 const (
@@ -139,7 +139,7 @@ func TestDiskLifecycle(t *testing.T) {
 	if running := must(f.GetOperation(ctx, viewer, project, domain.ScopeZones, zone, ref.Encode())); running.State.Done {
 		t.Error("the insert operation is done before the disk is provisioned")
 	}
-	f.disks.Reconcile(project, zone, "data-1", func(d *domain.Disk) { d.Volume = "gcp-0123456789ab" })
+	f.disks.Reconcile(project, zone, "data-1", func(d *domain.Disk) { d.Volume = "cloud-0123456789ab" })
 	done := must(f.GetOperation(ctx, viewer, project, domain.ScopeZones, zone, ref.Encode()))
 	if !done.State.Done || done.Collection != domain.Disks || done.Region != zone || done.Name != "data-1" {
 		t.Errorf("finished insert operation: %+v", done)
@@ -252,7 +252,7 @@ func TestResizeDisk(t *testing.T) {
 	expandable := disk("data-1")
 	expandable.Type, expandable.SizeGB = "pd-ssd", 10
 	must(f.InsertDisk(ctx, owner, expandable, ""))
-	f.disks.Reconcile(project, zone, "data-1", func(d *domain.Disk) { d.Volume = "gcp-0123456789ab" })
+	f.disks.Reconcile(project, zone, "data-1", func(d *domain.Disk) { d.Volume = "cloud-0123456789ab" })
 
 	change := must(f.ResizeDisk(ctx, storageAdmin, project, zone, "data-1", 20))
 	if running := must(f.GetOperation(ctx, owner, project, domain.ScopeZones, zone, change.Encode())); running.State.Done {

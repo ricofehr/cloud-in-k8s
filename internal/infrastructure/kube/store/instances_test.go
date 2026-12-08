@@ -13,12 +13,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/domain/apierror"
-	domain "github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubevirt"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
+	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubevirt"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
 )
 
 func TestInstanceStore(t *testing.T) {
@@ -129,17 +129,17 @@ func TestInstanceStore(t *testing.T) {
 					Rng:        &kubevirt.Rng{}, LogSerialConsole: &logConsole,
 				},
 			},
-			Networks: []kubevirt.Network{{Name: "nic0", Multus: &kubevirt.MultusNetwork{NetworkName: namespaceName + "/gcp-attachment"}}},
+			Networks: []kubevirt.Network{{Name: "nic0", Multus: &kubevirt.MultusNetwork{NetworkName: namespaceName + "/cloud-attachment"}}},
 			Volumes: []kubevirt.Volume{
-				{Name: "disk-0", PersistentVolumeClaim: &kubevirt.ClaimSource{ClaimName: "gcp-boot"}},
-				{Name: "disk-1", PersistentVolumeClaim: &kubevirt.ClaimSource{ClaimName: "gcp-data", Hotpluggable: true}},
-				{Name: "cloudinit", CloudInitNoCloud: &kubevirt.CloudInitNoCloud{UserDataSecretRef: &corev1.LocalObjectReference{Name: "gcp-userdata"}}},
+				{Name: "disk-0", PersistentVolumeClaim: &kubevirt.ClaimSource{ClaimName: "cloud-boot"}},
+				{Name: "disk-1", PersistentVolumeClaim: &kubevirt.ClaimSource{ClaimName: "cloud-data", Hotpluggable: true}},
+				{Name: "cloudinit", CloudInitNoCloud: &kubevirt.CloudInitNoCloud{UserDataSecretRef: &corev1.LocalObjectReference{Name: "cloud-userdata"}}},
 			},
 			DNSPolicy: corev1.DNSNone, DNSConfig: &corev1.PodDNSConfig{Nameservers: []string{"192.0.2.53"}},
 			TerminationGracePeriodSeconds: &grace,
 		}
 		machine := &kubevirt.VirtualMachine{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespaceName, Name: "gcp-machine"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespaceName, Name: "cloud-machine"},
 			Spec: kubevirt.VirtualMachineSpec{
 				RunStrategy: kubevirt.RunStrategyAlways,
 				Template: &kubevirt.Template{
@@ -167,7 +167,7 @@ func TestInstanceStore(t *testing.T) {
 		}
 
 		instance := &kubevirt.VirtualMachineInstance{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespaceName, Name: "gcp-machine"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespaceName, Name: "cloud-machine"},
 			Spec:       spec,
 			Status: kubevirt.VirtualMachineInstanceStatus{
 				Phase: kubevirt.PhaseRunning,

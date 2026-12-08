@@ -18,21 +18,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 )
 
 const (
 	// computeFinalizer keeps a Compute resource until the backend objects made for it are gone.
-	computeFinalizer = "gcpk8s.dev/compute"
+	computeFinalizer = "cloudk8s.dev/compute"
 
 	// Backend objects are cluster-scoped, so they cannot be owned through owner references:
 	// these labels and annotations tie each one to the resource it was made for.
 	ownerUIDLabel            = v1alpha1.OwnerUIDLabel
-	ownerKindLabel           = "gcpk8s.dev/owner-kind"
-	ownerNamespaceAnnotation = "gcpk8s.dev/owner-namespace"
-	ownerNameAnnotation      = "gcpk8s.dev/owner-name"
+	ownerKindLabel           = "cloudk8s.dev/owner-kind"
+	ownerNamespaceAnnotation = "cloudk8s.dev/owner-namespace"
+	ownerNameAnnotation      = "cloudk8s.dev/owner-name"
 
-	backendPrefix     = "gcp-"
+	backendPrefix     = "cloud-"
 	backendNameDigits = 12
 	suffixDigits      = 8
 

@@ -11,9 +11,9 @@ import (
 
 const (
 	// SigningKeySecret holds the key that signs platform access tokens.
-	SigningKeySecret = "gcp-in-k8s-signing-key"
+	SigningKeySecret = "cloud-in-k8s-signing-key"
 	// AdminKeySecret holds the key file of the bootstrap administrator.
-	AdminKeySecret = "gcp-in-k8s-admin-key"
+	AdminKeySecret = "cloud-in-k8s-admin-key"
 
 	signingKeyField = "signing-key.pem"
 	adminKeyField   = "key.json"

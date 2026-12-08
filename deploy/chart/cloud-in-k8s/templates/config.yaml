@@ -4,6 +4,6 @@ metadata:
   name: {{ .Release.Name }}-config
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "gcp-in-k8s.labels" . | nindent 4 }}
+    {{- include "cloud-in-k8s.labels" . | nindent 4 }}
 data:
-  config.json: {{ include "gcp-in-k8s.config" . | quote }}
+  config.json: {{ include "cloud-in-k8s.config" . | quote }}
