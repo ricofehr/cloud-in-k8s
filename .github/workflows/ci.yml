@@ -367,6 +367,9 @@ jobs:
           kind create cluster --wait 120s
           kind load docker-image "${IMAGE}:${GITHUB_SHA}"
           kubectl label node --all kube-ovn/role=master
+          # The node is small and this job packs four operators on it: what they ask of its
+          # processors is trimmed here and below, or the pods of the suite find none left.
+          kubectl --namespace kube-system scale deployment coredns --replicas=1
       - name: Install Kube-OVN in non-primary mode, then Multus
         run: |
           git clone --quiet --depth 1 --branch "${KUBE_OVN_VERSION}" https://github.com/kubeovn/kube-ovn "${RUNNER_TEMP}/kube-ovn"
@@ -380,6 +383,7 @@ jobs:
               --expression 's|memory: "50Mi"|memory: "512Mi"|' > "${RUNNER_TEMP}/multus.yml"
           grep --quiet "multus-cni:${MULTUS_VERSION}-thick" "${RUNNER_TEMP}/multus.yml"
           kubectl apply --filename "${RUNNER_TEMP}/multus.yml"
+          kubectl --namespace kube-system set resources daemonset kube-multus-ds --requests=cpu=10m
           kubectl --namespace kube-system rollout status daemonset/kube-multus-ds --timeout 5m
       - name: Create the external network and a server outside the cluster
         run: |
@@ -450,6 +454,9 @@ jobs:
           # applied only once the API server has established it.
           kubectl wait customresourcedefinition cdis.cdi.kubevirt.io --for=condition=Established --timeout=2m
           kubectl apply --filename "${RUNNER_TEMP}/cdi-cr.yaml"
+          # The pods CDI runs to import and copy a volume ask for a tenth of a core each by default.
+          kubectl patch cdi cdi --type merge --patch \
+            '{"spec":{"config":{"podResourceRequirements":{"requests":{"cpu":"10m"}}}}}'
           # KubeVirt's own definition is too large for the annotation a client-side apply keeps.
           kubectl apply --server-side --filename "${RUNNER_TEMP}/kubevirt-operator.yaml"
           kubectl wait customresourcedefinition kubevirts.kubevirt.io --for=condition=Established --timeout=2m
@@ -488,6 +495,7 @@ jobs:
         run: |
           # Every command is best effort: a failure early in the job leaves some kinds undefined.
           kubectl get nodes --output wide || true
+          kubectl describe nodes || true
           ls -l /dev/kvm || true
           kubectl get pods --all-namespaces --output wide || true
           kubectl get events --all-namespaces --sort-by=.lastTimestamp | tail -n 120 || true
