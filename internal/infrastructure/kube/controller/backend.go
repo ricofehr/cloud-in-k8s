@@ -27,7 +27,7 @@ const (
 
 	// Backend objects are cluster-scoped, so they cannot be owned through owner references:
 	// these labels and annotations tie each one to the resource it was made for.
-	ownerUIDLabel            = "gcpk8s.dev/owner-uid"
+	ownerUIDLabel            = v1alpha1.OwnerUIDLabel
 	ownerKindLabel           = "gcpk8s.dev/owner-kind"
 	ownerNamespaceAnnotation = "gcpk8s.dev/owner-namespace"
 	ownerNameAnnotation      = "gcpk8s.dev/owner-name"
@@ -42,6 +42,9 @@ const (
 	// failureRecheck is how long a reconciler waits before trying again something the backend
 	// refused: what failed may be put right outside the resource.
 	failureRecheck = 30 * time.Second
+	// rightsGrace is how long a new instance waits for the rights of the controller in its
+	// project namespace: far longer than an API server takes to learn of a binding.
+	rightsGrace = time.Minute
 )
 
 // errBackendConflict reports that the name of a backend object is taken by an object the
@@ -74,7 +77,13 @@ func ownerSelector(owner client.Object) client.MatchingLabels {
 // replaced: the Go types mirror only part of each kind, and the backend writes fields of its own
 // into these objects.
 func ensure(ctx context.Context, kubeClient client.Client, owner, object client.Object, mutate func()) error {
-	err := kubeClient.Get(ctx, client.ObjectKeyFromObject(object), object)
+	return ensureFrom(ctx, kubeClient, kubeClient, owner, object, mutate)
+}
+
+// ensureFrom is ensure for a kind read through another reader than the client that writes it:
+// the cluster itself, for a kind the reconcilers keep no cache of.
+func ensureFrom(ctx context.Context, reader client.Reader, kubeClient client.Client, owner, object client.Object, mutate func()) error {
+	err := reader.Get(ctx, client.ObjectKeyFromObject(object), object)
 	if apierrors.IsNotFound(err) {
 		markOwned(owner, object)
 		mutate()
@@ -96,20 +105,33 @@ func ensure(ctx context.Context, kubeClient client.Client, owner, object client.
 	return kubeClient.Patch(ctx, object, client.MergeFrom(before))
 }
 
+// ownerMarks returns the labels and the annotations that tie a backend object to the resource
+// it is made for.
+func ownerMarks(owner client.Object) (labels, annotations map[string]string) {
+	project, _ := v1alpha1.ProjectOfNamespace(owner.GetNamespace())
+	labels = map[string]string{v1alpha1.ProjectIDLabel: project, ownerUIDLabel: string(owner.GetUID()), ownerKindLabel: ownerKind(owner)}
+	annotations = map[string]string{ownerNamespaceAnnotation: owner.GetNamespace(), ownerNameAnnotation: owner.GetName()}
+	return labels, annotations
+}
+
 // markOwned ties a backend object to the resource it is made for.
 func markOwned(owner, object client.Object) {
+	ownerLabels, ownerAnnotations := ownerMarks(owner)
 	labels := object.GetLabels()
 	if labels == nil {
 		labels = map[string]string{}
 	}
-	project, _ := v1alpha1.ProjectOfNamespace(owner.GetNamespace())
-	labels[v1alpha1.ProjectIDLabel], labels[ownerUIDLabel], labels[ownerKindLabel] = project, string(owner.GetUID()), ownerKind(owner)
+	for key, value := range ownerLabels {
+		labels[key] = value
+	}
 	object.SetLabels(labels)
 	annotations := object.GetAnnotations()
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
-	annotations[ownerNamespaceAnnotation], annotations[ownerNameAnnotation] = owner.GetNamespace(), owner.GetName()
+	for key, value := range ownerAnnotations {
+		annotations[key] = value
+	}
 	object.SetAnnotations(annotations)
 }
 

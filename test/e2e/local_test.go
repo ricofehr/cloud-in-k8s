@@ -2,7 +2,7 @@
 
 // Package e2e runs the end-to-end suite without a cluster: the gateway and the controllers run
 // in this process against a local test API server, with simulated network and compute
-// backends, and run.sh drives them with the real gcloud and Terraform. Run it with
+// backends and a simulated KubeVirt, and run.sh drives them with the real gcloud and Terraform. Run it with
 // `make e2e-local`.
 package e2e
 
@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/ricofehr/gcp-in-k8s/internal/domain/compute"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/httpapi"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/kubetest"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/store"
@@ -57,6 +58,9 @@ func TestWithRealClients(t *testing.T) {
 	if computeBackend {
 		options = append(options, kubetest.WithComputeBackend())
 	}
+	if networkBackend && computeBackend {
+		options = append(options, kubetest.WithMachines())
+	}
 	env := kubetest.Start(t, options...)
 	topology := kubetest.Topology(networkBackend)
 	if networkBackend {
@@ -66,6 +70,9 @@ func TestWithRealClients(t *testing.T) {
 		env.StartVolumeSimulator(t)
 		topology.Catalog = kubetest.Catalog()
 	}
+	if topology.InstancesServed() {
+		env.StartMachineSimulator(t)
+	}
 	env.StartControllers(t, topology)
 	go finalizeNamespaces(ctx, env)
 
@@ -74,7 +81,9 @@ func TestWithRealClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	gatewayURL := "http://" + listener.Addr().String()
-	config := wiring.Config{ExternalURL: gatewayURL, Namespace: kubetest.PlatformNamespace, Topology: topology}
+	config := wiring.Config{
+		ExternalURL: gatewayURL, Namespace: kubetest.PlatformNamespace, Topology: topology, Console: simulatedConsole{},
+	}
 	handler, err := wiring.NewGateway(ctx, env.Client, config)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +117,18 @@ func TestWithRealClients(t *testing.T) {
 	for _, call := range undescribedCalls(t, logPath) {
 		t.Errorf("the clients made a call the gateway served and the API description does not list: %s", call)
 	}
+}
+
+// simulatedConsole stands for the serial port of the guests the simulated cluster never boots.
+type simulatedConsole struct{}
+
+func (simulatedConsole) Output(_ context.Context, instance compute.Instance, start int64) (string, int64, error) {
+	output := ""
+	if instance.Status() == compute.InstanceRunning {
+		output = "simulated boot of " + instance.Name + "\n"
+	}
+	begin := min(start, int64(len(output)))
+	return output[begin:], int64(len(output)), nil
 }
 
 // undescribedCalls returns the API calls the gateway served during the suite that match no

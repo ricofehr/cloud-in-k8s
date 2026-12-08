@@ -31,6 +31,10 @@ spec:
             - controller
             - --health-address=:8081
             - --config=/etc/gcp-in-k8s/config.json
+            {{- if and .Values.computeBackend.enabled .Values.networkBackend.enabled }}
+            - --project-grant={{ .Release.Name }}-instance-workloads={{ .Release.Name }}-controller
+            - --project-grant={{ .Release.Name }}-instance-console={{ .Release.Name }}-gateway
+            {{- end }}
           env:
             {{- include "gcp-in-k8s.namespaceEnv" . | nindent 12 }}
           ports:

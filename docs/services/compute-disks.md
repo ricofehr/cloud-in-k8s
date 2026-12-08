@@ -2,7 +2,8 @@
 
 The gateway serves, under `/compute/`, the parts of the Google **Compute Engine v1** REST API an
 instance is built from: public images and their families, machine types, disk types and
-persistent disks. Instances themselves are not served yet.
+persistent disks. Instances themselves are described in
+[compute-instances.md](compute-instances.md).
 
 All of them need the **compute backend** (CDI, see [install.md](../install.md#compute-backend));
 without it those calls answer `501 UNIMPLEMENTED`.
@@ -79,7 +80,7 @@ The volume of a disk is named `gcp-<12 hex digits>` after the unique id of the d
 its name, and is labelled `gcpk8s.dev/project-id` and `gcpk8s.dev/owner-uid`. A disk created
 again under the same name gets a volume of its own. The platform never adopts a volume it did
 not create: if the name is taken, the operation ends with an error. The claim that holds the
-content of a disk is published in its status, which is what instances will mount:
+content of a disk is published in its status, which is what an instance mounts:
 
 ```sh
 kubectl -n gcp-<project> get computedisk <zone>.<name> -o jsonpath='{.status.volume}'
@@ -125,5 +126,6 @@ kubectl -n gcp-<project> get computedisk <zone>.<name> -o jsonpath='{.status.vol
 - The content of a disk is in place when its insert operation is done. On a StorageClass that
   ties a volume to a node, the disk is tied to a node from then on.
 - Disks have no IAM policy of their own: access is decided by the roles held on the project.
-- `users` is empty until instances exist.
+- `users` lists the one instance a disk is attached to: a disk serves one instance at a time,
+  and cannot be deleted while it does.
 - Zones are names: a disk "of a zone" is a volume of the one cluster.

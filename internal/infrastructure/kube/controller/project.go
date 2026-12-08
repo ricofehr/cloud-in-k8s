@@ -8,15 +8,22 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	ctrlbuilder "sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
@@ -38,14 +45,50 @@ type ProjectReconciler struct {
 	Client client.Client
 	// APIReader reads straight from the API server, bypassing the cache.
 	APIReader client.Reader
+	// Grants are the rights bound in each project namespace; none on an installation that
+	// serves no instance.
+	Grants []RoleGrant
 }
 
-// SetupWithManager registers the reconciler.
+// RoleGrant gives a service account of the platform a ClusterRole inside project namespaces
+// only: the installation binds that role nowhere, and the controller binds it in each project
+// namespace it creates. This is how the platform holds, there and nowhere else, rights that
+// would be the keys to the cluster if held on all of it.
+type RoleGrant struct {
+	// Role names the ClusterRole.
+	Role string
+	// ServiceAccount is the name of the service account, and Namespace where it lives.
+	ServiceAccount string
+	Namespace      string
+}
+
+// SetupWithManager registers the reconciler. Where it binds rights in project namespaces, a
+// binding that is removed there brings its project back to be given it again.
 func (r *ProjectReconciler) SetupWithManager(manager ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(manager).
+	builder := ctrl.NewControllerManagedBy(manager).
 		For(&v1alpha1.Project{}).
-		Owns(&corev1.Namespace{}).
-		Complete(r)
+		Owns(&corev1.Namespace{})
+	if len(r.Grants) > 0 {
+		removed := predicate.Funcs{
+			CreateFunc:  func(event.CreateEvent) bool { return false },
+			UpdateFunc:  func(event.UpdateEvent) bool { return false },
+			GenericFunc: func(event.GenericEvent) bool { return false },
+		}
+		builder = builder.Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.projectOfBinding), ctrlbuilder.WithPredicates(removed))
+	}
+	return builder.Complete(r)
+}
+
+// projectOfBinding maps a binding the reconciler made to the project it made it for. The label
+// alone is not trusted, which anyone who binds roles in a namespace of their own can set: the
+// binding must be one of the grants, in the namespace of the project it names.
+func (r *ProjectReconciler) projectOfBinding(_ context.Context, binding client.Object) []reconcile.Request {
+	project := binding.GetLabels()[v1alpha1.ProjectIDLabel]
+	granted := slices.ContainsFunc(r.Grants, func(grant RoleGrant) bool { return grant.Role == binding.GetName() })
+	if project == "" || !granted || binding.GetNamespace() != v1alpha1.ProjectNamespace(project) {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: project}}}
 }
 
 // Reconcile drives one Project towards its desired state.
@@ -66,6 +109,9 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, request ctrl.Request)
 		if errors.Is(err, errNamespaceConflict) {
 			return ctrl.Result{}, r.markFailed(ctx, project, err)
 		}
+		return ctrl.Result{}, err
+	}
+	if err := r.ensureGrants(ctx, project); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.ensurePolicy(ctx, project); err != nil {
@@ -119,6 +165,32 @@ func (r *ProjectReconciler) ensureNamespace(ctx context.Context, project *v1alph
 	if !metav1.IsControlledBy(existing, project) {
 		return fmt.Errorf("%w: namespace %s already exists and does not belong to project %s",
 			errNamespaceConflict, existing.Name, project.Name)
+	}
+	return nil
+}
+
+// ensureGrants binds, in the namespace of a project, the rights the platform needs there to run
+// instances. A project is ready only once they are in place.
+func (r *ProjectReconciler) ensureGrants(ctx context.Context, project *v1alpha1.Project) error {
+	for _, grant := range r.Grants {
+		binding := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: v1alpha1.ProjectNamespace(project.Name), Name: grant.Role,
+				Labels: map[string]string{v1alpha1.ProjectIDLabel: project.Name},
+			},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: grant.Role},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: grant.ServiceAccount, Namespace: grant.Namespace}},
+		}
+		err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(binding), &rbacv1.RoleBinding{})
+		if err == nil {
+			continue
+		}
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		if err := r.Client.Create(ctx, binding); client.IgnoreAlreadyExists(err) != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -57,6 +57,31 @@ func NewDiskStore() *ComputeStore[compute.Disk] {
 	}
 }
 
+// NewInstanceStore returns an empty store of instances.
+func NewInstanceStore() *ComputeStore[compute.Instance] {
+	return &ComputeStore[compute.Instance]{
+		Meta: func(n *compute.Instance) *compute.Meta { return &n.Meta }, Region: func(n compute.Instance) string { return n.Zone }, Label: "instance",
+	}
+}
+
+// SerialOutputs holds, by instance name, what instances wrote to their serial port; a running
+// instance that is not listed wrote nothing.
+type SerialOutputs map[string]string
+
+// serialChunk bounds what one call returns, as the real console does with a larger bound.
+const serialChunk = 1024
+
+// Output implements the serial console port of the Compute use cases.
+func (s SerialOutputs) Output(_ context.Context, instance compute.Instance, start int64) (string, int64, error) {
+	output := ""
+	if instance.Status() == compute.InstanceRunning {
+		output = s[instance.Name]
+	}
+	begin := min(start, int64(len(output)))
+	end := min(begin+serialChunk, int64(len(output)))
+	return output[begin:end], end, nil
+}
+
 // ImageStatuses reports the state of the import of images: ready, unless listed otherwise by
 // image name.
 type ImageStatuses map[string]string

@@ -27,6 +27,9 @@ var (
 	stranger = principal("stranger", 5)
 
 	storageAdmin = principal("storage-admin", 6)
+
+	instanceAdmin = principal("instance-admin", 7)
+	networkUser   = principal("network-user", 8)
 )
 
 func principal(name string, number int) auth.Principal {
@@ -43,7 +46,9 @@ type fixture struct {
 	firewalls   *apptest.ComputeStore[domain.Firewall]
 	routers     *apptest.ComputeStore[domain.Router]
 	disks       *apptest.ComputeStore[domain.Disk]
+	instances   *apptest.ComputeStore[domain.Instance]
 	images      apptest.ImageStatuses
+	serial      apptest.SerialOutputs
 }
 
 func newFixture() *fixture {
@@ -51,7 +56,8 @@ func newFixture() *fixture {
 	policy := domainiam.Policy{MemberIDs: map[string]string{}}
 	for role, caller := range map[string]auth.Principal{
 		"roles/owner": owner, "roles/viewer": viewer, "roles/compute.networkAdmin": netAdmin, "roles/compute.securityAdmin": secAdmin,
-		"roles/compute.storageAdmin": storageAdmin,
+		"roles/compute.storageAdmin": storageAdmin, "roles/compute.instanceAdmin.v1": instanceAdmin,
+		"roles/compute.networkUser": networkUser,
 	} {
 		member := domainiam.ServiceAccountMember(caller.Email)
 		policy.Bindings = append(policy.Bindings, domainiam.Binding{Role: role, Members: []string{member}})
@@ -62,6 +68,7 @@ func newFixture() *fixture {
 		networks: apptest.NewNetworkStore(), subnetworks: apptest.NewSubnetworkStore(),
 		firewalls: apptest.NewFirewallStore(), routers: apptest.NewRouterStore(),
 		disks: apptest.NewDiskStore(), images: apptest.ImageStatuses{},
+		instances: apptest.NewInstanceStore(), serial: apptest.SerialOutputs{},
 	}
 	nextID := uint64(1000)
 	f.Service = &compute.Service{
@@ -71,10 +78,11 @@ func newFixture() *fixture {
 				{Name: "europe-west1", Zones: []string{"europe-west1-b"}, AutoSubnetRange: netip.MustParsePrefix("10.132.0.0/20")},
 			},
 			ReservedRanges: []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16")},
+			NetworkBackend: true,
 			Catalog:        testCatalog(),
 		},
 		Networks: f.networks, Subnetworks: f.subnetworks, Firewalls: f.firewalls, Routers: f.routers,
-		Disks: f.disks, Images: f.images,
+		Disks: f.disks, Images: f.images, Instances: f.instances, Serial: f.serial,
 		Authorizer: &iam.Authorizer{Policies: memory.Policies},
 		NewID:      func() (uint64, error) { nextID++; return nextID, nil },
 	}

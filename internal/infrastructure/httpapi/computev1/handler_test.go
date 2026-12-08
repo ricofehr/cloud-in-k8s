@@ -40,7 +40,9 @@ type harness struct {
 	firewalls   *apptest.ComputeStore[domain.Firewall]
 	routers     *apptest.ComputeStore[domain.Router]
 	disks       *apptest.ComputeStore[domain.Disk]
+	instances   *apptest.ComputeStore[domain.Instance]
 	images      apptest.ImageStatuses
+	serial      apptest.SerialOutputs
 }
 
 func newHarness(t *testing.T) *harness {
@@ -57,6 +59,7 @@ func newHarness(t *testing.T) *harness {
 		t: t, networks: apptest.NewNetworkStore(), subnetworks: apptest.NewSubnetworkStore(),
 		firewalls: apptest.NewFirewallStore(), routers: apptest.NewRouterStore(),
 		disks: apptest.NewDiskStore(), images: apptest.ImageStatuses{},
+		instances: apptest.NewInstanceStore(), serial: apptest.SerialOutputs{},
 	}
 	nextID := uint64(5000)
 	h.handler = &computev1.Handler{
@@ -66,10 +69,11 @@ func newHarness(t *testing.T) *harness {
 				Regions: []domain.Region{
 					{Name: "us-central1", Zones: []string{"us-central1-a"}, AutoSubnetRange: netip.MustParsePrefix("10.128.0.0/20")},
 				},
-				Catalog: testCatalog(),
+				NetworkBackend: true,
+				Catalog:        testCatalog(),
 			},
 			Networks: h.networks, Subnetworks: h.subnetworks, Firewalls: h.firewalls, Routers: h.routers,
-			Disks: h.disks, Images: h.images,
+			Disks: h.disks, Images: h.images, Instances: h.instances, Serial: h.serial,
 			Authorizer: &iam.Authorizer{Policies: memory.Policies},
 			NewID:      func() (uint64, error) { nextID++; return nextID, nil },
 		},
@@ -157,8 +161,9 @@ func (h *harness) subnetwork(name, network, cidr string) {
 func TestRoutingAndPermissions(t *testing.T) {
 	h := newHarness(t)
 	for _, path := range []string{
-		"/v2/projects/demo-project/regions", "/v1/demo-project/regions", project, project + "/global/instances",
-		project + "/regions/us-central1/networks", project + "/global/subnetworks", project + "/zones/us-central1-a/instances",
+		"/v2/projects/demo-project/regions", "/v1/demo-project/regions", project + "/global/instances",
+		project + "/regions/us-central1/networks", project + "/global/subnetworks", project + "/zones/us-central1-a/instanceGroups",
+		project + "/regions/us-central1/instances", project + "/zones/us-central1-a/instances/vm-1/unknownRead",
 		project + "/global/networks/net-a/unknownAction", project + "/global/networks:custom",
 	} {
 		h.wantError("GET "+path, h.call(owner, http.MethodGet, path, ""), http.StatusNotFound, "notFound")

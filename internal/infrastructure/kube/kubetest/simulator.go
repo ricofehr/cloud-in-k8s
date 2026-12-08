@@ -35,6 +35,15 @@ func ComputeTopology() compute.Topology {
 	return topology
 }
 
+// InstanceTopology returns the topology tests of instances run with: one region, both backends
+// and the test catalogue.
+func InstanceTopology() compute.Topology {
+	topology := Topology(true)
+	topology.Catalog = Catalog()
+	topology.DNSServers = []netip.Addr{netip.MustParseAddr("192.0.2.53")}
+	return topology
+}
+
 // Topology returns the topology tests run with: one region, and a network backend when asked.
 func Topology(networkBackend bool) compute.Topology {
 	topology := compute.Topology{

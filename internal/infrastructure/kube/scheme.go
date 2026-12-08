@@ -7,6 +7,7 @@ import (
 
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/cdi"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubeovn"
+	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/kubevirt"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/nad"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 )
@@ -21,5 +22,6 @@ func NewScheme() *runtime.Scheme {
 	_ = kubeovn.AddToScheme(scheme)
 	_ = nad.AddToScheme(scheme)
 	_ = cdi.AddToScheme(scheme)
+	_ = kubevirt.AddToScheme(scheme)
 	return scheme
 }

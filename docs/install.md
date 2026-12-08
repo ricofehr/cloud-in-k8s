@@ -37,7 +37,8 @@ controller, a bootstrap Job and a ConfigMap holding the installation's configura
 | `bootstrap.enabled` | `true` | Create the platform administrator after install. |
 | `compute.regions` | `us-central1` with zone `us-central1-a` and `autoSubnetCidr` `10.128.0.0/20` | Regions and zones the Compute API exposes. They are names: every zone is this cluster. A zone is named `<region>-<suffix>`; `autoSubnetCidr` is the range an auto mode network gets in the region. |
 | `compute.reservedRanges` | `[]` | Ranges no subnetwork may overlap. Required with the network backend. |
-| `compute.quotas` | 15 networks, 100 subnetworks, 200 firewall rules, 10 routers, 100 disks, 500 GB of disks in total | How many resources of each kind one project may hold. |
+| `compute.quotas` | 15 networks, 100 subnetworks, 200 firewall rules, 10 routers, 100 disks, 500 GB of disks in total, 20 instances, 24 vCPUs | How many resources of each kind one project may hold. |
+| `compute.dnsServers` | `1.1.1.1`, `8.8.8.8` | DNS servers handed to instances, as IPv4 addresses. Instances sit outside the cluster network and cannot use the cluster's own DNS. |
 | `compute.maxDiskSizeGb` | `100` | Largest size of one disk, in GB. |
 | `compute.machineTypes` | `e2-micro`, `e2-small`, `f1-micro`, `g1-small` | Machine types the Compute API offers: name, vCPUs, memory. |
 | `compute.diskTypes` | `pd-standard` on the default StorageClass, not expandable | Disk types the Compute API offers, each with the StorageClass that backs it and whether that class can grow a volume. |
@@ -49,8 +50,8 @@ controller, a bootstrap Job and a ConfigMap holding the installation's configura
 The chart refuses to render a configuration with no region, a region or zone listed twice, an
 invalid or overlapping range, or the network backend enabled without reserved ranges. It also
 refuses an image without a checksum or whose URL is not HTTPS, an image, machine type or disk
-type listed twice, a disk type that names no `storageClass`, and the compute backend enabled
-without a disk type or without a machine type.
+type listed twice, a disk type that names no `storageClass`, the compute backend enabled
+without a disk type or without a machine type, and a DNS server that is not an IPv4 address.
 
 `gateway.externalURL` must not change after the first key file is handed out: existing key
 files would point at the old token endpoint.
@@ -151,7 +152,7 @@ disk types and disks. To serve them, the cluster must run, before `computeBacken
 set:
 
 - **CDI**, the Containerized Data Importer of KubeVirt. The platform is tested against CDI
-  `v1.67.0`. KubeVirt itself is not needed until instances are served.
+  `v1.67.0`. KubeVirt itself is needed only for [instances](#instances).
 - **A StorageClass for each disk type** of `compute.diskTypes`. An empty `storageClass` means the
   default class of the cluster.
 
@@ -208,13 +209,59 @@ otherwise it copies the whole image for every disk, which is fine for a few GB a
 
 **Node-local storage.** Volumes are filled when the disk is created, not when a pod first uses
 it. On a StorageClass that binds a volume to a node, such as a local-path provisioner, a disk is
-therefore tied to a node before any instance exists, and the instance will have to run there.
+therefore tied to a node before any instance exists, and the instance has to run there.
 
 **Disabling the backend again.** Delete the disks of every project first. With the backend off
 nothing releases them, and their projects could no longer be deleted.
 
 What the API does and how it differs from Google Cloud is in
 [services/compute-disks.md](services/compute-disks.md).
+
+## Instances
+
+Instances are served when **both backends** are enabled: an instance boots from a disk and sits
+on a subnetwork. With one backend only, instance calls answer `501 UNIMPLEMENTED` and name the
+backend that is missing. Besides what the two backends need, the cluster must run:
+
+- **KubeVirt**. The platform is tested against KubeVirt `v1.10.0`.
+- Its **`DeclarativeHotplugVolumes` feature gate**, through which disks are attached to and
+  detached from running instances. It is beta in that version; do not also enable the older
+  `HotplugVolumes` gate, which takes precedence over it.
+- **Kubernetes 1.30 or later**, for the admission policy that keeps the controller's rights
+  inside project namespaces (see [What runs with which rights](#what-runs-with-which-rights)).
+- **Hardware virtualisation** on the nodes that run instances. Without it KubeVirt can emulate
+  the processor (`developerConfiguration.useEmulation`), which is far too slow for anything but
+  tests.
+
+```sh
+kubectl -n kubevirt patch kubevirt kubevirt --type merge --patch \
+  '{"spec":{"configuration":{"developerConfiguration":{"featureGates":["DeclarativeHotplugVolumes"]}}}}'
+```
+
+Once both backends are enabled, **the controller refuses to start on a cluster without
+KubeVirt**, and its log names the missing kinds. An installation that already has both backends
+must therefore get KubeVirt before it is upgraded to a release that serves instances.
+
+**Subnetworks serve DHCP.** From this release on, every subnetwork hands its workloads their
+address, its gateway and the servers of `compute.dnsServers`, including the subnetworks that
+existed before the upgrade. Set `compute.dnsServers` to resolvers your instances can reach:
+they sit on their VPC network, and reach outside it only through Cloud NAT.
+
+**Project namespaces run virtual machine pods.** KubeVirt runs each instance in a pod of its
+project namespace. Those pods need more than the `restricted` Pod Security Standard allows; the
+platform sets no Pod Security label on project namespaces, so a cluster that enforces
+`restricted` by default must exempt the `gcp-*` namespaces as KubeVirt documents.
+
+**Sizing.** An instance asks its node for all the memory of its machine type, plus what
+KubeVirt adds for the machine itself, and for a tenth of a core per vCPU when its machine type
+is shared-core. `compute.quotas.instances` and `compute.quotas.cpus` bound what one project can
+take.
+
+**Disabling a backend again.** Delete the instances of every project first, then what the
+backend you disable serves.
+
+What the API does and how it differs from Google Cloud is in
+[services/compute-instances.md](services/compute-instances.md).
 
 ## Using it
 
@@ -226,12 +273,34 @@ and renders them at `/swagger`; [DEEP.md](../DEEP.md) explains how the platform 
 
 | Component | Cluster access |
 |---|---|
-| gateway | reads and writes the platform's custom resources in every namespace (the networking ones only with the network backend, disks only with the compute backend); creates and reads its signing-key Secret. With the compute backend: reads the DataVolumes of the platform namespace, to tell whether each image is imported |
-| controller | reads Projects; creates and deletes namespaces (it only deletes a namespace it owns); creates each project's initial IAM policy. With the network backend: reads the networking resources, and creates, updates and deletes Kube-OVN objects and Multus attachments (it only changes those it made). With the compute backend: reads disks; creates, patches and deletes CDI DataVolumes (only those it made) in the platform namespace and in project namespaces; reads and patches claims, to grow a disk; may use the volumes of the platform namespace as the source of a copy |
+| gateway | reads and writes the platform's custom resources in every namespace (the networking ones only with the network backend, disks only with the compute backend, instances only with both); creates and reads its signing-key Secret. With the compute backend: reads the DataVolumes of the platform namespace, to tell whether each image is imported. With both backends: **in project namespaces only**, reads the log of pods, which is where the serial port of an instance is read |
+| controller | reads Projects; creates and deletes namespaces (it only deletes a namespace it owns); creates each project's initial IAM policy. With the network backend: reads the networking resources, and creates, updates and deletes Kube-OVN objects and Multus attachments (it only changes those it made). With the compute backend: reads disks; creates, patches and deletes CDI DataVolumes (only those it made) in the platform namespace and in project namespaces; reads and patches claims, to grow a disk; may use the volumes of the platform namespace as the source of a copy. With both backends: reads instances and deletes the disks an instance takes with it; creates, patches and deletes KubeVirt virtual machines (only those it made) and deletes their running instance, to reset one; lists and watches pods, of which it only follows those that run an instance; **in project namespaces only**, patches pods and reads, creates, patches and deletes Secrets by name |
 | bootstrap | creates the system project, the administrator account, its key and the admin Secret |
 
-All pods run as non-root with a read-only root filesystem and satisfy the `restricted` Pod
-Security Standard.
+All pods of the platform run as non-root with a read-only root filesystem and satisfy the
+`restricted` Pod Security Standard.
+
+**Rights that come with instances.** The controller keeps the cloud-init configuration of each
+instance in a Secret of its project namespace, and writes one annotation, the security groups,
+on the pod that runs it; the gateway reads the serial port of an instance from the log of that
+pod. Held on the whole cluster, rights on Secrets, on pods and on their logs would be the keys
+to it, so the platform holds them **in project namespaces only**: the chart defines them in two
+roles it binds nowhere, one for the controller and one for the gateway, the controller binds
+them in each project namespace it creates, and a `ValidatingAdmissionPolicy` of the chart
+refuses any other binding it would make: another role, another account, another namespace. The
+controller can neither list nor watch Secrets, and can neither create nor delete a pod; the
+gateway cannot list pods, and reads the log of the one pod the controller names on the
+instance. This needs Kubernetes 1.30 or later. If the controller's binding is removed from a
+project namespace, creating an instance there fails with the refusal of the cluster as its
+cause, and deleting one fails in the controller's log, until the binding is back. Without the
+gateway's binding, only the serial port of the instances of that project cannot be read. The
+controller watches the bindings it made, and makes again one that is removed; one that is
+changed in place it leaves as it is. Removing a binding therefore does not withdraw the rights
+of the platform from a project: deleting the project does, and removes everything made for it.
+
+One right does span the cluster, read-only: the controller lists and watches pods, of which it
+keeps those that run an instance. An installation with one backend, or none, holds none of the
+rights above.
 
 ## Uninstall
 
@@ -248,22 +317,23 @@ release or the Application does not delete them. To remove everything:
 kubectl delete projects.gcpk8s.dev --all        # removes every gcp-* namespace
 kubectl delete crd projects.gcpk8s.dev iamserviceaccounts.gcpk8s.dev \
   iamserviceaccountkeys.gcpk8s.dev iampolicies.gcpk8s.dev computenetworks.gcpk8s.dev \
-  computesubnetworks.gcpk8s.dev computefirewalls.gcpk8s.dev computerouters.gcpk8s.dev
+  computesubnetworks.gcpk8s.dev computefirewalls.gcpk8s.dev computerouters.gcpk8s.dev \
+  computedisks.gcpk8s.dev computeinstances.gcpk8s.dev
 kubectl delete namespace gcp-in-k8s
 ```
 
 Delete the projects **before** uninstalling the chart: the controller is what removes their
-namespaces and, with the network backend, what they hold in Kube-OVN.
+namespaces and what they hold in Kube-OVN, CDI and KubeVirt.
 
 ## Prerequisites for the services to come
 
-This release provides projects, IAM, authentication, networking, images and disks. The next services rely on
+This release provides projects, IAM, authentication, networking, images, disks and instances. The next services rely on
 operators that the cluster must already run; installing them is the job of whatever provisions
 the cluster, not of this chart:
 
 | Service | Needs |
 |---|---|
-| Compute Engine instances | KubeVirt, next to the CDI the compute backend already needs, and hardware virtualization on the worker nodes |
+| External addresses of instances | nothing more: the external network Cloud NAT already uses |
 | Cloud SQL | CloudNativePG |
 | Pub/Sub | NATS with JetStream |
 | Load balancers | a `LoadBalancer` implementation (for example Cilium LB-IPAM with L2 announcements) and Gateway API |

@@ -2,8 +2,8 @@
 #
 # End-to-end check of a gcp-in-k8s gateway with the real Google tooling: gcloud and Terraform
 # create a project, service accounts, keys and IAM bindings, then networks, subnetworks,
-# firewall rules and a router with Cloud NAT, then disks from the public images; denied calls
-# are asserted, and everything is torn down.
+# firewall rules and a router with Cloud NAT, then disks from the public images, then instances
+# on those networks and disks; denied calls are asserted, and everything is torn down.
 #
 # Usage: run.sh <gateway-url> <admin-key-file>
 #
@@ -22,6 +22,10 @@
 #                        A disk type the installation declares expandable. When set, the suite
 #                        grows a disk of that type; it always checks that a disk of type
 #                        pd-standard is resized or refused as the installation declares.
+#   E2E_MACHINE_TYPE     Machine type of the instances the suite creates (default: e2-micro).
+#
+# Instances need both backends: with both, the suite creates, changes, stops, starts and deletes
+# instances; with one only, it checks that instance calls name the backend that is missing.
 
 set -euo pipefail
 
@@ -32,6 +36,12 @@ readonly COMPUTE_BACKEND="${E2E_COMPUTE_BACKEND:-false}"
 readonly IMAGE_PROJECT="${E2E_IMAGE_PROJECT:-debian-cloud}"
 readonly IMAGE_FAMILY="${E2E_IMAGE_FAMILY:-debian-12}"
 readonly EXPANDABLE_DISK_TYPE="${E2E_EXPANDABLE_DISK_TYPE:-}"
+readonly MACHINE_TYPE="${E2E_MACHINE_TYPE:-e2-micro}"
+INSTANCES=false
+if [[ "${NETWORK_BACKEND}" == "true" && "${COMPUTE_BACKEND}" == "true" ]]; then
+  INSTANCES=true
+fi
+readonly INSTANCES
 
 err() {
   echo "e2e: $*" >&2
@@ -272,6 +282,150 @@ remove_storage() {
 }
 
 #######################################
+# Describes a field of an instance.
+# Globals:
+#   ZONE
+# Arguments:
+#   Project, instance, gcloud format expression.
+#######################################
+instance_field() {
+  gcloud compute instances describe "$2" --project="$1" --zone="${ZONE}" --format="value($3)"
+}
+
+#######################################
+# With one backend only, instance calls are refused and name the backend that is missing.
+# Globals:
+#   ZONE, COMPUTE_BACKEND
+# Arguments:
+#   Project.
+#######################################
+check_instances_unsupported() {
+  local project="$1" output missing="compute"
+  # Without either backend, the answer names the compute one.
+  if [[ "${COMPUTE_BACKEND}" == "true" ]]; then
+    missing="network"
+  fi
+  step "gcloud: instances are answered as not supported"
+  # gcloud lists nothing, without a word, when a list is refused: an instance is asked for instead.
+  if output="$(gcloud compute instances describe e2e-vm --project="${project}" --zone="${ZONE}" 2>&1)"; then
+    fail "an instance was read on an installation without both backends"
+  fi
+  grep -q "no ${missing} backend" <<<"${output}" || fail "expected the missing ${missing} backend to be named, got: ${output}"
+}
+
+#######################################
+# Instances on the subnetwork and with the disks the earlier checks created, with gcloud.
+# Globals:
+#   ZONE, IMAGE_PROJECT, IMAGE_FAMILY, MACHINE_TYPE, WORK_DIR
+# Arguments:
+#   Project, key file of its owner.
+#######################################
+check_instances() {
+  local project="$1" owner_key="$2" address output
+
+  step "gcloud: an instance from an image family"
+  gcloud compute instances create e2e-vm --project="${project}" --zone="${ZONE}" --machine-type="${MACHINE_TYPE}" \
+    --subnet=e2e-sub --image-family="${IMAGE_FAMILY}" --image-project="${IMAGE_PROJECT}" \
+    --tags=web --labels=purpose=e2e --metadata=startup-script='echo e2e-startup-marker' --description="End to end"
+  [[ "$(instance_field "${project}" e2e-vm status)" == "RUNNING" ]] || fail "the instance is not RUNNING"
+  address="$(instance_field "${project}" e2e-vm 'networkInterfaces[0].networkIP')"
+  [[ "${address}" == 10.10.0.* ]] || fail "the instance has address '${address}', outside its subnetwork"
+  [[ "$(instance_field "${project}" e2e-vm 'machineType.basename()')" == "${MACHINE_TYPE}" ]] ||
+    fail "the instance does not name its machine type"
+  [[ -z "$(instance_field "${project}" e2e-vm 'networkInterfaces[0].accessConfigs[0].natIP')" ]] ||
+    fail "the instance reports an external address, which this platform does not give yet"
+  grep -qx e2e-vm <<<"$(gcloud compute instances list --project="${project}" --format='value(name)')" ||
+    fail "the instance is missing from the list"
+  [[ "$(disk_field "${project}" e2e-vm 'users[0].basename()')" == "e2e-vm" ]] ||
+    fail "the boot disk does not list its instance among its users"
+  if gcloud compute disks delete e2e-vm --project="${project}" --zone="${ZONE}" >/dev/null 2>&1; then
+    fail "the boot disk of an instance was deleted"
+  fi
+
+  step "gcloud: tags, metadata and labels"
+  gcloud compute instances add-tags e2e-vm --project="${project}" --zone="${ZONE}" --tags=db
+  gcloud compute instances remove-tags e2e-vm --project="${project}" --zone="${ZONE}" --tags=web
+  [[ "$(instance_field "${project}" e2e-vm 'tags.items')" == "db" ]] || fail "the tags of the instance were not updated"
+  gcloud compute instances add-metadata e2e-vm --project="${project}" --zone="${ZONE}" --metadata=team=compute
+  output="$(instance_field "${project}" e2e-vm 'metadata.items')"
+  if ! grep -q compute <<<"${output}" || ! grep -q e2e-startup-marker <<<"${output}"; then
+    fail "the metadata of the instance was not updated, or lost a key: ${output}"
+  fi
+  gcloud compute instances add-labels e2e-vm --project="${project}" --zone="${ZONE}" --labels=team=compute
+  [[ "$(instance_field "${project}" e2e-vm labels.team)" == "compute" && "$(instance_field "${project}" e2e-vm labels.purpose)" == "e2e" ]] ||
+    fail "the labels of the instance were not updated"
+  [[ "$(instance_field "${project}" e2e-vm status)" == "RUNNING" ]] || fail "changing its settings stopped the instance"
+
+  step "gcloud: serial port output"
+  gcloud compute instances get-serial-port-output e2e-vm --project="${project}" --zone="${ZONE}" >/dev/null
+
+  step "gcloud: attach and detach a disk"
+  gcloud compute instances attach-disk e2e-vm --project="${project}" --zone="${ZONE}" --disk=e2e-data --device-name=scratch
+  [[ "$(instance_field "${project}" e2e-vm 'disks[1].deviceName')" == "scratch" ]] || fail "the instance does not list the attached disk"
+  [[ "$(disk_field "${project}" e2e-data 'users[0].basename()')" == "e2e-vm" ]] || fail "the attached disk does not list its instance"
+  [[ "$(instance_field "${project}" e2e-vm status)" == "RUNNING" ]] || fail "attaching a disk stopped the instance"
+  if gcloud compute disks delete e2e-data --project="${project}" --zone="${ZONE}" >/dev/null 2>&1; then
+    fail "an attached disk was deleted"
+  fi
+  gcloud compute instances detach-disk e2e-vm --project="${project}" --zone="${ZONE}" --disk=e2e-data
+  [[ -z "$(disk_field "${project}" e2e-data users)" ]] || fail "the detached disk still lists a user"
+
+  step "gcloud: stop, start and reset"
+  gcloud compute instances stop e2e-vm --project="${project}" --zone="${ZONE}"
+  [[ "$(instance_field "${project}" e2e-vm status)" == "TERMINATED" ]] || fail "the stopped instance is not TERMINATED"
+  if gcloud compute instances reset e2e-vm --project="${project}" --zone="${ZONE}" >/dev/null 2>&1; then
+    fail "a stopped instance was reset"
+  fi
+  gcloud compute instances start e2e-vm --project="${project}" --zone="${ZONE}"
+  [[ "$(instance_field "${project}" e2e-vm status)" == "RUNNING" ]] || fail "the started instance is not RUNNING"
+  [[ "$(instance_field "${project}" e2e-vm 'networkInterfaces[0].networkIP')" == "${address}" ]] ||
+    fail "the instance changed address across a stop and a start"
+  gcloud compute instances reset e2e-vm --project="${project}" --zone="${ZONE}"
+  [[ "$(instance_field "${project}" e2e-vm status)" == "RUNNING" ]] || fail "the instance is not RUNNING after a reset"
+
+  step "gcloud: refusals"
+  if output="$(gcloud compute instances create e2e-twin --project="${project}" --zone="${ZONE}" --machine-type="${MACHINE_TYPE}" \
+    --subnet=e2e-sub --image-family="${IMAGE_FAMILY}" --image-project="${IMAGE_PROJECT}" --private-network-ip="${address}" 2>&1)"; then
+    fail "two instances were given the same address"
+  fi
+  if output="$(gcloud compute instances create e2e-twin --project="${project}" --zone="${ZONE}" --machine-type="${MACHINE_TYPE}" \
+    --subnet=e2e-sub --image-family="${IMAGE_FAMILY}" --image-project="${IMAGE_PROJECT}" --min-cpu-platform="Intel Skylake" 2>&1)"; then
+    fail "an instance asking for a minimum CPU platform was created"
+  fi
+  grep -q 'not supported' <<<"${output}" || fail "expected the feature to be named as not supported, got: ${output}"
+  if gcloud compute disks describe e2e-twin --project="${project}" --zone="${ZONE}" >/dev/null 2>&1; then
+    fail "a refused instance left its boot disk behind"
+  fi
+
+  step "gcloud: the instance role"
+  local instance_admin_key="${WORK_DIR}/instance-admin.json"
+  account_with_role "${project}" e2e-vmadmin roles/compute.instanceAdmin.v1 "${instance_admin_key}"
+  activate "${instance_admin_key}"
+  gcloud compute instances add-labels e2e-vm --project="${project}" --zone="${ZONE}" --labels=by=operator
+  expect_denied "an instance administrator creating a firewall rule" \
+    gcloud compute firewall-rules create e2e-intruder --project="${project}" --network=e2e-net --allow=tcp:1
+  activate "${owner_key}"
+}
+
+#######################################
+# Deletes what check_instances created.
+# Globals:
+#   ZONE
+# Arguments:
+#   Project.
+#######################################
+remove_instances() {
+  local project="$1"
+  step "gcloud: delete the instance"
+  gcloud compute instances delete e2e-vm --project="${project}" --zone="${ZONE}"
+  [[ -z "$(gcloud compute instances list --project="${project}" --format='value(name)')" ]] ||
+    fail "instances remain after deletion"
+  if gcloud compute disks describe e2e-vm --project="${project}" --zone="${ZONE}" >/dev/null 2>&1; then
+    fail "the boot disk outlived its instance"
+  fi
+}
+
+#######################################
 # Without a network backend, networking calls are refused as not supported.
 # Arguments:
 #   Project.
@@ -442,6 +596,11 @@ main() {
   else
     check_storage_unsupported "${project}"
   fi
+  if [[ "${INSTANCES}" == "true" ]]; then
+    check_instances "${project}" "${owner_key}"
+  else
+    check_instances_unsupported "${project}"
+  fi
 
   step "terraform: create a viewer account, its key and its bindings as the owner"
   export TF_VAR_gateway_url="${gateway_url}"
@@ -454,6 +613,7 @@ main() {
   export TF_VAR_image_project="${IMAGE_PROJECT}"
   export TF_VAR_image_family="${IMAGE_FAMILY}"
   export TF_VAR_disk_type="${EXPANDABLE_DISK_TYPE:-pd-standard}"
+  export TF_VAR_machine_type="${MACHINE_TYPE}"
   export TF_IN_AUTOMATION=1
   tf init -input=false -no-color >/dev/null
   tf apply -input=false -auto-approve -no-color
@@ -475,6 +635,17 @@ main() {
       [[ "$(disk_field "${project}" tf-boot sizeGb)" == "20" && "$(disk_field "${project}" tf-boot labels.tier)" == "gold" ]] ||
         fail "terraform did not grow and relabel the disk"
     fi
+  fi
+  if [[ "${INSTANCES}" == "true" ]]; then
+    [[ "$(instance_field "${project}" tf-vm status)" == "RUNNING" ]] || fail "terraform's instance is not RUNNING"
+    [[ "$(instance_field "${project}" tf-vm 'disks[1].deviceName')" == "data" ]] || fail "terraform's instance lacks its attached disk"
+    step "terraform: change the tags, the labels and the metadata of an instance in place"
+    tf apply -input=false -auto-approve -no-color -var instance_tag=db
+    expect_empty_plan "the instance was changed" -var instance_tag=db
+    [[ "$(instance_field "${project}" tf-vm 'tags.items')" == "db" && "$(instance_field "${project}" tf-vm labels.tag)" == "db" ]] ||
+      fail "terraform did not change the tags and the labels of the instance"
+    grep -q 'tf-started-db' <<<"$(instance_field "${project}" tf-vm 'metadata.items')" ||
+      fail "terraform did not change the metadata of the instance"
   fi
   tf output -raw viewer_key | base64 --decode >"${viewer_key}"
   local viewer
@@ -500,6 +671,14 @@ main() {
     expect_denied "a viewer resizing a disk" \
       gcloud compute disks resize e2e-data --project="${project}" --zone="${ZONE}" --size=30GB
   fi
+  if [[ "${INSTANCES}" == "true" ]]; then
+    grep -qx e2e-vm <<<"$(gcloud compute instances list --project="${project}" --zones="${ZONE}" --format='value(name)')" ||
+      fail "the viewer cannot list instances"
+    gcloud compute instances get-serial-port-output e2e-vm --project="${project}" --zone="${ZONE}" >/dev/null ||
+      fail "the viewer cannot read the serial port of an instance"
+    expect_denied "a viewer stopping an instance" \
+      gcloud compute instances stop e2e-vm --project="${project}" --zone="${ZONE}"
+  fi
 
   step "gcloud: a deleted key stops working"
   activate "${owner_key}"
@@ -514,6 +693,9 @@ main() {
   step "terraform: destroy"
   activate "${owner_key}"
   tf destroy -input=false -auto-approve -no-color
+  if [[ "${INSTANCES}" == "true" ]]; then
+    remove_instances "${project}"
+  fi
   if [[ "${NETWORK_BACKEND}" == "true" ]]; then
     remove_networking "${project}"
   fi

@@ -35,10 +35,13 @@ type Quotas struct {
 	Disks       int
 	// DiskSizeGB bounds the total size of the disks of a project.
 	DiskSizeGB int
+	Instances  int
+	// CPUs bounds the total of the vCPUs of the instances of a project, stopped ones included.
+	CPUs int
 }
 
 // DefaultQuotas are the quotas of an installation that sets none.
-var DefaultQuotas = Quotas{Networks: 15, Subnetworks: 100, Firewalls: 200, Routers: 10, Disks: 100, DiskSizeGB: 500}
+var DefaultQuotas = Quotas{Networks: 15, Subnetworks: 100, Firewalls: 200, Routers: 10, Disks: 100, DiskSizeGB: 500, Instances: 20, CPUs: 24}
 
 // orDefaults replaces the quotas left at zero by their defaults.
 func (q Quotas) orDefaults() Quotas {
@@ -52,6 +55,7 @@ func (q Quotas) orDefaults() Quotas {
 		Networks: pick(q.Networks, DefaultQuotas.Networks), Subnetworks: pick(q.Subnetworks, DefaultQuotas.Subnetworks),
 		Firewalls: pick(q.Firewalls, DefaultQuotas.Firewalls), Routers: pick(q.Routers, DefaultQuotas.Routers),
 		Disks: pick(q.Disks, DefaultQuotas.Disks), DiskSizeGB: pick(q.DiskSizeGB, DefaultQuotas.DiskSizeGB),
+		Instances: pick(q.Instances, DefaultQuotas.Instances), CPUs: pick(q.CPUs, DefaultQuotas.CPUs),
 	}
 }
 
@@ -77,7 +81,25 @@ type Topology struct {
 	Quotas Quotas
 	// Catalog holds the machine types, disk types and images, and the compute backend switch.
 	Catalog Catalog
+	// DNSServers are the resolvers handed to instances; read them through EffectiveDNSServers.
+	DNSServers []netip.Addr
 }
+
+// DefaultDNSServers are the resolvers of an installation that names none: instances sit outside
+// the cluster network and cannot use the cluster's own.
+var DefaultDNSServers = []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("8.8.8.8")}
+
+// EffectiveDNSServers returns the resolvers handed to instances, default applied.
+func (t Topology) EffectiveDNSServers() []netip.Addr {
+	if len(t.DNSServers) == 0 {
+		return DefaultDNSServers
+	}
+	return t.DNSServers
+}
+
+// InstancesServed reports whether the installation can run instances, which need a disk from
+// the compute backend and an interface from the network backend.
+func (t Topology) InstancesServed() bool { return t.Catalog.Enabled && t.NetworkBackend }
 
 // EffectiveQuotas returns the per-project quotas, defaults applied.
 func (t Topology) EffectiveQuotas() Quotas { return t.Quotas.orDefaults() }
@@ -100,7 +122,12 @@ type topologyFile struct {
 		Routers     int `json:"routers"`
 		Disks       int `json:"disks"`
 		DiskSizeGB  int `json:"totalDiskSizeGb"`
+		Instances   int `json:"instances"`
+		CPUs        int `json:"cpus"`
 	} `json:"quotas"`
+	Compute struct {
+		DNSServers []string `json:"dnsServers"`
+	} `json:"compute"`
 	ComputeBackend struct {
 		Enabled bool `json:"enabled"`
 	} `json:"computeBackend"`
@@ -167,8 +194,16 @@ func ParseTopology(raw []byte) (Topology, error) {
 			Networks: file.Quotas.Networks, Subnetworks: file.Quotas.Subnetworks,
 			Firewalls: file.Quotas.Firewalls, Routers: file.Quotas.Routers,
 			Disks: file.Quotas.Disks, DiskSizeGB: file.Quotas.DiskSizeGB,
+			Instances: file.Quotas.Instances, CPUs: file.Quotas.CPUs,
 		},
 		Catalog: file.catalog(),
+	}
+	for _, raw := range file.Compute.DNSServers {
+		server, err := netip.ParseAddr(raw)
+		if err != nil || !server.Is4() {
+			return Topology{}, fmt.Errorf("compute.dnsServers: %q is not an IPv4 address", raw)
+		}
+		topology.DNSServers = append(topology.DNSServers, server)
 	}
 	for _, region := range file.Regions {
 		autoRange, err := parseConfiguredRange(region.AutoSubnetRange)
@@ -203,7 +238,8 @@ func (t Topology) Validate() error {
 	if t.NetworkBackend && len(t.ReservedRanges) == 0 {
 		return errors.New("with the network backend enabled, reservedRanges must name the ranges of the cluster (pods, services, external network)")
 	}
-	if min(t.Quotas.Networks, t.Quotas.Subnetworks, t.Quotas.Firewalls, t.Quotas.Routers, t.Quotas.Disks, t.Quotas.DiskSizeGB) < 0 {
+	if min(t.Quotas.Networks, t.Quotas.Subnetworks, t.Quotas.Firewalls, t.Quotas.Routers, t.Quotas.Disks, t.Quotas.DiskSizeGB,
+		t.Quotas.Instances, t.Quotas.CPUs) < 0 {
 		return errors.New("a quota cannot be negative")
 	}
 	if err := t.Catalog.Validate(); err != nil {

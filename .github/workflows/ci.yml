@@ -46,7 +46,7 @@ jobs:
       - name: Lint
         run: make lint
       - name: Shell scripts
-        run: shellcheck test/e2e/run.sh test/e2e/network/run.sh test/e2e/storage/run.sh test/chart/validation.sh
+        run: shellcheck test/e2e/run.sh test/e2e/network/run.sh test/e2e/storage/run.sh test/e2e/instances/run.sh test/chart/validation.sh
       - name: Tests
         run: make test
       - name: Chart
@@ -297,6 +297,9 @@ jobs:
           ${CDI_CR_SHA256}  ${RUNNER_TEMP}/cdi-cr.yaml
           EOF
           kubectl apply --filename "${RUNNER_TEMP}/cdi-operator.yaml"
+          # A definition is served a moment after it is created: the resource of its kind is
+          # applied only once the API server has established it.
+          kubectl wait customresourcedefinition cdis.cdi.kubevirt.io --for=condition=Established --timeout=2m
           kubectl apply --filename "${RUNNER_TEMP}/cdi-cr.yaml"
           kubectl wait cdi cdi --for=condition=Available --timeout=10m
       - name: Install the chart with the compute backend
@@ -334,10 +337,191 @@ jobs:
           kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=gcp-in-k8s --tail=300 --prefix || true
           kubectl describe pods --all-namespaces --selector '!app.kubernetes.io/name' | tail -n 300 || true
 
+  instances:
+    name: instances on KubeVirt
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NAMESPACE: gcp-in-k8s
+      GATEWAY_URL: http://127.0.0.1:8080
+      # The versions the mirrored types and the CRDs under test/crds were taken from.
+      KUBE_OVN_VERSION: v1.17.2
+      MULTUS_VERSION: v4.3.2
+      CDI_VERSION: v1.67.0
+      CDI_OPERATOR_SHA256: 9f21aa1a6fca9fa4f4aa57f41e5c762f039bd65645206fbc20f691ff23ae8703
+      CDI_CR_SHA256: a497f90de608c1df26f9ee4095289373f17132d74a2042ca03e00c17c964f8a7
+      KUBEVIRT_VERSION: v1.10.0
+      KUBEVIRT_OPERATOR_SHA256: ad36ebf8aab206c538e1746e9ac295cb7ac473489dc27b99a6225a17915e9bf2
+      KUBEVIRT_CR_SHA256: 43106136dbce3312bdbfdeae612aacafc6c12da518d233f90645b4685d84a2af
+      PROBE_IMAGE: registry.k8s.io/e2e-test-images/agnhost:2.53
+      EXTERNAL_SUBNET: ovn-vpc-external-network
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: docker build -t "${IMAGE}:${GITHUB_SHA}" .
+      - name: Create the cluster and load the image
+        run: |
+          sudo modprobe openvswitch
+          kind create cluster --wait 120s
+          kind load docker-image "${IMAGE}:${GITHUB_SHA}"
+          kubectl label node --all kube-ovn/role=master
+          # The node is small and this job packs four operators on it: what they ask of its
+          # processors is trimmed here and below, or the pods of the suite find none left.
+          kubectl --namespace kube-system scale deployment coredns --replicas=1
+      - name: Install Kube-OVN in non-primary mode, then Multus
+        run: |
+          git clone --quiet --depth 1 --branch "${KUBE_OVN_VERSION}" https://github.com/kubeovn/kube-ovn "${RUNNER_TEMP}/kube-ovn"
+          helm install kube-ovn "${RUNNER_TEMP}/kube-ovn/charts/kube-ovn-v2" --namespace kube-system \
+            --values test/e2e/network/kube-ovn-values.yaml --wait --timeout 10m
+          # The manifest of a Multus release runs a floating image tag under a 50Mi memory limit,
+          # which the daemon exceeds: it is given the image of its own release and more memory.
+          curl --fail --silent --show-error --location \
+            "https://raw.githubusercontent.com/k8snetworkplumbingwg/multus-cni/${MULTUS_VERSION}/deployments/multus-daemonset-thick.yml" |
+            sed --expression "s|multus-cni:snapshot-thick|multus-cni:${MULTUS_VERSION}-thick|" \
+              --expression 's|memory: "50Mi"|memory: "512Mi"|' > "${RUNNER_TEMP}/multus.yml"
+          grep --quiet "multus-cni:${MULTUS_VERSION}-thick" "${RUNNER_TEMP}/multus.yml"
+          kubectl apply --filename "${RUNNER_TEMP}/multus.yml"
+          kubectl --namespace kube-system set resources daemonset kube-multus-ds --requests=cpu=10m
+          kubectl --namespace kube-system rollout status daemonset/kube-multus-ds --timeout 5m
+      - name: Create the external network and a server outside the cluster
+        run: |
+          # As in the network job: the external network is the Docker network of the kind node,
+          # and NAT gateways take addresses from a slice of it Docker does not hand out by itself.
+          read -r cidr gateway < <(docker network inspect kind \
+            --format '{{range .IPAM.Config}}{{.Subnet}} {{.Gateway}}{{"\n"}}{{end}}' | grep --invert-match ':' | head -n 1)
+          [[ "${cidr}" == *.0.0/16 && -n "${gateway}" ]] || { echo "unexpected kind network: ${cidr} ${gateway}" >&2; exit 1; }
+          prefix="${cidr%.0.0/16}"
+          kubectl apply --filename - <<EOF
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: ovn-vpc-nat-gw-config
+            namespace: kube-system
+          data:
+            enable-vpc-nat-gw: "true"
+          ---
+          apiVersion: k8s.cni.cncf.io/v1
+          kind: NetworkAttachmentDefinition
+          metadata:
+            name: ${EXTERNAL_SUBNET}
+            namespace: kube-system
+          spec:
+            config: |
+              {
+                "cniVersion": "0.3.1",
+                "type": "macvlan",
+                "master": "eth0",
+                "mode": "bridge"
+              }
+          ---
+          apiVersion: kubeovn.io/v1
+          kind: Subnet
+          metadata:
+            name: ${EXTERNAL_SUBNET}
+          spec:
+            protocol: IPv4
+            provider: ${EXTERNAL_SUBNET}.kube-system
+            cidrBlock: ${cidr}
+            gateway: ${gateway}
+            excludeIps:
+              - ${prefix}.0.1..${prefix}.199.255
+              - ${prefix}.201.0..${prefix}.255.254
+          EOF
+          docker run --detach --name e2e-outside --network kind "${PROBE_IMAGE}" netexec --http-port=8080
+          outside="$(docker inspect e2e-outside --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}')"
+          echo "OUTSIDE_ADDRESS=${outside}" >> "${GITHUB_ENV}"
+          echo "EXTERNAL_CIDR=${cidr}" >> "${GITHUB_ENV}"
+      - name: Install CDI and KubeVirt
+        run: |
+          # Release assets can be replaced after the fact: the manifests are applied only when
+          # they are the ones this workflow was written against.
+          cdi="https://github.com/kubevirt/containerized-data-importer/releases/download/${CDI_VERSION}"
+          kubevirt="https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}"
+          curl --fail --silent --show-error --location --output "${RUNNER_TEMP}/cdi-operator.yaml" "${cdi}/cdi-operator.yaml"
+          curl --fail --silent --show-error --location --output "${RUNNER_TEMP}/cdi-cr.yaml" "${cdi}/cdi-cr.yaml"
+          curl --fail --silent --show-error --location --output "${RUNNER_TEMP}/kubevirt-operator.yaml" "${kubevirt}/kubevirt-operator.yaml"
+          curl --fail --silent --show-error --location --output "${RUNNER_TEMP}/kubevirt-cr.yaml" "${kubevirt}/kubevirt-cr.yaml"
+          sha256sum --check <<EOF
+          ${CDI_OPERATOR_SHA256}  ${RUNNER_TEMP}/cdi-operator.yaml
+          ${CDI_CR_SHA256}  ${RUNNER_TEMP}/cdi-cr.yaml
+          ${KUBEVIRT_OPERATOR_SHA256}  ${RUNNER_TEMP}/kubevirt-operator.yaml
+          ${KUBEVIRT_CR_SHA256}  ${RUNNER_TEMP}/kubevirt-cr.yaml
+          EOF
+          kubectl apply --filename "${RUNNER_TEMP}/cdi-operator.yaml"
+          # A definition is served a moment after it is created: the resource of its kind is
+          # applied only once the API server has established it.
+          kubectl wait customresourcedefinition cdis.cdi.kubevirt.io --for=condition=Established --timeout=2m
+          kubectl apply --filename "${RUNNER_TEMP}/cdi-cr.yaml"
+          # The pods CDI runs to import and copy a volume ask for a tenth of a core each by default.
+          kubectl patch cdi cdi --type merge --patch \
+            '{"spec":{"config":{"podResourceRequirements":{"requests":{"cpu":"10m"}}}}}'
+          # KubeVirt's own definition is too large for the annotation a client-side apply keeps.
+          kubectl apply --server-side --filename "${RUNNER_TEMP}/kubevirt-operator.yaml"
+          kubectl wait customresourcedefinition kubevirts.kubevirt.io --for=condition=Established --timeout=2m
+          kubectl apply --filename "${RUNNER_TEMP}/kubevirt-cr.yaml"
+          # Volumes are plugged declaratively, which the platform relies on; the processor of
+          # guests is emulated where the runner offers no hardware virtualisation; and one
+          # replica of each component is all a single small node carries.
+          kubectl --namespace kubevirt patch kubevirt kubevirt --type merge --patch \
+            '{"spec":{"infra":{"replicas":1},"configuration":{"developerConfiguration":{"featureGates":["DeclarativeHotplugVolumes"],"useEmulation":true}}}}'
+          kubectl wait cdi cdi --for=condition=Available --timeout=10m
+          kubectl --namespace kubevirt wait kubevirt kubevirt --for=condition=Available --timeout=15m
+      - name: Install the chart with both backends
+        run: |
+          helm install gcp-in-k8s deploy/chart/gcp-in-k8s \
+            --namespace "${NAMESPACE}" --create-namespace \
+            --values test/e2e/instances/values.yaml \
+            --set image.repository="${IMAGE}" \
+            --set image.tag="${GITHUB_SHA}" \
+            --set image.pullPolicy=Never \
+            --set gateway.externalURL="${GATEWAY_URL}" \
+            --set networkBackend.enabled=true \
+            --set networkBackend.externalSubnet="${EXTERNAL_SUBNET}" \
+            --set-json "compute.reservedRanges=[\"10.244.0.0/16\",\"10.96.0.0/12\",\"${EXTERNAL_CIDR}\"]" \
+            --wait --timeout 5m
+      - name: Run the instances suite
+        run: |
+          kubectl -n "${NAMESPACE}" get secret gcp-in-k8s-admin-key -o jsonpath='{.data.key\.json}' \
+            | base64 --decode > "${RUNNER_TEMP}/admin.json"
+          kubectl -n "${NAMESPACE}" port-forward service/gcp-in-k8s-gateway 8080:80 > /dev/null &
+          timeout 60 bash -c 'until curl --silent --fail "${GATEWAY_URL}/readyz" > /dev/null; do sleep 1; done'
+          export E2E_PROBE_IMAGE="${PROBE_IMAGE}"
+          export E2E_OUTSIDE_ADDRESS="${OUTSIDE_ADDRESS}"
+          make e2e-instances GATEWAY_URL="${GATEWAY_URL}" ADMIN_KEY_FILE="${RUNNER_TEMP}/admin.json"
+      - name: Diagnostics
+        if: failure()
+        run: |
+          # Every command is best effort: a failure early in the job leaves some kinds undefined.
+          kubectl get nodes --output wide || true
+          kubectl describe nodes || true
+          ls -l /dev/kvm || true
+          kubectl get pods --all-namespaces --output wide || true
+          kubectl get events --all-namespaces --sort-by=.lastTimestamp | tail -n 120 || true
+          kubectl get kubevirt,cdi --all-namespaces --output wide || true
+          kubectl get computeinstances,computedisks,computesubnetworks,computenetworks --all-namespaces --output yaml || true
+          kubectl get virtualmachines.kubevirt.io,virtualmachineinstances.kubevirt.io --all-namespaces --output yaml || true
+          kubectl get datavolumes.cdi.kubevirt.io,persistentvolumeclaims --all-namespaces --output wide || true
+          kubectl get subnets.kubeovn.io,security-groups.kubeovn.io,vpc-nat-gateways.kubeovn.io,ips.kubeovn.io --output wide || true
+          kubectl get pods --all-namespaces --selector kubevirt.io=virt-launcher --output yaml || true
+          # Logs are read one namespace at a time, and the launchers run in the projects' ones.
+          kubectl get pods --all-namespaces --selector kubevirt.io=virt-launcher \
+            --output jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' \
+            | while read -r namespace pod; do
+              kubectl --namespace "${namespace}" logs "${pod}" --all-containers --tail=200 --prefix || true
+            done
+          kubectl -n kubevirt logs --selector kubevirt.io=virt-controller --tail=200 --prefix || true
+          kubectl -n kubevirt logs --selector kubevirt.io=virt-handler --tail=200 --prefix || true
+          kubectl -n kube-system logs deployment/kube-ovn-controller --tail=200 || true
+          kubectl -n kube-system logs daemonset/kube-ovn-cni --all-containers --tail=80 || true
+          kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=gcp-in-k8s --tail=300 --prefix || true
+          kubectl describe pods --all-namespaces --selector '!app.kubernetes.io/name' | tail -n 300 || true
+
   publish:
     name: publish the image
     if: github.event_name == 'push'
-    needs: [checks, e2e, network, storage]
+    needs: [checks, e2e, network, storage, instances]
     runs-on: ubuntu-latest
     permissions:
       contents: read

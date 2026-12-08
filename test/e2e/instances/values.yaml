@@ -1,0 +1,28 @@
+# Chart values of the `instances` CI job: both backends on a kind cluster running Kube-OVN,
+# Multus, CDI and KubeVirt, with a catalogue of one small image and a machine type sized for a
+# single small node. Not a recommendation for a real cluster. The network backend and the
+# reserved ranges are set by the job, which knows the networks of its cluster.
+computeBackend:
+  enabled: true
+compute:
+  machineTypes:
+    # CirrOS runs in very little memory, and the node has little to give.
+    - name: e2-micro
+      description: "For tests: 1 vCPU, 256 MB of memory"
+      guestCpus: 1
+      memoryMb: 256
+      sharedCpu: true
+  diskTypes:
+    - name: pd-standard
+      description: "Standard persistent disk"
+      storageClass: ""
+      expandable: false
+  images:
+    - project: cirros-cloud
+      name: cirros-063-x86-64
+      family: cirros
+      description: "CirrOS 0.6.3, a minimal image for tests"
+      architecture: X86_64
+      diskSizeGb: 1
+      url: https://download.cirros-cloud.net/0.6.3/cirros-0.6.3-x86_64-disk.img
+      checksum: sha256:7d6355852aeb6dbcd191bcda7cd74f1536cfe5cbf8a10495a7283a8396e4b75b

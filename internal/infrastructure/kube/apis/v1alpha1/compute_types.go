@@ -370,6 +370,142 @@ type ComputeDiskList struct {
 	Items           []ComputeDisk `json:"items"`
 }
 
+// InstanceDisk is a disk of an instance.
+type InstanceDisk struct {
+	// Disk is the name of a ComputeDisk of the zone of the instance.
+	Disk string `json:"disk"`
+	// DeviceName is the name the instance knows the disk by.
+	DeviceName string `json:"deviceName"`
+	// +optional
+	Boot bool `json:"boot,omitempty"`
+	// AutoDelete deletes the disk with the instance.
+	// +optional
+	AutoDelete bool `json:"autoDelete,omitempty"`
+}
+
+// InstanceAccessConfig asks for an external address; it is stored and not yet served.
+type InstanceAccessConfig struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+	// +optional
+	NetworkTier string `json:"networkTier,omitempty"`
+}
+
+// InstanceNetworkInterface is the interface of an instance.
+type InstanceNetworkInterface struct {
+	// Network and Subnetwork are names; the subnetwork is one of the region of the zone.
+	Network    string `json:"network"`
+	Subnetwork string `json:"subnetwork"`
+	// NetworkIP is the internal address the caller chose; empty when the platform chooses.
+	// +optional
+	NetworkIP string `json:"networkIP,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxItems=1
+	// +listType=atomic
+	AccessConfigs []InstanceAccessConfig `json:"accessConfigs,omitempty"`
+}
+
+// InstanceMetadataItem is one key of the metadata of an instance.
+type InstanceMetadataItem struct {
+	Key string `json:"key"`
+	// +optional
+	Value string `json:"value,omitempty"`
+}
+
+// ComputeInstanceSpec is the desired state of an instance. The object is named <zone>.<name>.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.resetCount) || has(self.resetCount) && self.resetCount >= oldSelf.resetCount",message="resetCount cannot decrease"
+type ComputeInstanceSpec struct {
+	// ID is the numeric id of the resource, as a decimal string.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,20}$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="id is immutable"
+	ID string `json:"id"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="name is immutable"
+	Name string `json:"name"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="zone is immutable"
+	Zone string `json:"zone"`
+	// +kubebuilder:validation:MaxLength=2048
+	// +optional
+	Description string `json:"description,omitempty"`
+	// MachineType names the machine type, which the installation sizes.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="machineType is immutable"
+	MachineType string `json:"machineType"`
+	// Disks lists the disks of the instance, the boot disk first.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=atomic
+	Disks []InstanceDisk `json:"disks"`
+	// +kubebuilder:validation:XValidation:rule="self.network == oldSelf.network && self.subnetwork == oldSelf.subnetwork && (!has(oldSelf.networkIP) || has(self.networkIP) && self.networkIP == oldSelf.networkIP)",message="an instance cannot change network, subnetwork or address"
+	NetworkInterface InstanceNetworkInterface `json:"networkInterface"`
+	// Tags are the network tags that bind firewall rules to the instance.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	Tags []string `json:"tags,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxItems=512
+	// +listType=atomic
+	Metadata []InstanceMetadataItem `json:"metadata,omitempty"`
+	// +kubebuilder:validation:MaxProperties=64
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+	// ServiceAccounts and Scheduling hold the JSON the API received; they are returned as they
+	// are and never interpreted.
+	// +optional
+	ServiceAccounts string `json:"serviceAccounts,omitempty"`
+	// +optional
+	Scheduling string `json:"scheduling,omitempty"`
+	// Running is the power state asked for.
+	// +optional
+	Running bool `json:"running,omitempty"`
+	// ResetCount counts the resets asked for; it only ever grows.
+	// +optional
+	ResetCount int64 `json:"resetCount,omitempty"`
+}
+
+// ComputeInstanceStatus is the observed state of an instance.
+type ComputeInstanceStatus struct {
+	ComputeStatus `json:",inline"`
+	// Phase is where the virtual machine was seen last: PROVISIONING, STAGING, RUNNING,
+	// STOPPING or TERMINATED.
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// NetworkIP is the internal address of the instance, kept for its whole life.
+	// +optional
+	NetworkIP string `json:"networkIP,omitempty"`
+	// ObservedResetCount is the last reset that was carried out.
+	// +optional
+	ObservedResetCount int64 `json:"observedResetCount,omitempty"`
+	// Pod names the pod, in this namespace, that runs the guest of the instance, whose log holds
+	// what the guest writes to its serial port; empty while the instance is off.
+	// +optional
+	Pod string `json:"pod,omitempty"`
+}
+
+// ComputeInstance is a Compute Engine instance.
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:metadata:annotations="helm.sh/resource-policy=keep"
+// +kubebuilder:metadata:annotations="argocd.argoproj.io/sync-options=Delete=false,Prune=false"
+// +kubebuilder:printcolumn:name="Machine type",type=string,JSONPath=`.spec.machineType`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Address",type=string,JSONPath=`.status.networkIP`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+type ComputeInstance struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   ComputeInstanceSpec   `json:"spec"`
+	Status ComputeInstanceStatus `json:"status,omitempty"`
+}
+
+// ComputeInstanceList is a list of instances.
+// +kubebuilder:object:root=true
+type ComputeInstanceList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []ComputeInstance `json:"items"`
+}
+
 // The reconcilers reach the status every Compute resource shares through StatusRef.
 
 func (n *ComputeNetwork) StatusRef() *ComputeStatus    { return &n.Status.ComputeStatus }
@@ -377,3 +513,4 @@ func (s *ComputeSubnetwork) StatusRef() *ComputeStatus { return &s.Status.Comput
 func (f *ComputeFirewall) StatusRef() *ComputeStatus   { return &f.Status }
 func (r *ComputeRouter) StatusRef() *ComputeStatus     { return &r.Status.ComputeStatus }
 func (d *ComputeDisk) StatusRef() *ComputeStatus       { return &d.Status.ComputeStatus }
+func (i *ComputeInstance) StatusRef() *ComputeStatus   { return &i.Status.ComputeStatus }

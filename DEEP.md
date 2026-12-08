@@ -37,7 +37,8 @@ Status of the Google services the platform aims at:
 | Compute Engine: regions, zones | implemented | names from the installation's configuration |
 | Compute Engine: VPC networks, subnetworks, firewall rules, Cloud Router and Cloud NAT | implemented, optional | Kube-OVN in non-primary mode, Multus |
 | Compute Engine: images, machine types, disk types, disks | implemented, optional | CDI (Containerized Data Importer) |
-| Compute Engine: instances | planned | KubeVirt |
+| Compute Engine: instances | implemented, optional | KubeVirt, on top of the two backends above |
+| Compute Engine: external addresses of instances | planned | Kube-OVN floating addresses |
 | Cloud SQL | planned | CloudNativePG |
 | Cloud Run | planned | Deployment, Service and HTTPRoute |
 | Pub/Sub | planned | NATS JetStream |
@@ -124,10 +125,13 @@ libraries switch to in some configurations.
 
 Regions and zones are names from the installation's configuration, identical in every project.
 Every zone is the same cluster. They exist because Compute resources are addressed by region or
-zone, and clients list them.
+zone, and clients list them. The project itself is served for the same reason: `gcloud` reads
+it before it creates an instance. The platform keeps nothing there, and answers its name and
+its links.
 
 | Method | Path | What it does | Requires |
 |---|---|---|---|
+| `GET` | `/compute/v1/projects/{project}` | Get what Compute keeps about a project, which clients read before creating an instance | compute.projects.get |
 | `GET` | `/compute/v1/projects/{project}/regions` | List the regions of the installation | compute.regions.list |
 | `GET` | `/compute/v1/projects/{project}/regions/{region}` | Get a region | compute.regions.get |
 | `GET` | `/compute/v1/projects/{project}/zones` | List the zones of the installation | compute.zones.list |
@@ -248,7 +252,36 @@ are answered `UNIMPLEMENTED`.
 | `POST` | `/compute/v1/projects/{project}/zones/{zone}/disks/{disk}/setLabels` | Replace the labels of a disk; returns an operation | compute.disks.setLabels |
 | `GET` | `/compute/v1/projects/{project}/aggregated/disks` | List the disks of a project per zone | compute.disks.list |
 
-### 1.11 Compute Engine: operations
+### 1.11 Compute Engine: instances
+
+An instance is zonal: a machine type, a boot disk created with it from an image or an existing
+one, other existing disks, and one interface on a subnetwork of its region, with an internal
+address it keeps for life. It is started, stopped and reset; its metadata, labels and network
+tags are replaced with the fingerprint last read; disks are attached and detached while it
+runs. Its network tags bind the firewall rules that name them. Three metadata keys, `ssh-keys`,
+`startup-script` and `user-data`, are handed to the guest by cloud-init at boot. An access
+configuration is stored and gives no external address yet. A project has a quota of instances
+and of vCPUs. Instances need both backends: with one only, these methods answer
+`UNIMPLEMENTED` and name the missing one.
+
+| Method | Path | What it does | Requires |
+|---|---|---|---|
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances` | Create an instance, with a new boot disk or an existing one; returns an operation | `compute.instances.create`, `compute.subnetworks.use`, `compute.disks.create` for a new boot disk and `compute.disks.use` for an existing disk |
+| `GET` | `/compute/v1/projects/{project}/zones/{zone}/instances` | List the instances of a zone | compute.instances.list |
+| `GET` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}` | Get an instance | compute.instances.get |
+| `DELETE` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}` | Delete an instance and the disks attached with autoDelete; returns an operation | compute.instances.delete |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/start` | Start a stopped instance; returns an operation | compute.instances.start |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/stop` | Stop a running instance; returns an operation | compute.instances.stop |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/reset` | Power a running instance off and on again; returns an operation | compute.instances.reset |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/setMetadata` | Replace the metadata of an instance, read by its guest at the next boot; returns an operation | compute.instances.setMetadata |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/setLabels` | Replace the labels of an instance; returns an operation | compute.instances.setLabels |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/setTags` | Replace the network tags of an instance; returns an operation | compute.instances.setTags |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/attachDisk` | Attach a disk to an instance, running or not; returns an operation | compute.instances.attachDisk, compute.disks.use |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/detachDisk` | Detach a disk from an instance by its device name; returns an operation | compute.instances.detachDisk |
+| `GET` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/serialPort` | Read what an instance wrote to its first serial port | compute.instances.getSerialPortOutput |
+| `GET` | `/compute/v1/projects/{project}/aggregated/instances` | List the instances of a project per zone | compute.instances.list |
+
+### 1.12 Compute Engine: operations
 
 Every Compute method that changes something returns an operation, global, regional or zonal
 like its target. The client polls it, or waits on it, until its status is `DONE`.
@@ -262,7 +295,7 @@ like its target. The client polls it, or waits on it, until its status is `DONE`
 | `GET` | `/compute/v1/projects/{project}/zones/{zone}/operations/{operation}` | Poll a zonal operation | read access to the resource the operation targets |
 | `POST` | `/compute/v1/projects/{project}/zones/{zone}/operations/{operation}/wait` | Wait for a zonal operation, for a bounded time | read access to the resource the operation targets |
 
-### 1.12 Endpoints outside the services
+### 1.13 Endpoints outside the services
 
 | Method | Path | What it does | Requires |
 |---|---|---|---|
@@ -455,7 +488,54 @@ The gateway reads the state of an image from its volume, in the platform namespa
 backend is optional, like the network one: without it, images, machine types, disk types and
 disks answer `UNIMPLEMENTED`, and the platform holds no right on CDI's kinds nor on claims.
 
-### 2.9 Sharing a cluster between projects
+### 2.9 Instances
+
+An instance is a KubeVirt `VirtualMachine` in its project namespace, built from what the two
+backends already publish: the claim of each of its disks, the attachment of its subnetwork, the
+security groups of its network.
+
+- **Every change is a change of the desired state.** `start` and `stop` flip a flag, `reset`
+  increments a counter, attaching a disk adds it to a list. The gateway never calls KubeVirt:
+  it writes the `ComputeInstance`, and the operation it returns is derived from that resource
+  like any other. The instance is ready for a generation once the machine is in the power state
+  asked for, with the disks listed, the counted reset done.
+- **Data disks are always hot-pluggable**, whenever they were attached, so that attaching and
+  detaching are the same edit of the machine whether it runs or not. KubeVirt plugs what the
+  machine lists.
+- **The address of an instance is the first one it got.** Kube-OVN chooses it, or takes the one
+  the caller asked for; the reconciler reads it on the pod, records it, and pins it on the
+  machine, so that every later start asks for the same.
+- **Security groups are read from the pod.** The machine carries, for its pods, the group of
+  the network and the group of each tag of the instance that a rule names. When the tags or the
+  rules change, the reconciler rewrites the list on the machine, for its next start, and on the
+  running pod, which Kube-OVN follows: no restart.
+- **Two DHCP servers answer a guest, and are made to agree.** KubeVirt answers from inside the
+  pod with what it finds on the pod interface, and the subnet of Kube-OVN answers too. The
+  machine therefore asks Kube-OVN for routes through the gateway on that interface, and names
+  the resolvers of the installation as its own.
+- **The guest is configured by a boot hook.** `ssh-keys` and `startup-script` become a script
+  cloud-init runs at every boot, kept in a Secret that KubeVirt turns into a disk when the
+  machine starts. A cloud-config document would be applied once: a metadata change would never
+  reach a guest that had booted before, and a key removed would keep opening it.
+- **Disks record their user.** The reconciler writes the instance in the status of each disk it
+  uses, and the first to claim a disk has it. On deletion the instance leaves its disks, deletes
+  those it was to take with it, and is released only once they are gone.
+- **The serial port is a pod log.** KubeVirt copies the serial console of a guest to the log of
+  a container of its pod. The reconciler publishes the name of that pod on the instance, and
+  the gateway reads the log of that one pod: it looks for none.
+
+- **Quotas are checked twice.** Calls made at the same moment all pass the check of the API, so
+  the reconciler gives no machine to an instance that takes its project past a quota, counting
+  those that have one and those created before it.
+
+Instances are served when both backends are enabled, and then KubeVirt is required like any
+other kind of a backend. Only then does the platform hold rights on virtual machines and on
+pods, and rights on Secrets outside its own namespace. Those on Secrets, the right to change a
+pod and the gateway's right to read pod logs are held in project namespaces only: the
+controller binds them as it creates each project, makes again a binding that is removed, and
+an admission policy keeps it from binding anything else, anywhere else.
+
+### 2.10 Sharing a cluster between projects
 
 Projects share one controller, one API server and one external network. What one project can
 take from the others is bounded: firewall rules have size limits checked before they are stored,
@@ -465,15 +545,16 @@ API server and holds a bounded number of calls per caller, and a subnetwork rang
 the ranges the cluster uses itself. Limits the API checks before writing are checked again by
 the reconcilers, because two calls made at the same moment can both pass the first check.
 
-### 2.10 Delivery
+### 2.11 Delivery
 
 One Helm chart installs the custom resource definitions, the gateway, the controller, their
 access rights and the bootstrap job. The installation's configuration (regions, zones, reserved
-ranges, quotas, machine types, disk types, images, the two backends) is rendered into a ConfigMap and validated at render time, so
+ranges, quotas, machine types, disk types, images, DNS servers, the two backends) is rendered into a ConfigMap and validated at render time, so
 that a mistake stops the install instead of crash-looping the pods. Workloads run as non-root
 under the `restricted` Pod Security Standard and hold access rights only on the kinds they
 manage; rights on Kube-OVN's kinds, and on CDI's, exist only when the backend that needs them
-is enabled. See
+is enabled, and rights on KubeVirt's kinds, on pods and on the Secrets of project namespaces
+only when both are, the last two confined to project namespaces. See
 [docs/install.md](docs/install.md).
 
 ---
@@ -491,7 +572,8 @@ internal/domain/
   resourcemanager/              projects
   compute/                      names and references, topology and quotas, ranges,
                                 firewall rules and their compilation, routers and NAT,
-                                the catalogue (images, machine and disk types), disks
+                                the catalogue (images, machine and disk types), disks,
+                                instances and what cloud-init reads in their guest
 internal/application/
   auth/                         token exchange and authentication of a bearer
   iam/                          IAM use cases and the authorizer
@@ -503,16 +585,18 @@ internal/infrastructure/
   httpapi/                      router, batch, API description, shared conventions
     iamv1/ crmv1/ computev1/    one package per Google service: handler and route catalogue
   kube/apis/v1alpha1/           the platform's custom resource types (CRDs are generated)
-  kube/apis/kubeovn/, nad/, cdi/ minimal mirrors of the third-party kinds
+  kube/apis/kubeovn/, nad/, cdi/, kubevirt/
+                                minimal mirrors of the third-party kinds
   kube/store/                   the ports, implemented on the Kubernetes API
   kube/controller/              the reconcilers and the manager
-  kube/kubetest/                test API server, and simulators of the two backends
+  kube/kubetest/                test API server, and simulators of the two backends and of KubeVirt
   token/                        signing and verifying tokens, generating keys
 internal/wiring/                assembles the gateway, the manager and the bootstrap
 deploy/chart/gcp-in-k8s/        Helm chart
 test/e2e/                       the suite run with the real gcloud and Terraform
 test/e2e/network/               packet-level checks with probe pods
 test/e2e/storage/               content checks of images and disks with pods reading volumes
+test/e2e/instances/             checks of a booted guest, from its serial console and a probe pod
 test/crds/                      third-party CRDs, for tests only
 ```
 
@@ -606,12 +690,13 @@ exactly the path of a direct call, authentication included.
 
 ### 3.5 Kubernetes adapters
 
-**Stores** (`kube/store`). `Compute[T, O]` implements `Store[T]` once for the five Compute kinds:
+**Stores** (`kube/store`). `Compute[T, O]` implements `Store[T]` once for the six Compute kinds:
 it is given how to write a domain value into its custom resource and read it back, and does the
 rest (naming, namespaces, error translation, status). Names coming from request paths are
 checked before they reach the API server. `Unavailable[T]` is the store of an installation
 without the backend a collection needs: every call answers `UNIMPLEMENTED`. `Images` implements
-`ImageStatus` by reading the volume of an image.
+`ImageStatus` by reading the volume of an image, and `Serial` implements `SerialConsole` by
+reading the log of the pod an instance names in its status.
 
 **Reconcilers** (`kube/controller`). All follow one shape:
 
@@ -634,11 +719,16 @@ retried.
 - `NetworkReconciler` creates the `Vpc`, compiles every firewall rule of the network into its
   security groups in one pass, decides when they are in force, reports that on each rule, and
   creates the subnetworks of an auto mode network.
-- `SubnetworkReconciler` creates the attachment and the `Subnet`.
+- `SubnetworkReconciler` creates the attachment and the `Subnet`, which serves DHCP.
 - `RouterReconciler` creates the NAT gateway, its address and rules, and owns the routes of the
   VPC.
 - `DiskReconciler` creates the `DataVolume` of a disk, grows its claim, and waits for the claim
   to be gone before it lets a deleted disk go.
+- `InstanceReconciler` records the instance on its disks, keeps the Secret of its guest
+  configuration, creates the `VirtualMachine` and follows it and its pod: power state, address,
+  plugged volumes, security groups. It reads the Secret and the running instance of a machine
+  from the cluster itself rather than from the cache: Secrets are not cached at all, and a
+  reset must not be reported done from a read that predates it.
 - `ImageImporter` is not a reconciler but a loop the manager runs once it leads: the catalogue
   is configuration, not a resource to watch.
 
@@ -650,9 +740,9 @@ its namespace at once, and the finalizers sort out the order.
 
 `internal/wiring` builds the gateway (`NewGateway`), which is where stores are chosen (real or
 `Unavailable`), use cases assembled and handlers registered under their service names. The
-controller manager is built in `kube/controller.NewManager`, which registers the networking
-reconcilers only when the backend is enabled, and refuses to start when the backend is enabled
-on a cluster that lacks its kinds. `cmd/gcp-in-k8s/main.go` parses flags and the configuration
+controller manager is built in `kube/controller.NewManager`, which registers the reconcilers of
+a backend only when it is enabled, the instance reconciler only when both are, and refuses to
+start when what is enabled needs kinds the cluster lacks. `cmd/gcp-in-k8s/main.go` parses flags and the configuration
 file and calls one of the two.
 
 ### 3.7 Adding a service
@@ -671,14 +761,18 @@ file and calls one of the two.
 | Tier | What it proves | Where |
 |---|---|---|
 | Unit | the rules of the domain and of the use cases, on in-memory ports | next to the code |
-| Integration | stores, reconcilers and the whole gateway against a real API server (`envtest`), with simulators playing Kube-OVN and CDI | `kube/store`, `kube/controller`, `wiring` |
+| Integration | stores, reconcilers and the whole gateway against a real API server (`envtest`), with simulators playing Kube-OVN, CDI and KubeVirt | `kube/store`, `kube/controller`, `wiring` |
 | Client compatibility | the real `gcloud` and Terraform against the gateway; fails on any call the gateway does not implement or does not describe | `make e2e-local`, and on `kind` in CI |
 | Dataplane | what packets actually do: firewall rules, isolation, NAT, with probe pods on real Kube-OVN | `make e2e-network`, in CI |
 | Storage | what volumes actually hold: an image imported and verified, a disk holding its content, a tampered image refused, with pods reading volumes on real CDI | `make e2e-storage`, in CI |
+| Instances | what a guest actually sees: it boots, takes its address by DHCP, obeys the rules of its tags, reaches outside through Cloud NAT, gets and loses a disk while it runs, on real KubeVirt | `make e2e-instances`, in CI |
 
-The simulators (`kubetest/simulator.go`, `kubetest/volumes.go`) report backend objects as
-realised and rewrite them the way Kube-OVN and CDI do; they move no packet and copy no data.
-That is what the dataplane and storage tiers are for.
+The simulators (`kubetest/simulator.go`, `kubetest/volumes.go`, `kubetest/machines.go`) report
+backend objects as realised and rewrite them the way Kube-OVN, CDI and KubeVirt do; they move
+no packet, copy no data and boot no guest. That is what the last three tiers are for. The
+third-party kinds are mirrored with only the fields the platform uses, and the mirrors are
+checked against the CRDs of each project, kept under `test/crds`: a field the real kind does
+not define does not survive a round trip through the test API server.
 
 ```sh
 make lint         # go vet and golangci-lint, layering rules included

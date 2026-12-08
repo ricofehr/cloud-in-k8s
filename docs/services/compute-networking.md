@@ -2,8 +2,8 @@
 
 The gateway serves a subset of the Google **Compute Engine v1** REST API under `/compute/`:
 regions and zones, VPC networks, subnetworks, firewall rules, and Cloud Routers with Cloud NAT.
-Images, machine types and disks are described in [compute-disks.md](compute-disks.md).
-Instances are not served yet.
+Images, machine types and disks are described in [compute-disks.md](compute-disks.md), and
+instances in [compute-instances.md](compute-instances.md).
 
 Regions and zones are served by every installation. Networks, subnetworks, firewall rules and
 routers need the **network backend** (Kube-OVN and Multus, see [install.md](../install.md));
@@ -51,7 +51,7 @@ The roles `roles/compute.networkAdmin`, `roles/compute.securityAdmin` and
 | Resource | Backed by |
 |---|---|
 | Network | a Kube-OVN `Vpc`, and the `SecurityGroup`s that carry its firewall rules |
-| Subnetwork | a Kube-OVN `Subnet` in that VPC and a `NetworkAttachmentDefinition` in the project namespace |
+| Subnetwork | a Kube-OVN `Subnet` in that VPC, serving DHCP, and a `NetworkAttachmentDefinition` in the project namespace |
 | Firewall rule | rules inside the security groups of its network |
 | Router with a NAT | a `VpcNatGateway` pod, an `IptablesEIP`, one `IptablesSnatRule` per covered range, and the default route of the VPC |
 
@@ -63,9 +63,9 @@ with an error.
 
 ### Attaching a workload
 
-Nothing attaches to a network through the API until instances exist. The contract instances
-will use, and that a pod in the project namespace can use today, is published in the status of
-the custom resources:
+[Instances](compute-instances.md) are what the API attaches to a network. The contract they
+use, and that a pod in the project namespace can use too, is published in the status of the
+custom resources:
 
 ```sh
 kubectl -n gcp-<project> get computesubnetwork <region>.<name> -o jsonpath='{.status.attachment}'
@@ -89,7 +89,12 @@ metadata:
 ```
 
 A tag that no firewall rule names has no group and needs none. This is how
-[`test/e2e/network/run.sh`](../../test/e2e/network/run.sh) attaches its probes.
+[`test/e2e/network/run.sh`](../../test/e2e/network/run.sh) attaches its probes, and how the
+platform attaches the pod of an instance.
+
+A subnetwork serves **DHCP**: what attaches to it and asks is handed its own address, the
+gateway of the subnetwork and the DNS servers of the installation (`compute.dnsServers`). A pod
+needs none of it, Kube-OVN configures its interface directly; a virtual machine does.
 
 ## Differences from Google Cloud
 

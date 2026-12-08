@@ -44,6 +44,7 @@ const (
 	Routers     Collection = "routers"
 	Disks       Collection = "disks"
 	Images      Collection = "images"
+	Instances   Collection = "instances"
 )
 
 // Scopes of a collection, as they appear in Compute paths.
@@ -57,7 +58,7 @@ const (
 func (c Collection) Regional() bool { return c == Subnetworks || c == Routers }
 
 // Zonal reports whether resources of the collection live in a zone.
-func (c Collection) Zonal() bool { return c == Disks }
+func (c Collection) Zonal() bool { return c == Disks || c == Instances }
 
 // Scope returns the kind of location resources of the collection live in.
 func (c Collection) Scope() string {
@@ -115,7 +116,8 @@ func ValidateName(name string) error {
 	return nil
 }
 
-// Reference designates a resource of the project a request addresses.
+// Reference designates a resource of the project a request addresses. Region holds its
+// location, a region or a zone, and is empty for a global resource.
 type Reference struct {
 	Region string
 	Name   string
@@ -143,10 +145,10 @@ func referencePath(raw string) (project string, segments []string, valid bool) {
 	return segments[1], segments[2:], true
 }
 
-// ParseReference reads a reference to a resource of the given collection, global or regional,
-// written as a full URL, a path starting at "projects/", a path relative to the project, or a
-// bare name. A bare name of a regional collection is looked up in defaultRegion.
-func ParseReference(raw string, collection Collection, projectID, defaultRegion string) (Reference, error) {
+// ParseReference reads a reference to a resource of the given collection, written as a full
+// URL, a path starting at "projects/", a path relative to the project, or a bare name. A bare
+// name of a regional or zonal collection is looked up in defaultLocation.
+func ParseReference(raw string, collection Collection, projectID, defaultLocation string) (Reference, error) {
 	invalid := apierror.New(apierror.InvalidArgument, "%q is not a valid reference to a resource of %s", raw, collection)
 	project, segments, valid := referencePath(raw)
 	if !valid {
@@ -156,21 +158,23 @@ func ParseReference(raw string, collection Collection, projectID, defaultRegion 
 		return Reference{}, apierror.New(apierror.InvalidArgument,
 			"%q belongs to another project: references across projects are not supported", raw)
 	}
+	scope := collection.Scope()
+	located := scope != ScopeGlobal
 	reference := Reference{}
 	switch {
 	case len(segments) == 1:
 		reference = Reference{Name: segments[0]}
-		if collection.Regional() {
-			reference.Region = defaultRegion
+		if located {
+			reference.Region = defaultLocation
 		}
-	case len(segments) == 3 && segments[0] == ScopeGlobal && !collection.Regional() && segments[1] == string(collection):
+	case len(segments) == 3 && segments[0] == ScopeGlobal && !located && segments[1] == string(collection):
 		reference = Reference{Name: segments[2]}
-	case len(segments) == 4 && segments[0] == ScopeRegions && collection.Regional() && segments[2] == string(collection):
+	case len(segments) == 4 && segments[0] == scope && located && segments[2] == string(collection):
 		reference = Reference{Region: segments[1], Name: segments[3]}
 	default:
 		return Reference{}, invalid
 	}
-	if !ValidName(reference.Name) || (collection.Regional() && !ValidName(reference.Region)) {
+	if !ValidName(reference.Name) || (located && !ValidName(reference.Region)) {
 		return Reference{}, invalid
 	}
 	return reference, nil

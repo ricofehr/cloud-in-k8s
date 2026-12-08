@@ -4,10 +4,10 @@ A private cloud that speaks the **Google Cloud API** on top of a Kubernetes clus
 `gcloud` or the Terraform Google provider at it with endpoint overrides and they work
 unmodified; behind the API, resources become Kubernetes objects.
 
-**Status: foundation, networking and disks.** Projects, IAM, authentication, VPC networks,
-firewall rules, Cloud NAT, public images and persistent disks are implemented. Compute Engine
-instances, Cloud SQL, Cloud Run, Pub/Sub, load balancers and Certificate Manager are on the
-[roadmap](#roadmap).
+**Status: foundation, networking, disks and instances.** Projects, IAM, authentication, VPC
+networks, firewall rules, Cloud NAT, public images, persistent disks and virtual machine
+instances are implemented. External addresses for instances, Cloud SQL, Cloud Run, Pub/Sub, load
+balancers and Certificate Manager are on the [roadmap](#roadmap).
 
 ## How it works
 
@@ -196,12 +196,46 @@ gcloud compute disks list --project=demo-project
 gcloud compute disks resize demo-data --project=demo-project --zone=us-central1-a --size=20GB
 ```
 
+### Instances (Compute Engine)
+
+Instances need both backends and KubeVirt on the cluster (see [docs/install.md](docs/install.md)).
+An instance boots from a public image, on a subnetwork of its project, and is configured by
+cloud-init from its metadata: `ssh-keys`, `startup-script` and `user-data`.
+
+```sh
+gcloud compute instances create demo-vm --project=demo-project --zone=us-central1-a \
+  --machine-type=e2-small --subnet=demo-sub \
+  --image-family=debian-12 --image-project=debian-cloud \
+  --tags=web --metadata=startup-script='echo started > /dev/console'
+gcloud compute instances describe demo-vm --project=demo-project --zone=us-central1-a
+gcloud compute instances list --project=demo-project
+gcloud compute instances get-serial-port-output demo-vm --project=demo-project --zone=us-central1-a
+
+# Firewall rules name network tags; a change of tags reaches the running instance.
+gcloud compute instances add-tags demo-vm --project=demo-project --zone=us-central1-a --tags=db
+gcloud compute instances add-metadata demo-vm --project=demo-project --zone=us-central1-a --metadata=team=compute
+
+# A disk is attached and detached while the instance runs.
+gcloud compute instances attach-disk demo-vm --project=demo-project --zone=us-central1-a --disk=demo-data
+gcloud compute instances detach-disk demo-vm --project=demo-project --zone=us-central1-a --disk=demo-data
+
+# A stopped instance keeps its disks and its address.
+gcloud compute instances stop demo-vm --project=demo-project --zone=us-central1-a
+gcloud compute instances start demo-vm --project=demo-project --zone=us-central1-a
+gcloud compute instances reset demo-vm --project=demo-project --zone=us-central1-a
+```
+
+An instance has an internal address only for now: it is reached from its network, and reaches
+outside through Cloud NAT. See [docs/services/compute-instances.md](docs/services/compute-instances.md).
+
 ### Clean up
 
 Resources are deleted before what they depend on. A command may name several resources:
 `gcloud` then sends one batch request.
 
 ```sh
+# Deleting an instance deletes the boot disk created with it.
+gcloud compute instances delete demo-vm --project=demo-project --zone=us-central1-a
 gcloud compute disks delete demo-data demo-boot --project=demo-project --zone=us-central1-a
 gcloud compute routers nats delete demo-nat --project=demo-project --region=us-central1 --router=demo-router
 gcloud compute routers delete demo-router --project=demo-project --region=us-central1
@@ -275,9 +309,30 @@ resource "google_compute_disk" "boot" {
     managed_by = "terraform"
   }
 }
+
+resource "google_compute_instance" "vm" {
+  name         = "tf-vm"
+  zone         = "us-central1-a"
+  machine_type = "e2-small"
+  tags         = ["web"]
+
+  metadata = {
+    startup-script = "echo started > /dev/console"
+  }
+
+  boot_disk {
+    initialize_params {
+      image = data.google_compute_image.debian.self_link
+    }
+  }
+
+  network_interface {
+    subnetwork = google_compute_subnetwork.main.id
+  }
+}
 ```
 
-The suite's own configuration, with a router and Cloud NAT, is in
+The suite's own configuration, with a router and Cloud NAT, and a disk attached to an instance, is in
 [`test/e2e/terraform`](test/e2e/terraform).
 
 ## Explore the API
@@ -304,9 +359,10 @@ make lint         # go vet + golangci-lint, including the layering rules
 make test         # unit and integration tests against a local test API server
 make chart-lint   # helm lint + schema validation of the rendered manifests
 make e2e-local    # real gcloud and Terraform against an in-process gateway and simulated
-                  # network and compute backends, no cluster needed
+                  # network and compute backends and KubeVirt, no cluster needed
 make e2e-network  # packet-level checks with probe pods; needs a cluster with Kube-OVN and Multus
 make e2e-storage  # content checks of images and disks; needs a cluster with CDI
+make e2e-instances  # checks of a booted guest; needs a cluster with all of the above and KubeVirt
 make generate     # after changing the custom resource types
 ```
 
@@ -327,7 +383,7 @@ handler package in `infrastructure/httpapi`, its resources and reconciler in
 
 | Service | Backing |
 |---|---|
-| Compute Engine instances | KubeVirt; the machine types, images and disks already served; instances attached to the VPC networks, with external addresses |
+| External addresses for instances | Kube-OVN floating addresses on the external network Cloud NAT already uses |
 | Cloud SQL | CloudNativePG, PostgreSQL only |
 | Cloud Run | Deployment, Service and HTTPRoute |
 | Pub/Sub | NATS JetStream |

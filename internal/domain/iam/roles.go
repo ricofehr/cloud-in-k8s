@@ -29,6 +29,10 @@ const (
 	PermServiceAccountKeysList   = "iam.serviceAccountKeys.list"
 	PermServiceAccountKeysDelete = "iam.serviceAccountKeys.delete"
 
+	// PermComputeProjectsGet reads what Compute keeps about a project, which clients ask for
+	// before they create an instance.
+	PermComputeProjectsGet = "compute.projects.get"
+
 	PermRegionsGet  = "compute.regions.get"
 	PermRegionsList = "compute.regions.list"
 	PermZonesGet    = "compute.zones.get"
@@ -44,6 +48,7 @@ const (
 	PermSubnetworksGet    = "compute.subnetworks.get"
 	PermSubnetworksList   = "compute.subnetworks.list"
 	PermSubnetworksDelete = "compute.subnetworks.delete"
+	PermSubnetworksUse    = "compute.subnetworks.use"
 
 	PermFirewallsCreate = "compute.firewalls.create"
 	PermFirewallsGet    = "compute.firewalls.get"
@@ -73,6 +78,20 @@ const (
 	PermMachineTypesList = "compute.machineTypes.list"
 	PermDiskTypesGet     = "compute.diskTypes.get"
 	PermDiskTypesList    = "compute.diskTypes.list"
+
+	PermInstancesCreate              = "compute.instances.create"
+	PermInstancesGet                 = "compute.instances.get"
+	PermInstancesList                = "compute.instances.list"
+	PermInstancesDelete              = "compute.instances.delete"
+	PermInstancesStart               = "compute.instances.start"
+	PermInstancesStop                = "compute.instances.stop"
+	PermInstancesReset               = "compute.instances.reset"
+	PermInstancesSetMetadata         = "compute.instances.setMetadata"
+	PermInstancesSetLabels           = "compute.instances.setLabels"
+	PermInstancesSetTags             = "compute.instances.setTags"
+	PermInstancesGetSerialPortOutput = "compute.instances.getSerialPortOutput"
+	PermInstancesAttachDisk          = "compute.instances.attachDisk"
+	PermInstancesDetachDisk          = "compute.instances.detachDisk"
 )
 
 var computeLocationRead = []string{PermRegionsGet, PermRegionsList, PermZonesGet, PermZonesList}
@@ -90,20 +109,29 @@ var computeDisks = []string{
 	PermDisksCreate, PermDisksGet, PermDisksList, PermDisksDelete, PermDisksResize, PermDisksSetLabels, PermDisksUse,
 }
 
+var computeInstances = []string{
+	PermInstancesCreate, PermInstancesGet, PermInstancesList, PermInstancesDelete, PermInstancesStart, PermInstancesStop,
+	PermInstancesReset, PermInstancesSetMetadata, PermInstancesSetLabels, PermInstancesSetTags,
+	PermInstancesGetSerialPortOutput, PermInstancesAttachDisk, PermInstancesDetachDisk,
+}
+
 var allPermissions = []string{
 	PermProjectsCreate, PermProjectsGet, PermProjectsList, PermProjectsUpdate, PermProjectsDelete,
 	PermProjectsGetIAMPolicy, PermProjectsSetIAMPolicy,
 	PermServiceAccountsCreate, PermServiceAccountsGet, PermServiceAccountsList, PermServiceAccountsUpdate,
 	PermServiceAccountsDelete, PermServiceAccountsEnable, PermServiceAccountsDisable, PermServiceAccountsActAs,
 	PermServiceAccountKeysCreate, PermServiceAccountKeysGet, PermServiceAccountKeysList, PermServiceAccountKeysDelete,
-	PermRegionsGet, PermRegionsList, PermZonesGet, PermZonesList,
+	PermComputeProjectsGet, PermRegionsGet, PermRegionsList, PermZonesGet, PermZonesList,
 	PermNetworksCreate, PermNetworksGet, PermNetworksList, PermNetworksDelete, PermNetworksUpdatePolicy,
-	PermSubnetworksCreate, PermSubnetworksGet, PermSubnetworksList, PermSubnetworksDelete,
+	PermSubnetworksCreate, PermSubnetworksGet, PermSubnetworksList, PermSubnetworksDelete, PermSubnetworksUse,
 	PermFirewallsCreate, PermFirewallsGet, PermFirewallsList, PermFirewallsUpdate, PermFirewallsDelete,
 	PermRoutersCreate, PermRoutersGet, PermRoutersList, PermRoutersUpdate, PermRoutersDelete,
 	PermDisksCreate, PermDisksGet, PermDisksList, PermDisksDelete, PermDisksResize, PermDisksSetLabels, PermDisksUse,
 	PermImagesGet, PermImagesList, PermImagesUseReadOnly,
 	PermMachineTypesGet, PermMachineTypesList, PermDiskTypesGet, PermDiskTypesList,
+	PermInstancesCreate, PermInstancesGet, PermInstancesList, PermInstancesDelete, PermInstancesStart, PermInstancesStop,
+	PermInstancesReset, PermInstancesSetMetadata, PermInstancesSetLabels, PermInstancesSetTags,
+	PermInstancesGetSerialPortOutput, PermInstancesAttachDisk, PermInstancesDetachDisk,
 }
 
 // Role is a named set of permissions.
@@ -116,7 +144,7 @@ type Role struct {
 
 func isRead(permission string) bool {
 	verb := permission[strings.LastIndex(permission, ".")+1:]
-	return verb == "get" || verb == "list" || verb == "getIamPolicy"
+	return verb == "get" || verb == "list" || verb == "getIamPolicy" || verb == "getSerialPortOutput"
 }
 
 func permissionsWhere(keep func(string) bool) []string {
@@ -175,7 +203,8 @@ var roles = []Role{
 		Description: "Create and manage networks, subnetworks and routers; read firewall rules.",
 		Permissions: slices.Concat(computeLocationRead, computeNetworkRead, []string{
 			PermProjectsGet, PermNetworksCreate, PermNetworksDelete, PermNetworksUpdatePolicy,
-			PermSubnetworksCreate, PermSubnetworksDelete, PermRoutersCreate, PermRoutersUpdate, PermRoutersDelete,
+			PermSubnetworksCreate, PermSubnetworksDelete, PermSubnetworksUse,
+			PermRoutersCreate, PermRoutersUpdate, PermRoutersDelete,
 		}),
 	},
 	{
@@ -196,6 +225,21 @@ var roles = []Role{
 		Description: "Create and manage disks; read images, machine types and disk types.",
 		Permissions: slices.Concat(computeLocationRead, computeCatalogRead, computeDisks,
 			[]string{PermProjectsGet, PermImagesUseReadOnly}),
+	},
+	{
+		Name: "roles/compute.instanceAdmin.v1", Title: "Compute Instance Admin (v1)",
+		Description: "Create and manage instances and disks, and use subnetworks; read images, machine types, disk types and networks.",
+		Permissions: slices.Concat(computeLocationRead, computeCatalogRead, computeDisks, computeInstances, []string{
+			PermProjectsGet, PermComputeProjectsGet, PermImagesUseReadOnly, PermSubnetworksUse,
+			PermNetworksGet, PermNetworksList, PermSubnetworksGet, PermSubnetworksList,
+		}),
+	},
+	{
+		Name: "roles/compute.networkUser", Title: "Compute Network User",
+		Description: "Use subnetworks; read networks and subnetworks.",
+		Permissions: []string{
+			PermProjectsGet, PermSubnetworksUse, PermNetworksGet, PermNetworksList, PermSubnetworksGet, PermSubnetworksList,
+		},
 	},
 }
 

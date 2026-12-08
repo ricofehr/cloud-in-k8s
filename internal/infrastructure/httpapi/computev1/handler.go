@@ -1,12 +1,13 @@
 // Package computev1 serves the subset of the Compute Engine v1 REST API the platform
 // implements: regions and zones, VPC networks, subnetworks, firewall rules, routers, images,
-// machine types, disk types, disks and the operations that track changes.
+// machine types, disk types, disks, instances and the operations that track changes.
 package computev1
 
 import (
 	"encoding/json"
 	"hash/fnv"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,9 @@ const (
 	// maxWaitsPerCaller the calls one caller may have held at a time.
 	maxWaitInterval   = 4 * time.Second
 	maxWaitsPerCaller = 8
+	// maxConsoleReadsPerCaller bounds the serial port reads one caller may have in progress:
+	// each one makes the cluster read a pod log from its start.
+	maxConsoleReadsPerCaller = 2
 )
 
 // Handler serves Compute Engine v1.
@@ -45,6 +49,10 @@ type Handler struct {
 	waitMutex sync.Mutex
 	// waiting counts, per caller, the wait calls being held.
 	waiting map[string]int
+
+	consoleMutex sync.Mutex
+	// reading counts, per caller, the serial port reads in progress.
+	reading map[string]int
 }
 
 type endpoint func(w http.ResponseWriter, r *http.Request) (any, error)
@@ -111,8 +119,11 @@ func (s scope) location() string { return s.region + s.zone }
 
 func (h *Handler) match(r *http.Request) endpoint {
 	segments, verb := httpapi.SplitPath(r.URL.Path)
-	if len(segments) < 4 || segments[0] != apiVersion || segments[1] != "projects" || verb != "" {
+	if len(segments) < 3 || segments[0] != apiVersion || segments[1] != "projects" || verb != "" {
 		return nil
+	}
+	if len(segments) == 3 {
+		return h.matchProject(r.Method, segments[2])
 	}
 	at, rest := scope{project: segments[2]}, segments[3:]
 	switch {
@@ -166,6 +177,8 @@ func (h *Handler) matchZonal(method string, at scope, collection string, rest []
 	switch collection {
 	case string(domain.Disks):
 		return h.matchDisks(method, at, rest)
+	case string(domain.Instances):
+		return h.matchInstances(method, at, rest)
 	case machineTypes:
 		return h.matchMachineTypes(method, at, rest)
 	case diskTypes:
@@ -182,6 +195,8 @@ func (h *Handler) matchAggregated(at scope, collection string) endpoint {
 		list = h.aggregatedSubnetworks
 	case string(domain.Disks):
 		list = h.aggregatedDisks
+	case string(domain.Instances):
+		list = h.aggregatedInstances
 	case machineTypes:
 		list = h.aggregatedMachineTypes
 	case diskTypes:
@@ -286,17 +301,44 @@ func (f fields) read(name string, target any) error {
 	return nil
 }
 
+// set reports whether a JSON value asks for something: a false, an empty string, a zero and a
+// null ask for nothing, and neither does a list or an object holding only such values.
+func set(raw json.RawMessage) bool {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return true
+	}
+	return asks(value)
+}
+
+func asks(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return false
+	case bool:
+		return typed
+	case string:
+		return typed != ""
+	case float64:
+		return typed != 0
+	case []any:
+		return slices.ContainsFunc(typed, asks)
+	case map[string]any:
+		for _, member := range typed {
+			if asks(member) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
 // refuse answers UNIMPLEMENTED when the body sets one of the named fields to something other
-// than the value that leaves the feature off.
+// than a value that leaves the feature off.
 func (f fields) refuse(features map[string]string) error {
 	for name, feature := range features {
-		raw, stated := f[name]
-		if !stated {
-			continue
-		}
-		switch strings.TrimSpace(string(raw)) {
-		case "null", "false", `""`, "[]", "{}", "0":
-		default:
+		if raw, stated := f[name]; stated && set(raw) {
 			return httpapi.Unimplemented(feature)
 		}
 	}
