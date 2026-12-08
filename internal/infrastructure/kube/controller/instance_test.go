@@ -545,14 +545,34 @@ func (r withoutSecrets) Get(ctx context.Context, key client.ObjectKey, object cl
 	return r.Reader.Get(ctx, key, object, options...)
 }
 
-// Deleting a project deletes its namespace, and the cluster may remove the binding of the
-// controller's rights there before the instances are finalized.
-func TestInstanceIsFinalizedOnceItsRightsAreGone(t *testing.T) {
+// startUnbound starts a test API server where no reconciler runs, and returns a reconciler of
+// instances that is refused the Secrets of the project namespace.
+func startUnbound(t *testing.T) (backend, *controller.InstanceReconciler) {
+	t.Helper()
 	env := kubetest.Start(t, kubetest.WithMachines())
-	b := backend{t: t, env: env}
 	if err := env.Client.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: netNamespace}}); err != nil {
 		t.Fatal(err)
 	}
+	reconciler := &controller.InstanceReconciler{Client: env.Client, APIReader: withoutSecrets{env.Client}, Topology: kubetest.InstanceTopology(), RightsGrace: time.Minute}
+	return backend{t: t, env: env}, reconciler
+}
+
+// heldDisk creates a disk as its reconciler leaves it once an instance has it.
+func (b backend) heldDisk(name, user string) *v1alpha1.ComputeDisk {
+	b.t.Helper()
+	disk := b.disk(name, "pd-standard", 10, nil)
+	disk.Status.Volume, disk.Status.Users = "claim-"+name, []string{user}
+	if err := b.env.Client.Status().Update(ctx, disk); err != nil {
+		b.t.Fatal(err)
+	}
+	return disk
+}
+
+// Deleting a project deletes its namespace, and the cluster may remove the binding of the
+// controller's rights there before the instances are finalized.
+func TestInstanceIsFinalizedOnceItsRightsWentWithItsNamespace(t *testing.T) {
+	b, reconciler := startUnbound(t)
+	disk := b.heldDisk("vm-1", "vm-1")
 	instance := &v1alpha1.ComputeInstance{
 		ObjectMeta: metav1.ObjectMeta{Name: kubetest.Zone + ".vm-1", Finalizers: []string{"gcpk8s.dev/compute"}},
 		Spec: v1alpha1.ComputeInstanceSpec{
@@ -561,15 +581,74 @@ func TestInstanceIsFinalizedOnceItsRightsAreGone(t *testing.T) {
 		},
 	}
 	b.create(instance)
-	if err := env.Client.Delete(ctx, instance); err != nil {
+	if err := b.env.Client.Delete(ctx, instance); err != nil {
 		t.Fatal(err)
 	}
-	reconciler := &controller.InstanceReconciler{Client: env.Client, APIReader: withoutSecrets{env.Client}, Topology: kubetest.InstanceTopology()}
-	if _, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(instance)}); err != nil {
+	request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(instance)}
+
+	if _, err := reconciler.Reconcile(ctx, request); !apierrors.IsForbidden(err) {
+		t.Fatalf("in a namespace that stays, a Secret that cannot be read must fail the deletion: %v", err)
+	}
+	// No namespace controller runs here: a deleted namespace stays, marked as being deleted.
+	if err := b.env.Client.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: netNamespace}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(ctx, request); err != nil {
 		t.Fatalf("finalizing an instance whose Secret can no longer be read: %v", err)
+	}
+	if !b.gone(disk) {
+		t.Error("the instance did not take its boot disk with it")
+	}
+	if _, err := reconciler.Reconcile(ctx, request); err != nil {
+		t.Fatal(err)
 	}
 	if !b.gone(instance) {
 		t.Error("the instance kept its finalizer")
+	}
+}
+
+// The API server learns of the binding of the controller's rights a moment after a project was
+// made ready: an instance created in between waits, and its creation does not fail. A refusal
+// that lasts has another cause, which the instance reports.
+func TestInstanceWaitsForTheRightsOfItsProject(t *testing.T) {
+	b, reconciler := startUnbound(t)
+	network := &v1alpha1.ComputeNetwork{
+		ObjectMeta: metav1.ObjectMeta{Name: "net-a"},
+		Spec:       v1alpha1.ComputeNetworkSpec{ID: "1", RoutingMode: "REGIONAL", MTU: 1460},
+	}
+	b.create(network)
+	network.Status.SecurityGroup = "group-a"
+	subnetwork := b.subnetwork("sub-a", "net-a", "10.10.0.0/24")
+	subnetwork.Status.Attachment = "attachment-a"
+	for _, object := range []client.Object{network, subnetwork} {
+		if err := b.env.Client.Status().Update(ctx, object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.heldDisk("vm-1", "vm-1")
+	instance := b.instance("vm-1", bootDisk("vm-1"))
+	request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(instance)}
+
+	result, err := reconciler.Reconcile(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	condition := b.condition(instance)
+	if condition == nil || condition.Reason != v1alpha1.ReasonProvisioning || !strings.Contains(condition.Message, "the rights of the platform") {
+		t.Errorf("a new instance refused its Secret must wait for the rights of the platform, got %+v", condition)
+	}
+	// Nothing reports that the API server learned of a binding: the instance must look again.
+	if result.RequeueAfter <= 0 {
+		t.Error("an instance waiting for the rights of the platform is not looked at again")
+	}
+
+	reconciler.RightsGrace = 0
+	if _, err := reconciler.Reconcile(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	condition = b.condition(instance)
+	if condition == nil || condition.Reason != v1alpha1.ReasonBackendFailed || !strings.Contains(condition.Message, "forbidden") {
+		t.Errorf("a refusal that lasts must be reported with its cause, got %+v", condition)
 	}
 }
 

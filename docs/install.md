@@ -290,7 +290,11 @@ them in each project namespace it creates, and a `ValidatingAdmissionPolicy` of 
 refuses any other binding it would make: another role, another account, another namespace. The
 controller can neither list nor watch Secrets, and can neither create nor delete a pod; the
 gateway cannot list pods, and reads the log of the one pod the controller names on the
-instance. This needs Kubernetes 1.30 or later.
+instance. This needs Kubernetes 1.30 or later. If the controller's binding is removed from a
+project namespace, creating an instance there fails with the refusal of the cluster as its
+cause, and deleting one fails in the controller's log, until the binding is back: the
+controller makes it again when it restarts. Without the gateway's binding, only the serial port
+of the instances of that project cannot be read. Deleting the project still removes everything.
 
 One right does span the cluster, read-only: the controller lists and watches pods, of which it
 keeps those that run an instance. An installation with one backend, or none, holds none of the

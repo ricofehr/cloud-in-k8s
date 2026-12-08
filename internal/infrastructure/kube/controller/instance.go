@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -52,6 +53,9 @@ type InstanceReconciler struct {
 	// state of a machine that was just reset must not be read from a cache that predates it.
 	APIReader client.Reader
 	Topology  compute.Topology
+	// RightsGrace is how long after its creation an instance that is refused its Secret waits
+	// for the rights of the controller in its project namespace to be in force.
+	RightsGrace time.Duration
 }
 
 // SetupWithManager registers the reconciler.
@@ -444,6 +448,12 @@ func (r *InstanceReconciler) provision(ctx context.Context, instance *v1alpha1.C
 		return waitingFor, nil
 	}
 	if err := r.ensureUserData(ctx, instance); err != nil {
+		// The API server learns of the binding of the controller's rights in a project namespace
+		// a moment after it stored it: a project just made ready may refuse its first Secret.
+		// Past that moment a refusal has another cause, which the instance reports.
+		if apierrors.IsForbidden(err) && time.Since(instance.CreationTimestamp.Time) < r.RightsGrace {
+			return "the rights of the platform in the namespace of the project", nil
+		}
 		return "", err
 	}
 	pod, err := r.launcher(ctx, instance)
@@ -660,15 +670,22 @@ func (r *InstanceReconciler) finalize(ctx context.Context, instance *v1alpha1.Co
 // removeUserData deletes the configuration of the guest. The right to read it is bound in the
 // namespace of the project and goes with it: when a project is deleted, the cluster may remove
 // that binding before the instance is finalized. The Secret is then left to the cluster, which
-// deletes it with its namespace, or with the instance that owns it.
+// deletes it with its namespace. In a namespace that stays, a refusal is a failure like another.
 func (r *InstanceReconciler) removeUserData(ctx context.Context, instance *v1alpha1.ComputeInstance) error {
 	secret := &corev1.Secret{}
 	key := client.ObjectKey{Namespace: instance.Namespace, Name: backendName(instance)}
 	if err := r.APIReader.Get(ctx, key, secret); err != nil {
-		if apierrors.IsForbidden(err) {
-			return nil
+		if !apierrors.IsForbidden(err) {
+			return client.IgnoreNotFound(err)
 		}
-		return client.IgnoreNotFound(err)
+		namespace := &corev1.Namespace{}
+		if err := r.Client.Get(ctx, client.ObjectKey{Name: instance.Namespace}, namespace); err != nil {
+			return err
+		}
+		if namespace.DeletionTimestamp.IsZero() {
+			return err
+		}
+		return nil
 	}
 	if secret.Labels[ownerUIDLabel] != string(instance.UID) {
 		return nil

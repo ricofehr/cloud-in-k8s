@@ -42,6 +42,9 @@ const (
 	// failureRecheck is how long a reconciler waits before trying again something the backend
 	// refused: what failed may be put right outside the resource.
 	failureRecheck = 30 * time.Second
+	// rightsGrace is how long a new instance waits for the rights of the controller in its
+	// project namespace: far longer than an API server takes to learn of a binding.
+	rightsGrace = time.Minute
 )
 
 // errBackendConflict reports that the name of a backend object is taken by an object the

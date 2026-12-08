@@ -170,7 +170,9 @@ func addInstanceReconciler(manager ctrl.Manager, options Options) error {
 		return fmt.Errorf("the compute and network backends are enabled, so instances are served, but the cluster lacks these kinds: %s",
 			strings.Join(missing, ", "))
 	}
-	reconciler := &InstanceReconciler{Client: manager.GetClient(), APIReader: manager.GetAPIReader(), Topology: options.Topology}
+	reconciler := &InstanceReconciler{
+		Client: manager.GetClient(), APIReader: manager.GetAPIReader(), Topology: options.Topology, RightsGrace: rightsGrace,
+	}
 	return reconciler.SetupWithManager(manager)
 }
 

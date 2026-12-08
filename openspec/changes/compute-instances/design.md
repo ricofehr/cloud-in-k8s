@@ -226,6 +226,17 @@ two roles and `create` on role bindings, and a `ValidatingAdmissionPolicy` refus
 it makes that is not one of those two pairs, in a namespace carrying the project label. The controller
 cannot label a namespace it did not create. Secrets are never listed nor watched.
 
+Those bindings live in the namespace, which bounds them in time as well. The API server learns
+of a binding a moment after it stored it, so a new instance refused its Secret is reported as
+waiting for the rights of the platform, not as failed: its creation must not fail in a project
+that was just made ready. That lasts one minute from the creation of the instance; a refusal
+past it has another cause, a quota or an admission policy of the cluster, and is reported as a
+failure with that cause. And deleting a project deletes its namespace, where the cluster may
+remove the bindings before the instances are finalized: an instance whose Secret can no longer
+be read is then finalized all the same, and the Secret goes with the namespace. In a namespace
+that stays, the same refusal fails the deletion, which is retried: a binding removed by hand is
+not passed over in silence.
+
 Quotas are checked twice, like the single user of a disk: by the use case, and by the
 reconciler, because calls made at the same moment all pass the first check. An instance without
 a machine counts the instances that have one and those created before it, and gets none past a

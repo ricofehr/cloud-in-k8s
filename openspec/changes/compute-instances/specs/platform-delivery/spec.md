@@ -40,8 +40,9 @@ namespace, another account or another role.
 
 #### Scenario: Project namespace
 - **WHEN** a project is created on an installation that serves instances
-- **THEN** the controller holds, in the namespace of that project, the rights it needs to run
-  instances there, before anything can be created in the project
+- **THEN** the rights the controller needs to run instances there are bound to it in the
+  namespace of that project before the project is ready, and an instance created before the
+  cluster applies them waits for them: its creation does not fail
 
 ### Requirement: KubeVirt is part of the compute backend when instances are served
 With both backends enabled, the controller SHALL refuse to start on a cluster that lacks the
