@@ -195,10 +195,11 @@ rules:
   # What it writes for an instance outside the platform's own kinds, it may write in project
   # namespaces only, and the gateway reads pod logs there only: it binds the two roles below, to
   # itself and to the gateway, in each project namespace it creates, and an admission policy
-  # lets it bind nothing else, nowhere else.
+  # lets it bind nothing else, nowhere else. It watches the bindings it made, to make again one
+  # that is removed.
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["rolebindings"]
-    verbs: ["get", "create"]
+    verbs: ["get", "list", "watch", "create"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
     resourceNames: ["{{ .Release.Name }}-instance-workloads", "{{ .Release.Name }}-instance-console"]

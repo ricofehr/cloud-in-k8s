@@ -21,7 +21,8 @@ served by the backend that is there.
 With both backends enabled, the controller SHALL hold its rights on Secrets, and its right to
 change pods, in project namespaces only, the gateway SHALL hold its right to read pod logs in
 project namespaces only, and the controller SHALL NOT be able to extend either to another
-namespace, another account or another role.
+namespace, another account or another role. The controller SHALL make again a binding of
+those rights that is removed from the namespace of a project that is not being deleted.
 
 #### Scenario: Secret outside a project namespace
 - **WHEN** the controller's identity creates or reads a Secret in the platform namespace or in
@@ -43,6 +44,11 @@ namespace, another account or another role.
 - **THEN** the rights the controller needs to run instances there are bound to it in the
   namespace of that project before the project is ready, and an instance created before the
   cluster applies them waits for them: its creation does not fail
+
+#### Scenario: Binding removed from a project namespace
+- **WHEN** the binding of the controller's rights is deleted from the namespace of a project
+  that is not being deleted
+- **THEN** the controller makes it again
 
 ### Requirement: KubeVirt is part of the compute backend when instances are served
 With both backends enabled, the controller SHALL refuse to start on a cluster that lacks the

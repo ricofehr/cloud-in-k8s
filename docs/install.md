@@ -292,9 +292,11 @@ controller can neither list nor watch Secrets, and can neither create nor delete
 gateway cannot list pods, and reads the log of the one pod the controller names on the
 instance. This needs Kubernetes 1.30 or later. If the controller's binding is removed from a
 project namespace, creating an instance there fails with the refusal of the cluster as its
-cause, and deleting one fails in the controller's log, until the binding is back: the
-controller makes it again when it restarts. Without the gateway's binding, only the serial port
-of the instances of that project cannot be read. Deleting the project still removes everything.
+cause, and deleting one fails in the controller's log, until the binding is back. Without the
+gateway's binding, only the serial port of the instances of that project cannot be read. The
+controller watches the bindings it made, and makes again one that is removed; one that is
+changed in place it leaves as it is. Removing a binding therefore does not withdraw the rights
+of the platform from a project: deleting the project does, and removes everything made for it.
 
 One right does span the cluster, read-only: the controller lists and watches pods, of which it
 keeps those that run an instance. An installation with one backend, or none, holds none of the

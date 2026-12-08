@@ -414,6 +414,14 @@ func TestProjectsBindWorkloadRightsWhereInstancesAreServed(t *testing.T) {
 		binding.Subjects[0].Kind != "ServiceAccount" || binding.Subjects[0].Namespace != kubetest.PlatformNamespace {
 		t.Errorf("binding: %+v to %+v", binding.RoleRef, binding.Subjects)
 	}
+
+	first := binding.UID
+	if err := b.env.Client.Delete(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a binding removed from a project namespace to be made again", func() bool {
+		return b.get(binding) && binding.UID != first
+	})
 }
 
 // A disk an instance cannot have must not keep it from letting go of one it no longer lists.

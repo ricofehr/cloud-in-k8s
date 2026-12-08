@@ -7,10 +7,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -68,6 +70,10 @@ func NewManager(restConfig *rest.Config, options Options) (ctrl.Manager, error) 
 	if healthAddress == "" {
 		healthAddress = disabledAddress
 	}
+	ofAProject, err := labels.NewRequirement(v1alpha1.ProjectIDLabel, selection.Exists, nil)
+	if err != nil {
+		return nil, err
+	}
 	manager, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                  options.Scheme,
 		Metrics:                 metricsserver.Options{BindAddress: disabledAddress},
@@ -76,9 +82,11 @@ func NewManager(restConfig *rest.Config, options Options) (ctrl.Manager, error) 
 		LeaderElectionID:        leaderElectionID,
 		LeaderElectionNamespace: options.Namespace,
 		Controller:              config.Controller{SkipNameValidation: &options.AllowDuplicateNames},
-		// Of the pods of the cluster, only those that run an instance are watched and cached.
+		// Of the pods of the cluster, only those that run an instance are watched and cached, and
+		// of its role bindings, only those the platform made in project namespaces.
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&corev1.Pod{}: {Label: labels.SelectorFromSet(labels.Set{ownerKindLabel: instanceKind})},
+			&corev1.Pod{}:         {Label: labels.SelectorFromSet(labels.Set{ownerKindLabel: instanceKind})},
+			&rbacv1.RoleBinding{}: {Label: labels.NewSelector().Add(*ofAProject)},
 		}},
 	})
 	if err != nil {

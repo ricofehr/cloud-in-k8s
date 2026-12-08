@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -16,8 +17,13 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	ctrlbuilder "sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/ricofehr/gcp-in-k8s/internal/domain/iam"
 	"github.com/ricofehr/gcp-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
@@ -56,12 +62,33 @@ type RoleGrant struct {
 	Namespace      string
 }
 
-// SetupWithManager registers the reconciler.
+// SetupWithManager registers the reconciler. Where it binds rights in project namespaces, a
+// binding that is removed there brings its project back to be given it again.
 func (r *ProjectReconciler) SetupWithManager(manager ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(manager).
+	builder := ctrl.NewControllerManagedBy(manager).
 		For(&v1alpha1.Project{}).
-		Owns(&corev1.Namespace{}).
-		Complete(r)
+		Owns(&corev1.Namespace{})
+	if len(r.Grants) > 0 {
+		removed := predicate.Funcs{
+			CreateFunc:  func(event.CreateEvent) bool { return false },
+			UpdateFunc:  func(event.UpdateEvent) bool { return false },
+			GenericFunc: func(event.GenericEvent) bool { return false },
+		}
+		builder = builder.Watches(&rbacv1.RoleBinding{}, handler.EnqueueRequestsFromMapFunc(r.projectOfBinding), ctrlbuilder.WithPredicates(removed))
+	}
+	return builder.Complete(r)
+}
+
+// projectOfBinding maps a binding the reconciler made to the project it made it for. The label
+// alone is not trusted, which anyone who binds roles in a namespace of their own can set: the
+// binding must be one of the grants, in the namespace of the project it names.
+func (r *ProjectReconciler) projectOfBinding(_ context.Context, binding client.Object) []reconcile.Request {
+	project := binding.GetLabels()[v1alpha1.ProjectIDLabel]
+	granted := slices.ContainsFunc(r.Grants, func(grant RoleGrant) bool { return grant.Role == binding.GetName() })
+	if project == "" || !granted || binding.GetNamespace() != v1alpha1.ProjectNamespace(project) {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: project}}}
 }
 
 // Reconcile drives one Project towards its desired state.

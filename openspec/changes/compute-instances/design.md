@@ -222,7 +222,7 @@ So they are in a ClusterRole the chart binds nowhere (`secrets`: get, create, pa
 `pods`: patch), and the gateway's `get` on `pods/log` is in a second one. `ProjectReconciler`
 binds the first to the controller's service account and the second to the gateway's in each
 project namespace, before the project is reported ready; the controller holds `bind` on those
-two roles and `create` on role bindings, and a `ValidatingAdmissionPolicy` refuses any binding
+two roles and `get`, `list`, `watch` and `create` on role bindings, and a `ValidatingAdmissionPolicy` refuses any binding
 it makes that is not one of those two pairs, in a namespace carrying the project label. The controller
 cannot label a namespace it did not create. Secrets are never listed nor watched.
 
@@ -236,6 +236,13 @@ remove the bindings before the instances are finalized: an instance whose Secret
 be read is then finalized all the same, and the Secret goes with the namespace. In a namespace
 that stays, the same refusal fails the deletion, which is retried: a binding removed by hand is
 not passed over in silence.
+
+A binding removed from a project namespace is made again: `ProjectReconciler` watches the role
+bindings that carry the project label, the only ones the controller caches, and a deletion
+brings their project back to be reconciled. That adds `list` and `watch` on role bindings to
+the controller, which RBAC cannot narrow to a label; they are read rights on objects that hold
+no secret. A binding changed in place is left as it is: putting it right would take the right
+to update role bindings, which the controller does not have.
 
 Quotas are checked twice, like the single user of a disk: by the use case, and by the
 reconciler, because calls made at the same moment all pass the first check. An instance without

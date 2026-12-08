@@ -149,7 +149,7 @@ expect_rule "the controller drives virtual machines" '["virtualmachines"]' '["ge
 expect_rule "the controller resets virtual machines" '["virtualmachineinstances"]' '["get", "list", "watch", "delete"]'
 expect_rule "the controller follows the pods of instances" '["pods"]' '["list", "watch"]'
 expect_rule "the controller patches the pods of instances, in project namespaces" '["pods"]' '["patch"]'
-expect_rule "the controller binds its rights in project namespaces" '["rolebindings"]' '["get", "create"]'
+expect_rule "the controller binds its rights in project namespaces" '["rolebindings"]' '["get", "list", "watch", "create"]'
 expect_rule "the controller manages the Secret of an instance" '["secrets"]' '["get", "create", "patch", "delete"]'
 expect_rule "the controller deletes the disks of an instance" '["computedisks"]' '["delete"]'
 expect_rule "the controller reconciles instances" '["computeinstances"]' '["get", "list", "watch", "update"]'

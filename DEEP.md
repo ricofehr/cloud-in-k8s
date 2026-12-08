@@ -532,8 +532,8 @@ Instances are served when both backends are enabled, and then KubeVirt is requir
 other kind of a backend. Only then does the platform hold rights on virtual machines and on
 pods, and rights on Secrets outside its own namespace. Those on Secrets, the right to change a
 pod and the gateway's right to read pod logs are held in project namespaces only: the
-controller binds them as it creates each project, and an admission policy keeps it from binding
-anything else, anywhere else.
+controller binds them as it creates each project, makes again a binding that is removed, and
+an admission policy keeps it from binding anything else, anywhere else.
 
 ### 2.10 Sharing a cluster between projects
 
