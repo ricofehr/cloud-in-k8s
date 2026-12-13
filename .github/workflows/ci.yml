@@ -51,6 +51,17 @@ jobs:
         run: make test
       - name: Chart
         run: make chart-lint
+      - name: The packaged chart runs the image of its commit
+        run: |
+          make chart-package COMMIT="${GITHUB_SHA}"
+          images="$(helm template cloud-in-k8s "bin/cloud-in-k8s-0.0.0-g${GITHUB_SHA}.tgz" \
+            --namespace cloud-in-k8s --set gateway.externalURL=https://cloud.example.test \
+            | grep --extended-regexp '^\s+image: ' || true)"
+          echo "${images}"
+          if [[ -z "${images}" ]] || grep --invert-match --quiet " \"\?${IMAGE}:${GITHUB_SHA}\"\?\$" <<<"${images}"; then
+            echo "::error::the packaged chart does not default every image to ${IMAGE}:${GITHUB_SHA}, the image built from its commit"
+            exit 1
+          fi
 
   e2e:
     name: gcloud and Terraform against kind
@@ -563,7 +574,7 @@ jobs:
           kubectl describe pods --all-namespaces --selector '!app.kubernetes.io/name' | tail -n 300 || true
 
   publish:
-    name: publish the image
+    name: publish the image and the chart
     if: github.event_name == 'push'
     needs: [checks, e2e, network, storage, instances]
     runs-on: ubuntu-latest
@@ -581,3 +592,10 @@ jobs:
           docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin <<<"${REGISTRY_TOKEN}"
           docker build -t "${IMAGE}:${GITHUB_SHA}" .
           docker push "${IMAGE}:${GITHUB_SHA}"
+      - name: Package and push the chart
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin <<<"${REGISTRY_TOKEN}"
+          make chart-package COMMIT="${GITHUB_SHA}"
+          helm push "bin/cloud-in-k8s-0.0.0-g${GITHUB_SHA}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"

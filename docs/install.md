@@ -9,8 +9,17 @@
 
 ## Install
 
+The chart is published as an OCI artifact for every commit of the default branch whose pipeline
+passed, at `oci://ghcr.io/<owner>/charts/cloud-in-k8s` (`<owner>` in lower case):
+
+| | |
+|---|---|
+| Chart version | `0.0.0-g<commit>`, the full commit id |
+| Application version | `<commit>`: without an `image.tag`, the chart runs the image built from that commit |
+
 ```sh
-helm install cloud-in-k8s deploy/chart/cloud-in-k8s \
+helm install cloud-in-k8s oci://ghcr.io/<owner>/charts/cloud-in-k8s \
+  --version 0.0.0-g<commit> \
   --namespace cloud-in-k8s --create-namespace \
   --set gateway.externalURL=https://cloud.example.com \
   --set exposure.type=ingress \
@@ -18,6 +27,30 @@ helm install cloud-in-k8s deploy/chart/cloud-in-k8s \
   --set exposure.ingress.tls.clusterIssuer=example-issuer \
   --wait
 ```
+
+Pick a commit whose pipeline run completed: a run cancelled by the next push publishes neither
+the image nor the chart. The versions are pre-releases, so `helm` only finds them when
+`--version` names one; never use `--devel` or a version range, which would pick an arbitrary
+commit. Upgrades name the chart and its version the same way: upgrading from a checkout with
+`--reuse-values` would fall back to the checkout's application version, which names no image.
+
+**Pinning.** A chart version and an image tag are names in a registry, and a name can be made to
+point at something else by whoever may write there. Nothing published here is signed. To depend
+on exactly what you reviewed, pin both by digest:
+
+- the chart: note the digest `helm pull` prints for the version, and install
+  `oci://ghcr.io/<owner>/charts/cloud-in-k8s@sha256:<chart digest>`, or have your GitOps tool
+  record it;
+- the image: set `image.tag` to `<commit>@sha256:<image digest>`. The digest is the one the
+  registry reports for the tag `<commit>`, for example with `docker buildx imagetools inspect
+  ghcr.io/<owner>/cloud-in-k8s:<commit>`.
+
+The first time a chart is pushed, the registry creates its package with its own visibility:
+check that it can be pulled without a credential before a cluster depends on it.
+
+The chart in git, `deploy/chart/cloud-in-k8s`, installs the same way from a checkout; there
+`image.tag` has to be given, because the chart's own application version names no published
+image.
 
 The chart installs twelve CustomResourceDefinitions (group `cloudk8s.dev`), the gateway, the
 controller, a bootstrap Job and a ConfigMap holding the installation's configuration.
@@ -242,7 +275,7 @@ log names them.
 Then:
 
 ```sh
-helm upgrade cloud-in-k8s deploy/chart/cloud-in-k8s --namespace cloud-in-k8s --reuse-values \
+helm upgrade cloud-in-k8s oci://ghcr.io/<owner>/charts/cloud-in-k8s --version 0.0.0-g<commit> --namespace cloud-in-k8s --reuse-values \
   --set networkBackend.enabled=true \
   --set networkBackend.externalSubnet=<external subnet> \
   --set-json 'compute.reservedRanges=["<pod range>","<service range>","<node range>","<external range>"]'
@@ -304,7 +337,7 @@ names the missing kind.
 Then:
 
 ```sh
-helm upgrade cloud-in-k8s deploy/chart/cloud-in-k8s --namespace cloud-in-k8s --reuse-values \
+helm upgrade cloud-in-k8s oci://ghcr.io/<owner>/charts/cloud-in-k8s --version 0.0.0-g<commit> --namespace cloud-in-k8s --reuse-values \
   --set computeBackend.enabled=true
 ```
 
