@@ -14,13 +14,17 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/ricofehr/cloud-in-k8s/internal/application/auth"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
 )
 
 const (
 	accessTokenIssuer = "cloud-in-k8s"
-	// MaxLifetime bounds every token the platform issues or accepts.
+	// MaxLifetime bounds every service account token the platform issues or accepts.
 	MaxLifetime = time.Hour
-	keyIDClaim  = "kid"
+	// workforceType is the "typ" claim of a federated access token. A token without one is a
+	// service account token, as every token issued before federation is.
+	workforceType = "workforce"
+	keyIDClaim    = "kid"
 	// clockSkew is how far a client's clock may run ahead of or behind the gateway's.
 	clockSkew = 30 * time.Second
 )
@@ -49,33 +53,61 @@ func NewCodec(signingKeyPEM []byte) (*Codec, error) {
 
 type accessClaims struct {
 	jwt.RegisteredClaims
-	KeyID string `json:"kid"`
+	KeyID string `json:"kid,omitempty"`
+	// Type and what follows are set on federated access tokens only.
+	Type        string            `json:"typ,omitempty"`
+	Pool        string            `json:"pool,omitempty"`
+	PoolUID     string            `json:"pool_uid,omitempty"`
+	Provider    string            `json:"provider,omitempty"`
+	ProviderUID string            `json:"provider_uid,omitempty"`
+	Groups      []string          `json:"groups,omitempty"`
+	Attributes  map[string]string `json:"attrs,omitempty"`
+	DisplayName string            `json:"name,omitempty"`
 }
 
 // IssueAccessToken signs a platform access token for a service account.
 func (c *Codec) IssueAccessToken(claims auth.Claims, now time.Time) (auth.AccessToken, error) {
-	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, accessClaims{
-		RegisteredClaims: jwt.RegisteredClaims{
-			Issuer:    accessTokenIssuer,
-			Subject:   claims.Email,
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(MaxLifetime)),
-		},
-		KeyID: claims.KeyID,
-	})
-	signed, err := token.SignedString(c.signingKey)
+	return c.sign(accessClaims{RegisteredClaims: registered(claims.Email, now, MaxLifetime), KeyID: claims.KeyID}, MaxLifetime)
+}
+
+// IssueWorkforceToken signs a platform access token for a federated person. Its subject is the
+// principal identifier of the person.
+func (c *Codec) IssueWorkforceToken(claims auth.WorkforceClaims, lifetime time.Duration, now time.Time) (auth.AccessToken, error) {
+	if lifetime <= 0 || lifetime > iam.MaxSessionDuration {
+		return auth.AccessToken{}, fmt.Errorf("federated token lifetime %s is outside (0, %s]", lifetime, iam.MaxSessionDuration)
+	}
+	if claims.PoolUID == "" || claims.Provider == "" || claims.ProviderUID == "" || !iam.ValidSubject(claims.Subject) {
+		return auth.AccessToken{}, errors.New("a federated token needs a pool UID, a provider, a provider UID and a valid subject")
+	}
+	return c.sign(accessClaims{
+		RegisteredClaims: registered(iam.WorkforceSubjectMember(claims.Pool, claims.Subject), now, lifetime),
+		Type:             workforceType, Pool: claims.Pool, PoolUID: claims.PoolUID,
+		Provider: claims.Provider, ProviderUID: claims.ProviderUID,
+		Groups: claims.Groups, Attributes: claims.Attributes, DisplayName: claims.DisplayName,
+	}, lifetime)
+}
+
+func registered(subject string, now time.Time, lifetime time.Duration) jwt.RegisteredClaims {
+	return jwt.RegisteredClaims{
+		Issuer: accessTokenIssuer, Subject: subject,
+		IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(lifetime)),
+	}
+}
+
+func (c *Codec) sign(claims accessClaims, lifetime time.Duration) (auth.AccessToken, error) {
+	signed, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(c.signingKey)
 	if err != nil {
 		return auth.AccessToken{}, fmt.Errorf("sign access token: %w", err)
 	}
-	return auth.AccessToken{Value: signed, Lifetime: MaxLifetime}, nil
+	return auth.AccessToken{Value: signed, Lifetime: lifetime}, nil
 }
 
-// ParseAccessToken verifies a platform access token. A token signed with another algorithm
-// cannot be a platform token and yields auth.ErrForeignToken.
-func (c *Codec) ParseAccessToken(raw string, now time.Time) (auth.Claims, error) {
+// ParseAccessToken verifies a platform access token of either kind. A token signed with
+// another algorithm cannot be a platform token and yields auth.ErrForeignToken.
+func (c *Codec) ParseAccessToken(raw string, now time.Time) (auth.ParsedToken, error) {
 	unverified, _, err := jwt.NewParser().ParseUnverified(raw, &accessClaims{})
 	if err != nil || unverified.Method.Alg() != jwt.SigningMethodEdDSA.Alg() {
-		return auth.Claims{}, auth.ErrForeignToken
+		return auth.ParsedToken{}, auth.ErrForeignToken
 	}
 	var claims accessClaims
 	_, err = jwt.ParseWithClaims(raw, &claims,
@@ -87,9 +119,35 @@ func (c *Codec) ParseAccessToken(raw string, now time.Time) (auth.Claims, error)
 		jwt.WithTimeFunc(func() time.Time { return now }),
 	)
 	if err != nil {
-		return auth.Claims{}, fmt.Errorf("invalid access token: %w", err)
+		return auth.ParsedToken{}, fmt.Errorf("invalid access token: %w", err)
 	}
-	return auth.Claims{Email: claims.Subject, KeyID: claims.KeyID}, nil
+	var parsed auth.ParsedToken
+	switch claims.Type {
+	case "":
+		parsed = auth.ParsedToken{Claims: auth.Claims{Email: claims.Subject, KeyID: claims.KeyID}}
+	case workforceType:
+		if parsed, err = workforceToken(claims); err != nil {
+			return auth.ParsedToken{}, err
+		}
+	default:
+		return auth.ParsedToken{}, fmt.Errorf("access token of unknown type %q", claims.Type)
+	}
+	parsed.Issuer, parsed.ExpiresAt = claims.Issuer, claims.ExpiresAt.Time
+	if claims.IssuedAt != nil {
+		parsed.IssuedAt = claims.IssuedAt.Time
+	}
+	return parsed, nil
+}
+
+func workforceToken(claims accessClaims) (auth.ParsedToken, error) {
+	pool, subject, ok := iam.ParseWorkforceSubjectMember(claims.Subject)
+	if !ok || pool != claims.Pool || claims.PoolUID == "" || claims.Provider == "" || claims.ProviderUID == "" {
+		return auth.ParsedToken{}, errors.New("federated access token without a valid principal, pool UID, provider or provider UID")
+	}
+	return auth.ParsedToken{Kind: iam.WorkforceIdentity, Workforce: auth.WorkforceClaims{
+		Pool: pool, PoolUID: claims.PoolUID, Provider: claims.Provider, ProviderUID: claims.ProviderUID, Subject: subject,
+		Groups: claims.Groups, Attributes: claims.Attributes, DisplayName: claims.DisplayName,
+	}}, nil
 }
 
 // PeekServiceAccountJWT reads the issuer and key id of a JWT without verifying it.

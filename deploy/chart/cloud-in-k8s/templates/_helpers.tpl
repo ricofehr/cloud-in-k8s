@@ -84,6 +84,142 @@ what the range is for, unless it is an IPv4 CIDR block written at its network ad
 {{- end }}
 
 {{/*
+Fails, naming the issuer and where it is set, unless an issuer is an https URL with a host and
+without credentials, query or fragment. Takes the issuer and what sets it.
+*/}}
+{{- define "cloud-in-k8s.checkIssuer" -}}
+{{- $issuer := .issuer | default "" | toString -}}
+{{- if not (regexMatch "^https://[^/?#@]+(/[^?#]*)?$" $issuer) -}}
+{{- fail (printf "%s: issuer %q must be an https URL, without credentials, query or fragment" .what $issuer) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The workforce pool a federated administrator names. Fails unless the member follows the member
+grammar of the API: principal://…/workforcePools/<pool>/subject/<subject>, or
+principalSet://…/workforcePools/<pool>/ followed by group/<group>, attribute.<name>/<value> or
+*, where the pool id follows the pool id rules, the subject holds 1 to 127 bytes and a group or
+an attribute value 1 to 2048 bytes, none of them with a control character. Takes the member.
+*/}}
+{{- define "cloud-in-k8s.memberPool" -}}
+{{- $member := . -}}
+{{- $poolsPath := "iam.googleapis.com/locations/global/workforcePools/" -}}
+{{- $subjectPrefix := printf "principal://%s" $poolsPath -}}
+{{- $setPrefix := printf "principalSet://%s" $poolsPath -}}
+{{- $isSubject := hasPrefix $subjectPrefix $member -}}
+{{- $rest := "" -}}
+{{- if $isSubject -}}
+{{- $rest = trimPrefix $subjectPrefix $member -}}
+{{- else if hasPrefix $setPrefix $member -}}
+{{- $rest = trimPrefix $setPrefix $member -}}
+{{- end -}}
+{{- $poolID := regexFind "^[^/]*" $rest -}}
+{{- $valid := and (hasPrefix (printf "%s/" $poolID) $rest) (regexMatch "^[a-z][a-z0-9-]{4,61}[a-z0-9]$" $poolID) (not (hasPrefix "gcp-" $poolID)) -}}
+{{- $selector := trimPrefix (printf "%s/" $poolID) $rest -}}
+{{- $value := "" -}}
+{{- $maxBytes := 2048 -}}
+{{- if $isSubject -}}
+{{- $valid = and $valid (hasPrefix "subject/" $selector) -}}
+{{- $value = trimPrefix "subject/" $selector -}}
+{{- $maxBytes = 127 -}}
+{{- else if eq $selector "*" -}}
+{{- $value = $selector -}}
+{{- else if hasPrefix "group/" $selector -}}
+{{- $value = trimPrefix "group/" $selector -}}
+{{- else if regexMatch "^attribute\\.[a-z0-9_]{1,50}/" $selector -}}
+{{- $value = regexReplaceAll "^attribute\\.[a-z0-9_]{1,50}/" $selector "" -}}
+{{- else -}}
+{{- $valid = false -}}
+{{- end -}}
+{{- if not (and $valid $value (le (len $value) $maxBytes) (regexMatch "^[^\\p{Cc}]+$" $value)) -}}
+{{- fail (printf "federation.administrators: %q is not a principal:// or principalSet:// workforce member (subject of 1 to 127 bytes, group, attribute or whole pool, of a valid pool id, without control characters)" $member) -}}
+{{- end -}}
+{{- $poolID -}}
+{{- end }}
+
+{{/*
+The organization and federation settings of the configuration file, as JSON: the organization
+id, the allowed issuers, the declared workforce pools with their providers and the federated
+administrators. Every refusal names the pool, the provider and the field, or the member.
+*/}}
+{{- define "cloud-in-k8s.federation" -}}
+{{- /* A release installed before federation, upgraded with --reuse-values, has neither value. */ -}}
+{{- $organization := (.Values.organization | default dict).id | default "0" | toString -}}
+{{- if not (regexMatch "^[0-9]{1,19}$" $organization) -}}
+{{- fail (printf "organization.id %q must be 1 to 19 digits" $organization) -}}
+{{- end -}}
+{{- $federation := .Values.federation | default dict -}}
+{{- range $issuer := $federation.allowedIssuers -}}
+{{- include "cloud-in-k8s.checkIssuer" (dict "issuer" $issuer "what" "federation.allowedIssuers") -}}
+{{- end -}}
+{{- if and (or $federation.workforcePools $federation.administrators) (not .Values.bootstrap.enabled) -}}
+{{- fail "federation.workforcePools and federation.administrators are kept by the bootstrap: they need bootstrap.enabled" -}}
+{{- end -}}
+{{- $pools := dict -}}
+{{- $declared := list -}}
+{{- range $pool := $federation.workforcePools -}}
+{{- $poolID := $pool.id | default "" | toString -}}
+{{- $what := printf "federation.workforcePools: pool %q" $poolID -}}
+{{- if or (not (regexMatch "^[a-z][a-z0-9-]{4,61}[a-z0-9]$" $poolID)) (hasPrefix "gcp-" $poolID) -}}
+{{- fail (printf "%s: id must be 6 to 63 lowercase letters, digits or hyphens, start with a letter, not end with a hyphen and not start with gcp-" $what) -}}
+{{- end -}}
+{{- if hasKey $pools $poolID -}}
+{{- fail (printf "%s is listed twice" $what) -}}
+{{- end -}}
+{{- $_ := set $pools $poolID true -}}
+{{- $session := $pool.sessionDuration | default "3600s" | toString -}}
+{{- if not (regexMatch "^[0-9]+s$" $session) -}}
+{{- fail (printf "%s: sessionDuration %q must be a number of seconds such as 3600s" $what $session) -}}
+{{- end -}}
+{{- $seconds := trimSuffix "s" $session | atoi -}}
+{{- if or (lt $seconds 900) (gt $seconds 43200) -}}
+{{- fail (printf "%s: sessionDuration %s must be between 900s and 43200s" $what $session) -}}
+{{- end -}}
+{{- $providers := dict -}}
+{{- $declaredProviders := list -}}
+{{- range $provider := $pool.providers -}}
+{{- $providerID := $provider.id | default "" | toString -}}
+{{- $where := printf "%s: provider %q" $what $providerID -}}
+{{- if or (not (regexMatch "^[a-z0-9][a-z0-9-]{2,30}[a-z0-9]$" $providerID)) (hasPrefix "gcp-" $providerID) -}}
+{{- fail (printf "%s: id must be 4 to 32 lowercase letters, digits or hyphens, start and end with a letter or a digit and not start with gcp-" $where) -}}
+{{- end -}}
+{{- if hasKey $providers $providerID -}}
+{{- fail (printf "%s is listed twice" $where) -}}
+{{- end -}}
+{{- $_ := set $providers $providerID true -}}
+{{- if not $provider.issuerUri -}}
+{{- fail (printf "%s: issuerUri is required" $where) -}}
+{{- end -}}
+{{- include "cloud-in-k8s.checkIssuer" (dict "issuer" $provider.issuerUri "what" (printf "%s: issuerUri" $where)) -}}
+{{- if not $provider.clientId -}}
+{{- fail (printf "%s: clientId is required" $where) -}}
+{{- end -}}
+{{- $mapping := $provider.attributeMapping | default dict -}}
+{{- if not (hasKey $mapping "google.subject") -}}
+{{- fail (printf "%s: attributeMapping must map google.subject" $where) -}}
+{{- end -}}
+{{- range $key, $value := $mapping -}}
+{{- if not (regexMatch "^(google\\.subject|google\\.groups|google\\.display_name|attribute\\.[a-z0-9_]{1,50})$" $key) -}}
+{{- fail (printf "%s: attributeMapping key %q is not supported: use google.subject, google.groups, google.display_name or attribute.<name>" $where $key) -}}
+{{- end -}}
+{{- if not (regexMatch "^assertion\\.[A-Za-z_][A-Za-z0-9_]{0,127}$" (toString $value)) -}}
+{{- fail (printf "%s: attributeMapping %q = %q: only assertion.<claim>, naming one top-level claim, is supported" $where $key (toString $value)) -}}
+{{- end -}}
+{{- end -}}
+{{- $declaredProviders = append $declaredProviders (dict "id" $providerID "issuerUri" $provider.issuerUri "clientId" (toString $provider.clientId) "attributeMapping" $mapping "jwksJson" ($provider.jwksJson | default "") "disabled" ($provider.disabled | default false)) -}}
+{{- end -}}
+{{- $declared = append $declared (dict "id" $poolID "displayName" ($pool.displayName | default "") "description" ($pool.description | default "") "sessionDuration" $session "disabled" ($pool.disabled | default false) "providers" $declaredProviders) -}}
+{{- end -}}
+{{- range $member := $federation.administrators -}}
+{{- $poolID := include "cloud-in-k8s.memberPool" (toString $member) -}}
+{{- if not (hasKey $pools $poolID) -}}
+{{- fail (printf "federation.administrators: %q names workforce pool %q, which federation.workforcePools does not declare" (toString $member) $poolID) -}}
+{{- end -}}
+{{- end -}}
+{{- dict "organization" (dict "id" $organization) "federation" (dict "allowedIssuers" ($federation.allowedIssuers | default list) "workforcePools" $declared "administrators" ($federation.administrators | default list)) | toJson -}}
+{{- end }}
+
+{{/*
 The installation's configuration file, as JSON. It is validated here so that a mistake stops
 the install instead of crash-looping the workloads; the binary applies the same rules.
 */}}
@@ -188,7 +324,8 @@ the install instead of crash-looping the workloads; the binary applies the same 
 {{- fail (printf "%s: the url must start with https://" $what) -}}
 {{- end -}}
 {{- end -}}
-{{- dict "regions" .Values.compute.regions "reservedRanges" (.Values.compute.reservedRanges | default list) "networkBackend" (dict "enabled" .Values.networkBackend.enabled "externalSubnet" .Values.networkBackend.externalSubnet) "quotas" .Values.compute.quotas "computeBackend" (dict "enabled" .Values.computeBackend.enabled) "machineTypes" (.Values.compute.machineTypes | default list) "diskTypes" (.Values.compute.diskTypes | default list) "images" (.Values.compute.images | default list) "maxDiskSizeGb" .Values.compute.maxDiskSizeGb "compute" (dict "dnsServers" .Values.compute.dnsServers) | toJson -}}
+{{- $federation := include "cloud-in-k8s.federation" . | fromJson -}}
+{{- dict "organization" $federation.organization "federation" $federation.federation "regions" .Values.compute.regions "reservedRanges" (.Values.compute.reservedRanges | default list) "networkBackend" (dict "enabled" .Values.networkBackend.enabled "externalSubnet" .Values.networkBackend.externalSubnet) "quotas" .Values.compute.quotas "computeBackend" (dict "enabled" .Values.computeBackend.enabled) "machineTypes" (.Values.compute.machineTypes | default list) "diskTypes" (.Values.compute.diskTypes | default list) "images" (.Values.compute.images | default list) "maxDiskSizeGb" .Values.compute.maxDiskSizeGb "compute" (dict "dnsServers" .Values.compute.dnsServers) | toJson -}}
 {{- end }}
 
 {{/* Mount of the configuration file, shared by the workloads that read it. */}}

@@ -31,6 +31,7 @@ spec:
             - bootstrap
             - --external-url={{ include "cloud-in-k8s.externalURL" . }}
             - --timeout={{ .Values.bootstrap.timeout }}
+            - --config=/etc/cloud-in-k8s/config.json
           env:
             {{- include "cloud-in-k8s.namespaceEnv" . | nindent 12 }}
           resources:
@@ -40,4 +41,8 @@ spec:
             limits:
               memory: 128Mi
           {{- include "cloud-in-k8s.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            {{- include "cloud-in-k8s.configVolumeMount" . | nindent 12 }}
+      volumes:
+        {{- include "cloud-in-k8s.configVolume" . | nindent 8 }}
 {{- end }}

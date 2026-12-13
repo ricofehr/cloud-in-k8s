@@ -40,7 +40,9 @@ func TestDeepDocListsEveryMethod(t *testing.T) {
 			}
 		}
 	}
-	// The endpoints outside the services (token, batch, description, health) have rows too.
+	// The endpoints outside the services (token, batch, description, health) have rows too. The
+	// Security Token Service is a service: its endpoints, which take no credential, are counted
+	// with the methods above.
 	const outsideServices = 8
 	if documented != methods+outsideServices {
 		t.Errorf("DEEP.md documents %d methods, the gateway serves %d in its services and %d outside them",

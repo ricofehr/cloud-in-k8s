@@ -65,6 +65,7 @@ func TestRoleCatalogue(t *testing.T) {
 		"roles/resourcemanager.projectIamAdmin", "roles/resourcemanager.projectCreator",
 		"roles/compute.networkAdmin", "roles/compute.securityAdmin", "roles/compute.networkViewer",
 		"roles/compute.storageAdmin", "roles/compute.instanceAdmin.v1", "roles/compute.networkUser",
+		"roles/iam.workforcePoolAdmin", "roles/iam.workforcePoolViewer",
 	}
 	for _, name := range required {
 		role, ok := LookupRole(name)
@@ -287,6 +288,38 @@ func TestComputeInstanceRoles(t *testing.T) {
 	for _, permission := range []string{PermFirewallsCreate, PermNetworksCreate, PermSubnetworksCreate} {
 		if holds("roles/compute.instanceAdmin.v1", permission) {
 			t.Errorf("instanceAdmin holds %s", permission)
+		}
+	}
+}
+
+func TestWorkforcePoolRoles(t *testing.T) {
+	sameSet := func(roleName string, want []string) {
+		t.Helper()
+		role, _ := LookupRole(roleName)
+		got := slices.Sorted(slices.Values(role.Permissions))
+		want = slices.Sorted(slices.Values(want))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s holds %v, want %v", roleName, got, want)
+		}
+	}
+	reads := []string{PermWorkforcePoolsGet, PermWorkforcePoolsList, PermWorkforcePoolProvidersGet, PermWorkforcePoolProvidersList}
+	writes := []string{
+		PermWorkforcePoolsCreate, PermWorkforcePoolsUpdate, PermWorkforcePoolsDelete,
+		PermWorkforcePoolProvidersCreate, PermWorkforcePoolProvidersUpdate, PermWorkforcePoolProvidersDelete,
+	}
+	sameSet("roles/iam.workforcePoolAdmin", slices.Concat(reads, writes))
+	sameSet("roles/iam.workforcePoolViewer", reads)
+
+	holds := func(roleName, permission string) bool {
+		role, _ := LookupRole(roleName)
+		return slices.Contains(role.Permissions, permission)
+	}
+	for _, permission := range slices.Concat(reads, writes) {
+		if !holds("roles/owner", permission) {
+			t.Errorf("the owner, which the platform administrator is, lacks %s", permission)
+		}
+		if holds("roles/viewer", permission) != isRead(permission) || holds("roles/editor", permission) != isRead(permission) {
+			t.Errorf("viewer or editor: unexpected grant state of %s", permission)
 		}
 	}
 }

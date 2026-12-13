@@ -19,6 +19,9 @@ import (
 const (
 	creator         = "creator@platform-system.iam.gserviceaccount.com"
 	creatorUniqueID = "100000000000000000001"
+	// federatedCreator is a person of the workforce pool people, whose UID pins the binding.
+	federatedCreator = "principal://iam.googleapis.com/locations/global/workforcePools/people/subject/alice"
+	peoplePoolUID    = "8f1c2a4e-0000-4000-8000-000000000001"
 )
 
 var ctx = context.Background()
@@ -49,13 +52,35 @@ func TestProjectReconciler(t *testing.T) {
 	env := kubetest.Start(t)
 	env.StartControllers(t, kubetest.Topology(false))
 
-	for _, name := range []string{"project-one", "project-two"} {
-		project := &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.ProjectSpec{Creator: creator, CreatorUniqueID: creatorUniqueID}}
+	// The gateway records the creator as a member; projects stored before federation hold a bare
+	// email, as project-two does.
+	for name, storedCreator := range map[string]string{"project-one": "serviceAccount:" + creator, "project-two": creator} {
+		project := &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.ProjectSpec{Creator: storedCreator, CreatorUniqueID: creatorUniqueID}}
 		if err := env.Client.Create(ctx, project); err != nil {
 			t.Fatal(err)
 		}
 	}
+	federated := &v1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "project-federated"},
+		Spec:       v1alpha1.ProjectSpec{Creator: federatedCreator, CreatorUniqueID: peoplePoolUID},
+	}
+	if err := env.Client.Create(ctx, federated); err != nil {
+		t.Fatal(err)
+	}
 	one, two := readyProject(t, env, "project-one"), readyProject(t, env, "project-two")
+	readyProject(t, env, "project-federated")
+
+	t.Run("federated creator is owner, pinned to its pool", func(t *testing.T) {
+		policy := &v1alpha1.IAMPolicy{}
+		if err := env.Client.Get(ctx, client.ObjectKey{Namespace: "cloud-project-federated", Name: v1alpha1.ProjectPolicyName}, policy); err != nil {
+			t.Fatal(err)
+		}
+		if len(policy.Spec.Bindings) != 1 || policy.Spec.Bindings[0].Role != "roles/owner" ||
+			len(policy.Spec.Bindings[0].Members) != 1 || policy.Spec.Bindings[0].Members[0] != federatedCreator ||
+			policy.Spec.MemberIDs[federatedCreator] != peoplePoolUID || len(policy.Spec.MemberIDs) != 1 {
+			t.Fatalf("policy of a project a federated person created %+v", policy.Spec)
+		}
+	})
 
 	t.Run("no workload rights where no instance is served", func(t *testing.T) {
 		bindings := &rbacv1.RoleBindingList{}
@@ -77,6 +102,18 @@ func TestProjectReconciler(t *testing.T) {
 		}
 		if one.Status.Namespace != "cloud-project-one" {
 			t.Errorf("status.namespace = %q", one.Status.Namespace)
+		}
+	})
+
+	t.Run("creator stored as a bare email is owner", func(t *testing.T) {
+		policy := &v1alpha1.IAMPolicy{}
+		if err := env.Client.Get(ctx, client.ObjectKey{Namespace: "cloud-project-two", Name: v1alpha1.ProjectPolicyName}, policy); err != nil {
+			t.Fatal(err)
+		}
+		if len(policy.Spec.Bindings) != 1 || len(policy.Spec.Bindings[0].Members) != 1 ||
+			policy.Spec.Bindings[0].Members[0] != "serviceAccount:"+creator ||
+			policy.Spec.MemberIDs["serviceAccount:"+creator] != creatorUniqueID {
+			t.Fatalf("policy of a project stored before federation %+v", policy.Spec)
 		}
 	})
 

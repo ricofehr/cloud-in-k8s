@@ -17,6 +17,9 @@ type PolicyStore interface {
 	Set(ctx context.Context, projectID string, policy domain.Policy) (domain.Policy, error)
 	// GetAdmin returns the platform-wide administrator policy, empty when none exists.
 	GetAdmin(ctx context.Context) (domain.Policy, error)
+	// SetAdmin replaces the platform-wide administrator policy, creating it when none exists; a
+	// stale etag yields ABORTED.
+	SetAdmin(ctx context.Context, policy domain.Policy) (domain.Policy, error)
 }
 
 // Authorizer decides whether a caller holds a permission.

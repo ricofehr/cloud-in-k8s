@@ -3,6 +3,8 @@ module github.com/ricofehr/cloud-in-k8s
 go 1.27.4
 
 require (
+	github.com/coreos/go-oidc/v3 v3.22.0
+	github.com/go-jose/go-jose/v4 v4.1.8
 	github.com/go-logr/logr v1.4.3
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	k8s.io/api v0.37.0

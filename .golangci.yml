@@ -38,6 +38,10 @@ linters:
               desc: the domain must not depend on the application layer
             - pkg: github.com/ricofehr/cloud-in-k8s/internal/infrastructure
               desc: the domain must not depend on infrastructure
+            - pkg: github.com/coreos/go-oidc
+              desc: verifying identity provider tokens is an adapter, in internal/infrastructure/oidcverify
+            - pkg: github.com/go-jose/go-jose
+              desc: verifying identity provider tokens is an adapter, in internal/infrastructure/oidcverify
         application:
           files:
             - "**/internal/application/**"
@@ -51,6 +55,10 @@ linters:
               desc: use cases must not depend on a transport
             - pkg: github.com/ricofehr/cloud-in-k8s/internal/infrastructure
               desc: use cases must depend on ports, not on adapters
+            - pkg: github.com/coreos/go-oidc
+              desc: use cases verify identity provider tokens through a port, implemented in internal/infrastructure/oidcverify
+            - pkg: github.com/go-jose/go-jose
+              desc: use cases verify identity provider tokens through a port, implemented in internal/infrastructure/oidcverify
   exclusions:
     rules:
       - path: _test\.go

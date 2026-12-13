@@ -27,7 +27,10 @@ type Authenticator interface {
 type Router struct {
 	// Services maps a Google service name ("iam") to the handler of its API. A handler sees
 	// paths without the service prefix and a request context carrying the authenticated caller.
-	Services      map[string]http.Handler
+	Services map[string]http.Handler
+	// Public maps exact paths to the handlers of endpoints that take no bearer credential. They
+	// are looked up before the services, and never from a batch.
+	Public        map[string]http.Handler
 	Authenticator Authenticator
 	// Ready reports whether the gateway can serve, that is, whether it reaches the cluster API.
 	Ready func(ctx context.Context) error
@@ -69,6 +72,10 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 	case openAPIPath, swaggerPath, swaggerInitPath:
 		rt.description(w, r)
 	default:
+		if public, found := rt.Public[r.URL.Path]; found {
+			public.ServeHTTP(w, r)
+			return
+		}
 		rt.service(w, r)
 	}
 }

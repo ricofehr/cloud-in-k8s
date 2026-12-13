@@ -25,9 +25,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/oidcverify/oidctest"
 	"github.com/ricofehr/cloud-in-k8s/internal/wiring"
 )
 
@@ -81,8 +83,10 @@ func TestWithRealClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	gatewayURL := "http://" + listener.Addr().String()
+	issuerKeyPath, federation := declaredFederation(t, workDir)
 	config := wiring.Config{
 		ExternalURL: gatewayURL, Namespace: kubetest.PlatformNamespace, Topology: topology, Console: simulatedConsole{},
+		Federation: federation,
 	}
 	handler, err := wiring.NewGateway(ctx, env.Client, config)
 	if err != nil {
@@ -108,7 +112,8 @@ func TestWithRealClients(t *testing.T) {
 	suite := exec.CommandContext(ctx, "./run.sh", gatewayURL, adminKeyPath)
 	suite.Env = append(os.Environ(), "GATEWAY_LOG_CMD=cat "+logPath, "E2E_REGION="+kubetest.Region,
 		"E2E_NETWORK_BACKEND="+strconv.FormatBool(networkBackend), "E2E_COMPUTE_BACKEND="+strconv.FormatBool(computeBackend),
-		"E2E_IMAGE_PROJECT=debian-cloud", "E2E_IMAGE_FAMILY=debian-12", "E2E_EXPANDABLE_DISK_TYPE=pd-ssd")
+		"E2E_IMAGE_PROJECT=debian-cloud", "E2E_IMAGE_FAMILY=debian-12", "E2E_EXPANDABLE_DISK_TYPE=pd-ssd",
+		"E2E_ISSUER_KEY="+issuerKeyPath, "E2E_ISSUER_URI="+issuerURI)
 	suite.Stdout, suite.Stderr = os.Stdout, os.Stderr
 	if err := suite.Run(); err != nil {
 		gatewayLog, _ := os.ReadFile(logPath)
@@ -116,6 +121,44 @@ func TestWithRealClients(t *testing.T) {
 	}
 	for _, call := range undescribedCalls(t, logPath) {
 		t.Errorf("the clients made a call the gateway served and the API description does not list: %s", call)
+	}
+}
+
+// issuerURI names the test identity provider. The gateway never calls it: the declared provider
+// carries its keys inline.
+const issuerURI = "https://idp.example.com/realms/cloud"
+
+// declaredFederation makes the signing key of the test identity provider and declares, as the
+// chart values do, the pool and provider run.sh signs people in with and the administrator group
+// it uses. It returns the path of the key file and the declarations.
+func declaredFederation(t *testing.T, workDir string) (string, iam.Federation) {
+	t.Helper()
+	key, err := oidctest.GenerateKey("e2e-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := key.PEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(workDir, "issuer.pem")
+	if err := os.WriteFile(keyPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	jwks, err := oidctest.JWKS(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keyPath, iam.Federation{
+		OrganizationID: iam.DefaultOrganizationID,
+		Pools: []iam.DeclaredWorkforcePool{{
+			Pool: iam.WorkforcePool{ID: "people", DisplayName: "People"},
+			Providers: []iam.WorkforcePoolProvider{{
+				ID: "corp-idp", IssuerURI: issuerURI, ClientID: "cloud-portal", JWKS: jwks,
+				AttributeMapping: map[string]string{iam.MappingSubject: "assertion.sub", iam.MappingGroups: "assertion.groups"},
+			}},
+		}},
+		Administrators: []string{iam.WorkforceGroupMember("people", "admins")},
 	}
 }
 

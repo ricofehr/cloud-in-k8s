@@ -35,7 +35,7 @@ const usage = `Usage: cloud-in-k8s <command> [flags]
 Commands:
   gateway     serve the Google-compatible REST API
   controller  run the reconcilers
-  bootstrap   create the platform administrator, once
+  bootstrap   create the platform administrator, once, and keep the declared workforce pools
 
 Run "cloud-in-k8s <command> -h" for the flags of a command.
 `
@@ -70,7 +70,7 @@ func externalURLFlag(flags *flag.FlagSet) *string {
 }
 
 func configFlag(flags *flag.FlagSet) *string {
-	return flags.String("config", "", "path of the installation's configuration file (regions, zones, network backend)")
+	return flags.String("config", "", "path of the installation's configuration file (regions, zones, network backend, organization, federation)")
 }
 
 func requireFlags(values map[string]string) error {
@@ -102,6 +102,10 @@ func runGateway(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	federation, err := wiring.LoadFederation(*configPath)
+	if err != nil {
+		return err
+	}
 	restConfig, err := ctrl.GetConfig()
 	if err != nil {
 		return err
@@ -110,7 +114,7 @@ func runGateway(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	config := wiring.Config{ExternalURL: *externalURL, Namespace: *namespace, Topology: topology}
+	config := wiring.Config{ExternalURL: *externalURL, Namespace: *namespace, Topology: topology, Federation: federation}
 	if topology.InstancesServed() {
 		// The serial port of an instance is read from the log of its pod, which only an
 		// installation serving instances holds the right to read.
@@ -197,19 +201,35 @@ func runController(ctx context.Context, args []string) error {
 	return manager.Start(ctx)
 }
 
+// bootstrapConfig reads the configuration the bootstrap reconciles, with the loader that refuses
+// a configuration without the federation section: the gateway's loader would read such a file
+// as declaring no pool and no administrator, and the bootstrap would delete them all.
+func bootstrapConfig(namespace, externalURL, configPath string) (wiring.Config, error) {
+	federation, err := wiring.LoadDeclaredFederation(configPath)
+	if err != nil {
+		return wiring.Config{}, err
+	}
+	return wiring.Config{ExternalURL: externalURL, Namespace: namespace, Federation: federation}, nil
+}
+
 func runBootstrap(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("bootstrap", flag.ExitOnError)
 	timeout := flags.Duration("timeout", 5*time.Minute, "how long to wait for the controller to provision the system project")
-	namespace, externalURL := namespaceFlag(flags), externalURLFlag(flags)
+	namespace, externalURL, configPath := namespaceFlag(flags), externalURLFlag(flags), configFlag(flags)
 	_ = flags.Parse(args)
-	if err := requireFlags(map[string]string{"namespace": *namespace, "external-url": *externalURL}); err != nil {
+	// The configuration, with its federation section, is required: without it, the bootstrap
+	// would take the declared pools and administrators for none and remove them.
+	if err := requireFlags(map[string]string{"namespace": *namespace, "external-url": *externalURL, "config": *configPath}); err != nil {
+		return err
+	}
+	config, err := bootstrapConfig(*namespace, *externalURL, *configPath)
+	if err != nil {
 		return err
 	}
 	kubeClient, err := newClient()
 	if err != nil {
 		return err
 	}
-	config := wiring.Config{ExternalURL: *externalURL, Namespace: *namespace}
 	if err := wiring.NewBootstrapper(kubeClient, config, *timeout).Run(ctx); err != nil {
 		return err
 	}

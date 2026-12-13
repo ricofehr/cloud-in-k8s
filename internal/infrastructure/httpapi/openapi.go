@@ -93,6 +93,9 @@ func OpenAPI(title, version string, services map[string][]Route) ([]byte, error)
 			if route.Method != http.MethodGet && route.Method != http.MethodDelete {
 				operation["requestBody"] = object{"content": object{"application/json": object{"schema": object{"type": "object"}}}}
 			}
+			if route.Public {
+				describePublic(operation)
+			}
 			path := "/" + service + route.Path
 			item, known := paths[path].(object)
 			if !known {
@@ -115,19 +118,40 @@ func OpenAPI(title, version string, services map[string][]Route) ([]byte, error)
 		"components": object{
 			"securitySchemes": object{"bearer": object{
 				"type": "http", "scheme": "bearer",
-				"description": "Access token of a service account, obtained from /token with the JWT-bearer grant.",
+				"description": "Access token of a service account, obtained from /token with the JWT-bearer grant, " +
+					"or of a federated person, obtained from /sts/v1/token with the token-exchange grant.",
 			}},
-			"schemas": object{"Error": object{
-				"type": "object",
-				"properties": object{"error": object{
+			"schemas": object{
+				"Error": object{
 					"type": "object",
-					"properties": object{
-						"code": object{"type": "integer"}, "message": object{"type": "string"}, "status": object{"type": "string"},
-					},
-				}},
-			}},
+					"properties": object{"error": object{
+						"type": "object",
+						"properties": object{
+							"code": object{"type": "integer"}, "message": object{"type": "string"}, "status": object{"type": "string"},
+						},
+					}},
+				},
+				"OAuthError": object{
+					"type":       "object",
+					"properties": object{"error": object{"type": "string"}, "error_description": object{"type": "string"}},
+				},
+			},
 		},
 	}, "", "  ")
+}
+
+// describePublic marks an operation as taking no credential, which overrides the bearer
+// scheme the document requires everywhere else. Such an operation is an OAuth 2.0 endpoint: it
+// takes a form, and answers its errors in the OAuth format.
+func describePublic(operation object) {
+	operation["security"] = []object{}
+	schema := object{"schema": object{"type": "object"}}
+	operation["requestBody"] = object{"content": object{"application/x-www-form-urlencoded": schema, "application/json": schema}}
+	responses, _ := operation["responses"].(object)
+	responses["default"] = object{
+		"description": "Error, in the OAuth 2.0 format",
+		"content":     object{"application/json": object{"schema": object{"$ref": "#/components/schemas/OAuthError"}}},
+	}
 }
 
 // description serves the description of the API and the page that renders it. Both are

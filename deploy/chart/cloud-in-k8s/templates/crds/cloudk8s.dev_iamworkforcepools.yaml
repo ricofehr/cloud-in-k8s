@@ -1,0 +1,86 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: iamworkforcepools.cloudk8s.dev
+spec:
+  group: cloudk8s.dev
+  names:
+    kind: IAMWorkforcePool
+    listKind: IAMWorkforcePoolList
+    plural: iamworkforcepools
+    singular: iamworkforcepool
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.disabled
+      name: Disabled
+      type: boolean
+    - jsonPath: .spec.declared
+      name: Declared
+      type: boolean
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          IAMWorkforcePool is a Google Cloud workforce pool. Its UID pins the bindings granted to its
+          people and the tokens issued to them: a pool created again under the same id holds none.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: IAMWorkforcePoolSpec is the state of a workforce pool. The
+              pool id is the object name.
+            properties:
+              declared:
+                description: 'Declared marks a pool the installation declares: the
+                  API does not change it.'
+                type: boolean
+              description:
+                maxLength: 256
+                type: string
+              disabled:
+                type: boolean
+              displayName:
+                maxLength: 32
+                type: string
+              parent:
+                description: Parent is the organization the pool belongs to, "organizations/<id>".
+                pattern: ^organizations/[0-9]{1,19}$
+                type: string
+              sessionDuration:
+                description: SessionDuration is how long an access token obtained
+                  through the pool lasts.
+                type: string
+            required:
+            - parent
+            - sessionDuration
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: invalid workforce pool id
+          rule: self.metadata.name.matches('^[a-z][a-z0-9-]{4,61}[a-z0-9]$') && !self.metadata.name.startsWith('gcp-')
+    served: true
+    storage: true
+    subresources: {}

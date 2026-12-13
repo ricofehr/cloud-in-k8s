@@ -54,7 +54,7 @@ func (h *Handler) started(r *http.Request, at scope, ref operation.Ref, err erro
 		return nil, err
 	}
 	body := h.renderOperation(at, ref, operation.State{})
-	body.User = httpapi.Caller(r).Email
+	body.User = httpapi.Caller(r).Username()
 	return body, nil
 }
 

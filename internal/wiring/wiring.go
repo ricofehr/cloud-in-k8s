@@ -18,13 +18,17 @@ import (
 	appcompute "github.com/ricofehr/cloud-in-k8s/internal/application/compute"
 	appiam "github.com/ricofehr/cloud-in-k8s/internal/application/iam"
 	"github.com/ricofehr/cloud-in-k8s/internal/application/resourcemanager"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/sts"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/computev1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/crmv1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/iamv1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/stsv1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/oidcverify"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/token"
 )
 
@@ -45,6 +49,39 @@ type Config struct {
 	// Console reads the serial port of instances; the gateway needs it on an installation that
 	// serves instances.
 	Console appcompute.SerialConsole
+	// Federation is the organization workforce pools belong to and the issuers whose keys the
+	// gateway may fetch.
+	Federation iam.Federation
+}
+
+// LoadFederation reads the federation settings of the installation's configuration file: the
+// organization id, "0" when the file states none, and the allowed issuers.
+func LoadFederation(path string) (iam.Federation, error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // G304: the path comes from the operator's command line.
+	if err != nil {
+		return iam.Federation{}, fmt.Errorf("read the configuration file: %w", err)
+	}
+	federation, err := iam.ParseFederation(raw)
+	if err != nil {
+		return iam.Federation{}, fmt.Errorf("configuration file %s: %w", path, err)
+	}
+	return federation, nil
+}
+
+// LoadDeclaredFederation reads the federation settings the bootstrap reconciles. It refuses a
+// configuration without the federation section, as a file written before federation existed
+// would be: the bootstrap would take it for one declaring no pool and no administrator, and
+// delete them all. The chart always writes the section, possibly empty.
+func LoadDeclaredFederation(path string) (iam.Federation, error) {
+	federation, err := LoadFederation(path)
+	if err != nil {
+		return iam.Federation{}, err
+	}
+	if !federation.Stated {
+		return iam.Federation{}, fmt.Errorf(
+			"configuration file %s has no federation section: refusing to reconcile the declared workforce pools and administrators against it", path)
+	}
+	return federation, nil
 }
 
 // LoadTopology reads the installation's configuration file.
@@ -105,26 +142,30 @@ func newCompute(kubeClient client.Client, config Config, authorizer appcompute.A
 }
 
 type stores struct {
-	projects *store.Projects
-	accounts *store.Accounts
-	keys     *store.Keys
-	policies *store.Policies
-	secrets  *store.Secrets
+	projects  *store.Projects
+	accounts  *store.Accounts
+	keys      *store.Keys
+	policies  *store.Policies
+	secrets   *store.Secrets
+	pools     *store.WorkforcePools
+	providers *store.WorkforceProviders
 }
 
 func newStores(kubeClient client.Client, namespace string) stores {
 	return stores{
-		projects: &store.Projects{Client: kubeClient},
-		accounts: &store.Accounts{Client: kubeClient},
-		keys:     &store.Keys{Client: kubeClient},
-		policies: &store.Policies{Client: kubeClient, PlatformNamespace: namespace},
-		secrets:  &store.Secrets{Client: kubeClient, Namespace: namespace},
+		projects:  &store.Projects{Client: kubeClient},
+		accounts:  &store.Accounts{Client: kubeClient},
+		keys:      &store.Keys{Client: kubeClient},
+		policies:  &store.Policies{Client: kubeClient, PlatformNamespace: namespace},
+		secrets:   &store.Secrets{Client: kubeClient, Namespace: namespace},
+		pools:     &store.WorkforcePools{Client: kubeClient},
+		providers: &store.WorkforceProviders{Client: kubeClient},
 	}
 }
 
 func newIAM(s stores, tokenURL string) *appiam.Service {
 	return &appiam.Service{
-		Accounts: s.accounts, Keys: s.keys, Policies: s.policies,
+		Accounts: s.accounts, Keys: s.keys, Policies: s.policies, Pools: s.pools,
 		Authorizer: &appiam.Authorizer{Policies: s.policies},
 		Generator:  token.KeyGenerator{}, TokenURL: tokenURL, Now: time.Now,
 	}
@@ -146,7 +187,7 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 	}
 	externalURL := strings.TrimRight(config.ExternalURL, "/")
 	authentication := &auth.Service{
-		Accounts: s.accounts, Keys: s.keys, Projects: s.projects,
+		Accounts: s.accounts, Keys: s.keys, Projects: s.projects, Pools: s.pools, Providers: s.providers,
 		Codec: codec, ExternalURL: externalURL, Now: time.Now,
 	}
 	iamService := newIAM(s, tokenURL(config.ExternalURL))
@@ -168,12 +209,20 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 	if err != nil {
 		return nil, err
 	}
+	workforce := &appiam.Workforce{
+		Pools: s.pools, Providers: s.providers, Authorizer: iamService.Authorizer, Federation: config.Federation,
+	}
+	tokenService := &stsv1.Handler{STS: &sts.Service{
+		Pools: s.pools, Providers: s.providers, Verifier: oidcverify.New(config.Federation.AllowedIssuers),
+		Issuer: codec, Tokens: authentication, Now: time.Now,
+	}}
 	return &httpapi.Router{
 		Services: map[string]http.Handler{
-			iamv1.ServiceName:     &iamv1.Handler{IAM: iamService},
+			iamv1.ServiceName:     &iamv1.Handler{IAM: iamService, Workforce: workforce},
 			crmv1.ServiceName:     &crmv1.Handler{Projects: projects, IAM: iamService},
 			computev1.ServiceName: &computev1.Handler{Compute: computeService, ExternalURL: externalURL},
 		},
+		Public:        tokenService.Public(),
 		Authenticator: authentication,
 		Ready:         ClusterReachable(kubeClient),
 		Description:   description,
@@ -190,15 +239,21 @@ const (
 func Routes() map[string][]httpapi.Route {
 	return map[string][]httpapi.Route{
 		iamv1.ServiceName: iamv1.Routes(), crmv1.ServiceName: crmv1.Routes(), computev1.ServiceName: computev1.Routes(),
+		stsv1.ServiceName: stsv1.Routes(),
 	}
 }
 
-// NewBootstrapper builds the bootstrap of the platform administrator.
+// NewBootstrapper builds the bootstrap of the platform administrator, which also keeps the
+// workforce pools and the federated administrators the configuration declares.
 func NewBootstrapper(kubeClient client.Client, config Config, timeout time.Duration) *bootstrap.Bootstrapper {
 	s := newStores(kubeClient, config.Namespace)
+	iamService := newIAM(s, tokenURL(config.ExternalURL))
 	return &bootstrap.Bootstrapper{
 		Projects: s.projects, Policies: s.policies, Vault: s.secrets, Keys: s.keys,
-		IAM:          newIAM(s, tokenURL(config.ExternalURL)),
+		IAM: iamService, Federation: config.Federation,
+		Workforce: &appiam.Workforce{
+			Pools: s.pools, Providers: s.providers, Authorizer: iamService.Authorizer, Federation: config.Federation,
+		},
 		PollInterval: bootstrapPollInterval, Timeout: timeout,
 	}
 }

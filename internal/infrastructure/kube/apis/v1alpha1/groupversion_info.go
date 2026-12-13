@@ -27,6 +27,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&IAMServiceAccount{}, &IAMServiceAccountList{},
 		&IAMServiceAccountKey{}, &IAMServiceAccountKeyList{},
 		&IAMPolicy{}, &IAMPolicyList{},
+		&IAMWorkforcePool{}, &IAMWorkforcePoolList{},
+		&IAMWorkforcePoolProvider{}, &IAMWorkforcePoolProviderList{},
 		&ComputeNetwork{}, &ComputeNetworkList{},
 		&ComputeSubnetwork{}, &ComputeSubnetworkList{},
 		&ComputeFirewall{}, &ComputeFirewallList{},
@@ -43,6 +45,8 @@ const (
 	ProjectIDLabel = "cloudk8s.dev/project-id"
 	// ServiceAccountLabel marks a key with the account id of its service account.
 	ServiceAccountLabel = "cloudk8s.dev/service-account"
+	// WorkforcePoolLabel marks a workforce pool provider with the id of its pool.
+	WorkforcePoolLabel = "cloudk8s.dev/workforce-pool"
 	// OwnerUIDLabel marks what the platform makes in the cluster for one of its resources with
 	// the UID of that resource.
 	OwnerUIDLabel = "cloudk8s.dev/owner-uid"

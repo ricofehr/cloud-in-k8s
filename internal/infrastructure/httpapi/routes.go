@@ -18,9 +18,14 @@ type Route struct {
 	Permissions []string
 	// Condition says in words what the method requires when that is not a fixed permission.
 	Condition string
+	// Public marks a method that takes no bearer credential.
+	Public bool
 }
 
-const anyCaller = "any authenticated caller"
+const (
+	anyCaller = "any authenticated caller"
+	noCaller  = "nothing"
+)
 
 // Access says in words what a caller needs to call the route.
 func (r Route) Access() string {
@@ -29,6 +34,8 @@ func (r Route) Access() string {
 		return strings.Join(r.Permissions, ", ")
 	case r.Condition != "":
 		return r.Condition
+	case r.Public:
+		return noCaller
 	}
 	return anyCaller
 }
@@ -36,6 +43,14 @@ func (r Route) Access() string {
 // Requiring returns the route with, instead of fixed permissions, a condition in words.
 func (r Route) Requiring(condition string) Route {
 	r.Permissions, r.Condition = nil, condition
+	return r
+}
+
+// WithoutCredential returns the route marked as taking no bearer credential, with what it
+// requires instead in words, if anything.
+func (r Route) WithoutCredential(condition string) Route {
+	r = r.Requiring(condition)
+	r.Public = true
 	return r
 }
 

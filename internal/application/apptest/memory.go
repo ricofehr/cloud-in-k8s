@@ -11,32 +11,39 @@ import (
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
 )
 
-// Memory is an in-memory datastore. Its Projects, Accounts, Keys and Policies fields implement
-// the corresponding application ports.
+// Memory is an in-memory datastore. Its Projects, Accounts, Keys, Policies, Pools and Providers
+// fields implement the corresponding application ports.
 type Memory struct {
-	Projects *ProjectStore
-	Accounts *AccountStore
-	Keys     *KeyStore
-	Policies *PolicyStore
+	Projects  *ProjectStore
+	Accounts  *AccountStore
+	Keys      *KeyStore
+	Policies  *PolicyStore
+	Pools     *WorkforcePoolStore
+	Providers *WorkforceProviderStore
 
-	mu       sync.Mutex
-	sequence int
-	projects map[string]resourcemanager.Project
-	accounts map[string]iam.ServiceAccount
-	keys     map[string]iam.Key
-	policies map[string]iam.Policy
-	admin    iam.Policy
+	mu        sync.Mutex
+	sequence  int
+	projects  map[string]resourcemanager.Project
+	accounts  map[string]iam.ServiceAccount
+	keys      map[string]iam.Key
+	policies  map[string]iam.Policy
+	admin     iam.Policy
+	pools     map[string]iam.WorkforcePool
+	providers map[string]iam.WorkforcePoolProvider
 }
 
 // NewMemory returns an empty datastore.
 func NewMemory() *Memory {
 	m := &Memory{
-		projects: map[string]resourcemanager.Project{},
-		accounts: map[string]iam.ServiceAccount{},
-		keys:     map[string]iam.Key{},
-		policies: map[string]iam.Policy{},
+		projects:  map[string]resourcemanager.Project{},
+		accounts:  map[string]iam.ServiceAccount{},
+		keys:      map[string]iam.Key{},
+		policies:  map[string]iam.Policy{},
+		pools:     map[string]iam.WorkforcePool{},
+		providers: map[string]iam.WorkforcePoolProvider{},
 	}
 	m.Projects, m.Accounts, m.Keys, m.Policies = &ProjectStore{m}, &AccountStore{m}, &KeyStore{m}, &PolicyStore{m}
+	m.Pools, m.Providers = &WorkforcePoolStore{m}, &WorkforceProviderStore{m}
 	return m
 }
 
@@ -54,7 +61,11 @@ func (m *Memory) Activate(projectID string) {
 	project.State = resourcemanager.StateActive
 	project.Number = int64(100000000000 + m.next())
 	m.projects[projectID] = project
-	policy := iam.Grant(iam.Identity{Email: project.Creator, UniqueID: project.CreatorUniqueID}, "roles/owner")
+	member := iam.AsMember(project.Creator)
+	policy := iam.Policy{
+		Bindings:  []iam.Binding{{Role: "roles/owner", Members: []string{member}}},
+		MemberIDs: map[string]string{member: project.CreatorUniqueID},
+	}
 	policy.Etag = fmt.Sprint(m.next())
 	m.policies[projectID] = policy
 }
@@ -279,4 +290,15 @@ func (s *PolicyStore) GetAdmin(context.Context) (iam.Policy, error) {
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
 	return s.m.admin, nil
+}
+
+func (s *PolicyStore) SetAdmin(_ context.Context, policy iam.Policy) (iam.Policy, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	if policy.Etag != "" && policy.Etag != s.m.admin.Etag {
+		return iam.Policy{}, apierror.New(apierror.Aborted, "the platform policy changed since it was read")
+	}
+	policy.Etag = fmt.Sprint(s.m.next())
+	s.m.admin = policy
+	return policy, nil
 }

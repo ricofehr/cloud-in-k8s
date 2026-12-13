@@ -77,6 +77,83 @@ func TestCreateProjectAndOperation(t *testing.T) {
 	}
 }
 
+// TestFederatedCreator covers "Federated caller creates a project" and "Polling the creation":
+// a person of a workforce pool holding the creation permission through a group creates a
+// project, polls its creation and owns it, pinned to its pool.
+func TestFederatedCreator(t *testing.T) {
+	service, memory := newService()
+	const poolUID = "8f1c2a4e-0000-4000-8000-000000000001"
+	alice := auth.Principal{Kind: domainiam.WorkforceIdentity, UniqueID: poolUID, Pool: "people", Subject: "alice", Groups: []string{"admins"}}
+	sameSubjectElsewhere := alice
+	sameSubjectElsewhere.UniqueID, sameSubjectElsewhere.Groups = "8f1c2a4e-0000-4000-8000-000000000099", nil
+	admins := domainiam.WorkforceGroupMember("people", "admins")
+	policy, _ := memory.Policies.GetAdmin(ctx)
+	policy.Bindings = append(policy.Bindings, domainiam.Binding{Role: "roles/resourcemanager.projectCreator", Members: []string{admins}})
+	policy.MemberIDs[admins] = poolUID
+	memory.SetAdminPolicy(policy)
+
+	ref, err := service.CreateProject(ctx, alice, domain.Project{ID: "alice-project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := memory.Projects.Get(ctx, "alice-project")
+	if stored.Creator != domainiam.WorkforceSubjectMember("people", "alice") || stored.CreatorUniqueID != poolUID {
+		t.Errorf("stored creator: %q %q", stored.Creator, stored.CreatorUniqueID)
+	}
+	pending, err := service.GetOperation(ctx, alice, ref.Encode())
+	if err != nil || pending.State.Done {
+		t.Fatalf("the federated creator polls the creation: %+v, %v", pending, err)
+	}
+	_, err = service.GetOperation(ctx, sameSubjectElsewhere, ref.Encode())
+	wantStatus(t, "polled by the same subject of a pool created again", err, apierror.PermissionDenied)
+
+	memory.Activate("alice-project")
+	done, err := service.GetOperation(ctx, alice, ref.Encode())
+	if err != nil || !done.State.Done || done.Project == nil {
+		t.Fatalf("finished operation: %+v, %v", done, err)
+	}
+	owned, _ := memory.Policies.Get(ctx, "alice-project")
+	member := domainiam.WorkforceSubjectMember("people", "alice")
+	if len(owned.Bindings) != 1 || owned.Bindings[0].Role != "roles/owner" || owned.Bindings[0].Members[0] != member || owned.MemberIDs[member] != poolUID {
+		t.Errorf("policy of the project: %+v", owned)
+	}
+	projects, err := service.ListProjects(ctx, alice)
+	if err != nil || len(projects) != 1 || projects[0].ID != "alice-project" {
+		t.Errorf("the federated creator lists %+v, %v", projects, err)
+	}
+}
+
+func TestCreatorIsStoredAsItsMember(t *testing.T) {
+	service, memory := newService()
+	if _, err := service.CreateProject(ctx, creator, domain.Project{ID: "demo-project"}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := memory.Projects.Get(ctx, "demo-project")
+	if err != nil || stored.Creator != "serviceAccount:"+creator.Email || stored.CreatorUniqueID != creator.UniqueID {
+		t.Errorf("stored creator: %q %q, %v", stored.Creator, stored.CreatorUniqueID, err)
+	}
+}
+
+// TestProjectStoredBeforeFederation polls the creation of a project whose creator was stored as
+// a bare email, as before federation.
+func TestProjectStoredBeforeFederation(t *testing.T) {
+	service, memory := newService()
+	created, err := memory.Projects.Create(ctx, domain.Project{ID: "demo-project", Creator: creator.Email, CreatorUniqueID: creator.UniqueID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := operation.Ref{Verb: operation.VerbCreate, Kind: resourcemanager.ProjectKind, Name: created.ID, UID: created.UID}
+	if _, err := service.GetOperation(ctx, creator, ref.Encode()); err != nil {
+		t.Errorf("the creator of a project stored before federation cannot poll its creation: %v", err)
+	}
+	_, err = service.GetOperation(ctx, stranger, ref.Encode())
+	wantStatus(t, "polled by a stranger", err, apierror.PermissionDenied)
+	memory.Activate("demo-project")
+	if _, err := service.GetProject(ctx, creator, "demo-project"); err != nil {
+		t.Errorf("the creator of a project stored before federation does not own it: %v", err)
+	}
+}
+
 func TestCreatorShortcutEndsWithCreation(t *testing.T) {
 	service, memory := newService()
 	ref := createActive(t, service, memory, "demo-project")

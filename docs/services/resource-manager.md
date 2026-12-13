@@ -24,7 +24,10 @@ namespace, `cloud-<projectId>`, labelled `cloudk8s.dev/project-id`.
 `{project}` is the project id or, for `projects.get`, the project number.
 
 `projects.create` returns a long-running operation; poll `operations.get` until `done`. The
-caller that created a project becomes its owner.
+caller that created a project becomes its owner: a service account as
+`serviceAccount:<email>`, a federated person as
+`principal://iam.googleapis.com/locations/global/workforcePools/<pool>/subject/<subject>`.
+The creator may poll the operation before the project is active.
 
 `projects.list` accepts the documented `filter` terms `id`, `name`, `lifecycleState` and
 `labels.<key>`, with `:` or `=`, `*` as a wildcard value, joined by spaces or `AND`.

@@ -25,8 +25,9 @@ type Project struct {
 	Labels      map[string]string
 	State       State
 	CreateTime  time.Time
-	// Creator is the email of the service account that created the project, and
-	// CreatorUniqueID the unique id of that account.
+	// Creator is the policy member of the caller that created the project (a bare service
+	// account email for projects created before federation), and CreatorUniqueID the unique id
+	// of that account or the UID of that person's workforce pool.
 	Creator         string
 	CreatorUniqueID string
 	// UID identifies one incarnation of the project id.

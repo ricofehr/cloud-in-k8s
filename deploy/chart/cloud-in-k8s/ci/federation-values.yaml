@@ -1,0 +1,33 @@
+gateway:
+  externalURL: https://cloud.example.test
+organization:
+  id: "123456789"
+federation:
+  allowedIssuers:
+    - https://partners.example.com/realms/cloud
+  workforcePools:
+    - id: people
+      displayName: People
+      description: The staff
+      sessionDuration: 7200s
+      providers:
+        - id: corp-idp
+          issuerUri: https://idp.example.com/realms/cloud
+          clientId: cloud-portal
+          attributeMapping:
+            google.subject: assertion.sub
+            google.groups: assertion.groups
+            google.display_name: assertion.name
+            attribute.department: assertion.department
+        - id: offline-idp
+          issuerUri: https://offline.example.com
+          clientId: cloud-portal
+          attributeMapping:
+            google.subject: assertion.sub
+          jwksJson: '{"keys":[{"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}]}'
+          disabled: true
+    - id: contractors
+      disabled: true
+  administrators:
+    - principalSet://iam.googleapis.com/locations/global/workforcePools/people/group/admins
+    - principal://iam.googleapis.com/locations/global/workforcePools/people/subject/alice

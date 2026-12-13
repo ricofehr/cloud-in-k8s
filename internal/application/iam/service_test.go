@@ -56,7 +56,7 @@ func newService(t *testing.T) (*iam.Service, *apptest.Memory) {
 		}
 	}
 	service := &iam.Service{
-		Accounts: memory.Accounts, Keys: memory.Keys, Policies: memory.Policies,
+		Accounts: memory.Accounts, Keys: memory.Keys, Policies: memory.Policies, Pools: memory.Pools,
 		Authorizer: &iam.Authorizer{Policies: memory.Policies},
 		Generator:  &stubGenerator{}, TokenURL: tokenURL, Now: time.Now,
 	}

@@ -49,6 +49,7 @@ chart-lint: ## Lint the chart, validate its rendered manifests in every mode and
 	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/network-values.yaml | $(KUBECONFORM)
 	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/compute-values.yaml | $(KUBECONFORM)
 	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/instances-values.yaml | $(KUBECONFORM)
+	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/federation-values.yaml | $(KUBECONFORM)
 	test/chart/validation.sh $(CHART)
 	$(KUBECONFORM) deploy/argocd/application.yaml
 

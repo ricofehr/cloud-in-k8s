@@ -25,19 +25,13 @@ type Binding struct {
 	HasCondition bool
 }
 
-// Identity is a service account as authorization sees it. The unique id tells apart two
-// accounts that carried the same email at different times.
-type Identity struct {
-	Email    string
-	UniqueID string
-}
-
 // Policy is the set of bindings attached to a project or to the platform.
 type Policy struct {
 	Bindings []Binding
-	// MemberIDs records, for each "serviceAccount:" member, the unique id of the account the
-	// bindings were granted to. A member without an entry, or whose account was since deleted
-	// and created again, matches nobody.
+	// MemberIDs records, for each member that can match a caller, the unique id of what the
+	// bindings were granted to: the account of a "serviceAccount:" member, the workforce pool of
+	// a "principal://" or "principalSet://" member. A member without an entry, or whose account
+	// or pool was since deleted and created again, matches nobody.
 	MemberIDs map[string]string
 	// Etag guards against lost updates; empty means "not read before writing".
 	Etag string
@@ -54,10 +48,20 @@ func ServiceAccountEmail(member string) (string, bool) {
 	return strings.CutPrefix(member, serviceAccountMember)
 }
 
-// Grant builds a policy binding each role to the given identities. It is how the platform
+// AsMember returns a stored identity as a policy member. A member is returned as it is; a bare
+// email, which is how projects created before federation record their creator, names a
+// service account.
+func AsMember(identity string) string {
+	if strings.HasPrefix(identity, serviceAccountMember) || strings.HasPrefix(identity, principalScheme) {
+		return identity
+	}
+	return ServiceAccountMember(identity)
+}
+
+// Grant builds a policy binding each role to the given identity. It is how the platform
 // itself writes policies: project creation and bootstrap.
 func Grant(identity Identity, roleNames ...string) Policy {
-	member := ServiceAccountMember(identity.Email)
+	member := identity.Member()
 	policy := Policy{MemberIDs: map[string]string{member: identity.UniqueID}}
 	for _, role := range roleNames {
 		policy.Bindings = append(policy.Bindings, Binding{Role: role, Members: []string{member}})
@@ -68,6 +72,10 @@ func Grant(identity Identity, roleNames ...string) Policy {
 func validMember(member string) bool {
 	if member == allUsers || member == allAuthenticatedUsers {
 		return true
+	}
+	if strings.HasPrefix(member, principalScheme) || strings.HasPrefix(member, principalSetScheme) {
+		_, ok := WorkforcePoolOfMember(member)
+		return ok
 	}
 	for _, prefix := range memberPrefixes {
 		if value, ok := strings.CutPrefix(member, prefix); ok {
@@ -100,28 +108,32 @@ func (p Policy) Validate() error {
 	return nil
 }
 
-// Allowed reports whether the service account holds the permission through any of the policies.
-// Only "serviceAccount:" members can match a caller, and only in a policy that granted the
-// member to this very account.
+// Allowed reports whether the caller holds the permission through any of the policies. A
+// binding counts for one of the members standing for the caller, and only in a policy that
+// granted that member to this very incarnation of the caller: the same account, or a person of
+// the same pool.
 func Allowed(caller Identity, permission string, policies ...Policy) bool {
-	member := ServiceAccountMember(caller.Email)
+	if caller.UniqueID == "" {
+		return false
+	}
+	members := caller.Members()
 	for _, policy := range policies {
-		if grantedTo, recorded := policy.MemberIDs[member]; !recorded || grantedTo == "" || grantedTo != caller.UniqueID {
-			continue
-		}
 		for _, binding := range policy.Bindings {
-			if !slices.Contains(binding.Members, member) {
+			role, known := LookupRole(binding.Role)
+			if !known || !slices.Contains(role.Permissions, permission) {
 				continue
 			}
-			if role, known := LookupRole(binding.Role); known && slices.Contains(role.Permissions, permission) {
-				return true
+			for _, member := range binding.Members {
+				if policy.MemberIDs[member] == caller.UniqueID && slices.Contains(members, member) {
+					return true
+				}
 			}
 		}
 	}
 	return false
 }
 
-// Granted returns the subset of permissions the service account holds, in the order submitted.
+// Granted returns the subset of permissions the caller holds, in the order submitted.
 func Granted(caller Identity, permissions []string, policies ...Policy) []string {
 	granted := []string{}
 	for _, permission := range permissions {

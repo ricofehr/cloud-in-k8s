@@ -66,7 +66,112 @@ expect_refusal 'machine type "e2-micro" is listed twice' \
 expect_refusal 'compute.diskTypes must map at least one disk type' '{"computeBackend":{"enabled":true},"compute":{"diskTypes":[]}}'
 expect_refusal 'compute.machineTypes must name at least one machine type' '{"computeBackend":{"enabled":true},"compute":{"machineTypes":[]}}'
 
+readonly MAPPING='{"google.subject":"assertion.sub"}'
+readonly POOLS_PATH='iam.googleapis.com/locations/global/workforcePools'
+
+# provider <id> <issuer> <attribute mapping>: a declared provider, the issuer left out when empty.
+provider() {
+  local issuer=""
+  if [[ -n "$2" ]]; then
+    issuer="$(printf '"issuerUri":"%s",' "$2")"
+  fi
+  printf '{"id":"%s",%s"clientId":"cloud-portal","attributeMapping":%s}' "$1" "${issuer}" "$3"
+}
+
+# federation <pools> [<administrators>]: values declaring workforce pools and administrators.
+federation() {
+  printf '{"federation":{"workforcePools":[%s],"administrators":[%s]}}' "$1" "${2:-}"
+}
+
+# pool <id> <providers> [<extra fields>]: a declared pool.
+pool() {
+  printf '{"id":"%s",%s"providers":[%s]}' "$1" "${3:-}" "$2"
+}
+
+valid_provider="$(provider corp-idp https://idp.example.com/realms/cloud "${MAPPING}")"
+expect_refusal 'organization.id "org" must be 1 to 19 digits' 'organization.id="org"'
+expect_refusal 'federation.allowedIssuers: issuer "http://idp.example.com" must be an https URL' \
+  'federation.allowedIssuers=["http://idp.example.com"]'
+expect_refusal 'pool "people": provider "corp-idp": issuerUri is required' \
+  "$(federation "$(pool people "$(provider corp-idp '' "${MAPPING}")")")"
+expect_refusal 'pool "people": provider "corp-idp": issuerUri: issuer "http://idp.example.com" must be an https URL' \
+  "$(federation "$(pool people "$(provider corp-idp http://idp.example.com "${MAPPING}")")")"
+expect_refusal 'pool "people": provider "corp-idp": attributeMapping must map google.subject' \
+  "$(federation "$(pool people "$(provider corp-idp https://idp.example.com '{"google.groups":"assertion.groups"}')")")"
+expect_refusal 'pool "people": provider "corp-idp": attributeMapping "google.subject" = "assertion.sub.lowerAscii()"' \
+  "$(federation "$(pool people "$(provider corp-idp https://idp.example.com '{"google.subject":"assertion.sub.lowerAscii()"}')")")"
+expect_refusal 'pool "people": provider "corp-idp": attributeMapping key "google.posix_username" is not supported' \
+  "$(federation "$(pool people "$(provider corp-idp https://idp.example.com '{"google.subject":"assertion.sub","google.posix_username":"assertion.uid"}')")")"
+expect_refusal 'pool "people": provider "corp-idp": clientId is required' \
+  '{"federation":{"workforcePools":[{"id":"people","providers":[{"id":"corp-idp","issuerUri":"https://idp.example.com","attributeMapping":{"google.subject":"assertion.sub"}}]}]}}'
+expect_refusal 'pool "ppl": id must be 6 to 63' "$(federation "$(pool ppl "${valid_provider}")")"
+expect_refusal 'pool "gcp-people": id must be 6 to 63' "$(federation "$(pool gcp-people "${valid_provider}")")"
+expect_refusal 'pool "people": provider "x": id must be 4 to 32' \
+  "$(federation "$(pool people "$(provider x https://idp.example.com "${MAPPING}")")")"
+expect_refusal 'pool "people" is listed twice' \
+  "$(federation "$(pool people "${valid_provider}"),$(pool people "${valid_provider}")")"
+expect_refusal 'pool "people": provider "corp-idp" is listed twice' \
+  "$(federation "$(pool people "${valid_provider},${valid_provider}")")"
+expect_refusal 'pool "people": sessionDuration 60s must be between 900s and 43200s' \
+  "$(federation "$(pool people "${valid_provider}" '"sessionDuration":"60s",')")"
+expect_refusal 'pool "people": sessionDuration "1h" must be a number of seconds' \
+  "$(federation "$(pool people "${valid_provider}" '"sessionDuration":"1h",')")"
+expect_refusal "\"principal://${POOLS_PATH}/partners/subject/alice\" names workforce pool \"partners\", which federation.workforcePools does not declare" \
+  "$(federation "$(pool people "${valid_provider}")" "\"principal://${POOLS_PATH}/partners/subject/alice\"")"
+expect_refusal '"user:alice@example.com" is not a principal:// or principalSet:// workforce member' \
+  "$(federation "$(pool people "${valid_provider}")" '"user:alice@example.com"')"
+expect_refusal "\"principalSet://${POOLS_PATH}/people/team/admins\" is not a principal:// or principalSet:// workforce member" \
+  "$(federation "$(pool people "${valid_provider}")" "\"principalSet://${POOLS_PATH}/people/team/admins\"")"
+# Administrators follow the member grammar of the API, so that what the chart accepts the
+# bootstrap accepts too.
+long_subject="$(printf 'a%.0s' {1..128})"
+long_value="$(printf 'a%.0s' {1..2049})"
+for member in \
+  "principal://${POOLS_PATH}/people/subject/${long_subject}" \
+  "principal://${POOLS_PATH}/people/subject/al\\u0007ice" \
+  "principal://${POOLS_PATH}/people/group/admins" \
+  "principalSet://${POOLS_PATH}/people/group/ad\\tmins" \
+  "principalSet://${POOLS_PATH}/people/group/${long_value}" \
+  "principalSet://${POOLS_PATH}/people/attribute.Team/core" \
+  "principalSet://${POOLS_PATH}/people/attribute.team/${long_value}" \
+  "principalSet://${POOLS_PATH}/people/attribute.team/" \
+  "principalSet://${POOLS_PATH}/people/subject/alice" \
+  "principalSet://${POOLS_PATH}/people/**"; do
+  expect_refusal 'is not a principal:// or principalSet:// workforce member' \
+    "$(federation "$(pool people "${valid_provider}")" "\"${member}\"")"
+done
+# A misspelt key under organization or federation would leave a declaration empty, which the
+# bootstrap would apply by deleting: the values schema refuses it, naming the key.
+expect_refusal "at '/federation': additional properties 'workforcepools' not allowed" 'federation.workforcepools=[]'
+expect_refusal "at '/federation': additional properties 'administrator' not allowed" \
+  "{\"federation\":{\"administrator\":[\"principalSet://${POOLS_PATH}/people/group/admins\"]}}"
+expect_refusal "at '/federation/workforcePools/0': additional properties 'provider' not allowed" \
+  "$(federation "$(pool people "${valid_provider}" "\"provider\":[${valid_provider}],")")"
+expect_refusal "at '/federation/workforcePools/0/providers/0': additional properties 'jwksjson' not allowed" \
+  "$(federation "$(pool people '{"id":"corp-idp","issuerUri":"https://idp.example.com","clientId":"cloud-portal","attributeMapping":{"google.subject":"assertion.sub"},"jwksjson":"{}"}')")"
+expect_refusal "at '/organization': additional properties 'Id' not allowed" 'organization.Id="1"'
+expect_refusal 'they need bootstrap.enabled' \
+  "{\"bootstrap\":{\"enabled\":false},\"federation\":{\"workforcePools\":[$(pool people "${valid_provider}")]}}"
+
 echo "chart validation: every invalid configuration is refused"
+
+# Every valid member form is accepted.
+accepted_members="\"principal://${POOLS_PATH}/people/subject/alice/with/slashes\",\"principalSet://${POOLS_PATH}/people/group/admins\""
+accepted_members+=",\"principalSet://${POOLS_PATH}/people/attribute.team/core\",\"principalSet://${POOLS_PATH}/people/*\""
+helm template check "${chart}" --namespace cloud-in-k8s --set gateway.externalURL=https://cloud.example.test \
+  --set-json "$(federation "$(pool people "${valid_provider}")" "${accepted_members}")" >/dev/null
+
+# A release installed before federation and upgraded with --reuse-values has neither the
+# organization nor the federation values: the chart still renders, and the configuration states
+# an empty federation section, which the bootstrap requires.
+reused="$(helm template check "${chart}" --namespace cloud-in-k8s --set gateway.externalURL=https://cloud.example.test \
+  --set organization=null --set federation=null --show-only templates/config.yaml)"
+if [[ "${reused}" != *'\"federation\":{\"administrators\":[],\"allowedIssuers\":[],\"workforcePools\":[]}'* ]]; then
+  echo "chart validation: without the organization and federation values, the configuration states no empty federation section:" >&2
+  echo "${reused}" >&2
+  exit 1
+fi
+echo "chart validation: values reused from a release installed before federation still render"
 
 # Without the network backend, which is the default, the workloads hold no access right on its kinds.
 rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
@@ -194,3 +299,47 @@ for expected in 'kind: ValidatingAdmissionPolicy' 'kind: ValidatingAdmissionPoli
   fi
 done
 echo "chart validation: with both backends, the workloads hold exactly the expected rights on virtual machines, pods and Secrets"
+
+# Workforce pools and providers are served and read by the gateway and kept as declared by the
+# bootstrap, in every installation; the controller holds no right on them.
+rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
+  --set gateway.externalURL=https://cloud.example.test --show-only templates/rbac.yaml)"
+for component in gateway bootstrap controller; do
+  role="$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n "/name: check-${component}\$/,/^---\$/p")"
+  granted="$(grep --after-context=1 --fixed-strings 'resources: ["iamworkforcepools", "iamworkforcepoolproviders"]' <<<"${role}" || true)"
+  if [[ "${component}" == controller ]]; then
+    if grep --quiet 'iamworkforcepool' <<<"${role}"; then
+      echo "chart validation: the controller holds rights on workforce pools" >&2
+      exit 1
+    fi
+  elif ! grep --quiet --fixed-strings 'verbs: ["get", "list", "create", "update", "delete"]' <<<"${granted}"; then
+    echo "chart validation: the ${component} lacks get, list, create, update and delete on workforce pools and providers" >&2
+    exit 1
+  fi
+done
+echo "chart validation: the gateway and the bootstrap hold the expected rights on workforce pools and providers"
+
+# The bootstrap rewrites the federated administrators of the platform policy: it reads and
+# updates that policy, by name, and no other.
+bootstrap_role="$(sed -n '/^kind: Role$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-bootstrap$/,/^---$/p')"
+policy_rules="$(grep --after-context=2 --fixed-strings 'resources: ["iampolicies"]' <<<"${bootstrap_role}")"
+if ! grep --quiet --fixed-strings 'resourceNames: ["platform"]' <<<"${policy_rules}" ||
+  ! grep --quiet --fixed-strings 'verbs: ["get", "update"]' <<<"${policy_rules}"; then
+  echo "chart validation: the bootstrap may not read and update the platform policy" >&2
+  exit 1
+fi
+if [[ "$(grep --count '"update"' <<<"${policy_rules}")" != 1 ]] ||
+  grep --quiet --fixed-strings 'iampolicies' <<<"$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-bootstrap$/,/^---$/p')"; then
+  echo "chart validation: the bootstrap may update policies other than the platform's" >&2
+  exit 1
+fi
+echo "chart validation: the bootstrap updates the platform policy, and no other"
+
+# The declared pools and administrators reach the bootstrap: it reads the configuration file.
+job="$(helm template check "${chart}" --namespace cloud-in-k8s \
+  --values "${chart}/ci/federation-values.yaml" --show-only templates/bootstrap-job.yaml)"
+if ! grep --quiet -- '--config=/etc/cloud-in-k8s/config.json' <<<"${job}" || ! grep --quiet 'name: check-config' <<<"${job}"; then
+  echo "chart validation: the bootstrap does not read the configuration file" >&2
+  exit 1
+fi
+echo "chart validation: the bootstrap reads the declared pools and administrators"

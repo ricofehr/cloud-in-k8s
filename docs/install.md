@@ -19,7 +19,7 @@ helm install cloud-in-k8s deploy/chart/cloud-in-k8s \
   --wait
 ```
 
-The chart installs eight CustomResourceDefinitions (group `cloudk8s.dev`), the gateway, the
+The chart installs twelve CustomResourceDefinitions (group `cloudk8s.dev`), the gateway, the
 controller, a bootstrap Job and a ConfigMap holding the installation's configuration.
 
 **Namespaces named `cloud-*` belong to the platform.** Each project lives in the namespace
@@ -41,7 +41,11 @@ deletes the namespace and that workload with it.
 | `exposure.ingress.className` | `""` | Ingress class. |
 | `exposure.ingress.tls.clusterIssuer` | `""` | cert-manager ClusterIssuer that issues the certificate. |
 | `exposure.httpRoute.parentRefs` | `[]` | Gateways the HTTPRoute attaches to. |
-| `bootstrap.enabled` | `true` | Create the platform administrator after install. |
+| `bootstrap.enabled` | `true` | Create the platform administrator after install, and keep the declared workforce pools and administrators below at every upgrade. |
+| `organization.id` | `"0"` | The one organization of the installation, 1 to 19 digits: every workforce pool belongs to it. Set it once. |
+| `federation.allowedIssuers` | `[]` | HTTPS issuers the gateway may fetch signing keys from, besides those of declared providers. See [Workforce identity federation](#workforce-identity-federation). |
+| `federation.workforcePools` | `[]` | Workforce pools and their OIDC providers, created by the bootstrap and kept as declared. |
+| `federation.administrators` | `[]` | `principal://` and `principalSet://` members of declared pools that hold the platform-wide administrator roles. |
 | `compute.regions` | `us-central1` with zone `us-central1-a` and `autoSubnetCidr` `10.128.0.0/20` | Regions and zones the Compute API exposes. They are names: every zone is this cluster. A zone is named `<region>-<suffix>`; `autoSubnetCidr` is the range an auto mode network gets in the region. |
 | `compute.reservedRanges` | `[]` | Ranges no subnetwork may overlap. Required with the network backend. |
 | `compute.quotas` | 15 networks, 100 subnetworks, 200 firewall rules, 10 routers, 100 disks, 500 GB of disks in total, 20 instances, 24 vCPUs | How many resources of each kind one project may hold. |
@@ -59,6 +63,13 @@ invalid or overlapping range, or the network backend enabled without reserved ra
 refuses an image without a checksum or whose URL is not HTTPS, an image, machine type or disk
 type listed twice, a disk type that names no `storageClass`, the compute backend enabled
 without a disk type or without a machine type, and a DNS server that is not an IPv4 address.
+For workforce identity federation, it refuses an organization id that is not 1 to 19 digits, an
+issuer (declared or allowed) that is not HTTPS, a pool or provider id that breaks Google's id
+rules or is listed twice, a session duration outside 900s to 43200s, a provider without an issuer
+or a client id, an attribute mapping without `google.subject` or with a key or value the
+platform does not serve, an administrator that is not a workforce member or names a pool the
+values do not declare, and declarations with the bootstrap disabled. Each message names the
+pool, the provider and the field, or the member.
 
 `gateway.externalURL` must not change after the first key file is handed out: existing key
 files would point at the old token endpoint.
@@ -82,6 +93,129 @@ the Secret object itself, or the next upgrade issues a new key.
 
 If the key is lost: delete the `IAMServiceAccountKey` objects in namespace
 `cloud-platform-system`, delete the Secret, and run `helm upgrade` to get a fresh one.
+
+## Workforce identity federation
+
+People sign in as themselves through an OpenID Connect identity provider (for example
+Keycloak), as with Google's Workforce Identity Federation: the provider's ID token is exchanged
+at `/sts/v1/token` for a platform access token, and IAM bindings name the person or their
+groups. How it works for callers is in [authentication](authentication.md#people-workforce-identity-federation).
+
+### Declaring a pool and the first administrators
+
+A pool, its providers and the members that get platform-wide rights are best declared in the
+values, so that the installation stays the source of truth:
+
+```yaml
+organization:
+  id: "0"
+federation:
+  workforcePools:
+    - id: people
+      displayName: People
+      sessionDuration: 3600s
+      providers:
+        - id: corp-idp
+          issuerUri: https://idp.example.com/realms/cloud
+          clientId: cloud-portal
+          attributeMapping:
+            google.subject: assertion.sub
+            google.groups: assertion.groups
+  administrators:
+    - principalSet://iam.googleapis.com/locations/global/workforcePools/people/group/admins
+```
+
+At the identity provider, this needs a client `cloud-portal` whose ID tokens carry the person's
+groups in a top-level `groups` claim, as a list of group names (a "groups" mapper or scope,
+depending on the product), and an `admins` group.
+
+The bootstrap Job, at install and at every upgrade:
+
+- creates or updates each declared pool and provider, and marks them declared: through the API
+  they read like any other and refuse to be changed or deleted (`FAILED_PRECONDITION`), and so
+  does every provider of a declared pool;
+- **replaces** a pool created through the API under the id of a declared pool: it deletes that
+  pool with all its providers and creates the declared one, which gets a new UID, so tokens
+  obtained through the former pool stop working and bindings granted to it match nobody;
+- deletes every provider of a declared pool that the values do not list, the pools it declared
+  before that the values no longer list, and never touches pools created through the API under
+  other ids;
+- makes the `administrators` the federated members of the platform administrator policy,
+  exactly: a member removed from the list loses its rights at that upgrade. The members are
+  pinned to the declared pools as they exist, and only to a declared pool, so a pool deleted and
+  created again by someone else does not inherit them. The administrator service account keeps
+  its own rights.
+
+The bootstrap holds on to the pool it created: it writes the declared providers into that pool,
+by its UID, and the API deletes a pool or a provider only by the UID it read, so a delete aimed
+at a pool being replaced cannot remove the declared one. If someone creates a pool under the
+declared id while the bootstrap replaces it, the run fails, binding nothing to their pool; run
+the upgrade again.
+
+A declared pool that cannot be created holds back nothing else. The bootstrap still applies the
+other declared pools and providers, deletes the pools no longer declared, and sets the
+administrators: those removed from the values lose their rights, those of the other pools are
+pinned to them. What it does not apply is that pool, its providers, and the rights of its
+administrators, which are not bound to anything until the pool is declared. The Job then fails
+with an error naming each such pool and saying the rest was applied. Someone holding the
+`roles/iam.workforcePoolAdmin` role can cause this for a pool they created through the API
+under an id the values now declare, by creating it again during every upgrade: delete their
+pool or revoke their role, then upgrade again.
+
+The bootstrap refuses to run on a configuration file without the `federation` section, which
+the chart always writes (possibly empty): a file written before federation existed must not be
+taken for one that declares nothing, which would delete every declared pool and administrator.
+An upgrade with `--reuse-values` from a release installed before federation renders with the
+defaults, an empty section included. The chart refuses unknown keys under `organization` and
+`federation`, in each pool and provider too, so a misspelt key such as `workforcepools` fails
+the render, naming the key, rather than empty the declarations.
+
+That is how the **first person gets rights**: a member of `admins` exchanges an ID token and
+holds `roles/owner` and `roles/resourcemanager.projectCreator` platform-wide, so they can create
+projects and manage workforce pools without any service account key. The project they create
+binds their own principal to `roles/owner`, as a project created by a service account does.
+
+Pools can also be created through the API by a platform administrator, with
+`gcloud iam workforce-pools` (see [IAM](services/iam.md#workforce-pools-and-providers)); such a
+pool can be bound in policies but its members get platform-wide rights only from the
+administrators the values declare.
+
+### Where signing keys come from, and egress
+
+A provider either carries its signing keys inline, `jwksJson` (a JSON Web Key Set, as the
+issuer publishes it), or lets the gateway fetch them from its issuer: discovery at
+`<issuerUri>/.well-known/openid-configuration`, then its `jwks_uri`, which must be on the same
+host. The gateway fetches only from the issuers of declared providers and from
+`federation.allowedIssuers`, only over HTTPS, and caches the keys: it fetches them again for a
+token naming a key it does not hold, and refreshes the discovery and the keys on the first
+exchange after they are an hour old (not on a timer), so a key the issuer withdraws stops being
+accepted once a fetch made after that hour has succeeded. While the issuer cannot be fetched the
+keys held keep serving, for at most 24 hours after the last successful fetch: past that, no
+cached key verifies anything, and exchanges through its providers answer `503` until a fetch
+succeeds. Disabling the provider is the way to cut a key off at once. A provider created through
+the API must carry its keys inline unless its issuer is in `federation.allowedIssuers`, even
+an issuer of a declared provider.
+
+So **the gateway pods need egress over HTTPS to those issuers**: allow it in your network
+policies and proxies. Inline keys need no egress, but must be updated in the values when the
+identity provider rotates its keys. If an issuer cannot be reached, exchanges through its
+providers answer `503` and tokens already issued keep working. A `503` is also answered for a
+token naming a key the gateway does not hold yet when the keys were fetched less than five
+seconds ago; like the response time, it tells an anonymous caller that a pool and a provider
+exist: pool and provider ids are not secrets. The CA bundle of the gateway
+image is used to verify the issuer's certificate.
+
+### Setting it once
+
+- `organization.id` is the parent every pool reports, and the one `gcloud` must name with
+  `--organization`. Changing it later leaves the existing pools under the old id, where the API
+  no longer lists them.
+- A person's access token lasts the pool's `sessionDuration` (15 minutes to 12 hours). Removing a
+  person or a group membership at the identity provider takes effect at their next exchange;
+  disabling the provider or the pool (`disabled: true`) cuts off every token at once.
+- Browser sign-in (`gcloud auth login --login-config`) is not implemented yet: people sign in
+  with a credential configuration reading an ID token, see
+  [authentication](authentication.md#signing-in-with-gcloud).
 
 ## Network backend
 
@@ -282,7 +416,7 @@ and renders them at `/swagger`; [DEEP.md](../DEEP.md) explains how the platform 
 |---|---|
 | gateway | reads and writes the platform's custom resources in every namespace (the networking ones only with the network backend, disks only with the compute backend, instances only with both); creates and reads its signing-key Secret. With the compute backend: reads the DataVolumes of the platform namespace, to tell whether each image is imported. With both backends: **in project namespaces only**, reads the log of pods, which is where the serial port of an instance is read |
 | controller | reads Projects; creates and deletes namespaces (it only deletes a namespace it owns); creates each project's initial IAM policy. With the network backend: reads the networking resources, and creates, updates and deletes Kube-OVN objects and Multus attachments (it only changes those it made). With the compute backend: reads disks; creates, patches and deletes CDI DataVolumes (only those it made) in the platform namespace and in project namespaces; reads and patches claims, to grow a disk; may use the volumes of the platform namespace as the source of a copy. With both backends: reads instances and deletes the disks an instance takes with it; creates, patches and deletes KubeVirt virtual machines (only those it made) and deletes their running instance, to reset one; lists and watches pods, of which it only follows those that run an instance; **in project namespaces only**, patches pods and reads, creates, patches and deletes Secrets by name |
-| bootstrap | creates the system project, the administrator account, its key and the admin Secret |
+| bootstrap | creates the system project, the administrator account, its key and the admin Secret; creates, updates and deletes workforce pools and providers (only those it declared); reads and updates the platform administrator policy, and no other |
 
 All pods of the platform run as non-root with a read-only root filesystem and satisfy the
 `restricted` Pod Security Standard.
