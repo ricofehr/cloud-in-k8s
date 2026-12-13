@@ -215,7 +215,7 @@ func (r *ProjectReconciler) ensurePolicy(ctx context.Context, project *v1alpha1.
 		Namespace: v1alpha1.ProjectNamespace(project.Name), Name: v1alpha1.ProjectPolicyName,
 	}}
 	if project.Spec.Creator != "" && project.Spec.CreatorUniqueID != "" {
-		member := iam.ServiceAccountMember(project.Spec.Creator)
+		member := iam.AsMember(project.Spec.Creator)
 		policy.Spec.Bindings = []v1alpha1.PolicyBinding{{Role: "roles/owner", Members: []string{member}}}
 		policy.Spec.MemberIDs = map[string]string{member: project.Spec.CreatorUniqueID}
 	}

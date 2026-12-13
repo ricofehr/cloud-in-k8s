@@ -23,6 +23,15 @@
 #                        grows a disk of that type; it always checks that a disk of type
 #                        pd-standard is resized or refused as the installation declares.
 #   E2E_MACHINE_TYPE     Machine type of the instances the suite creates (default: e2-micro).
+#   E2E_ISSUER_KEY       Key file of the test identity provider, written by test/e2e/issuer. When
+#                        set, the suite signs people in through workforce identity federation
+#                        (it builds test/e2e/issuer, which needs Go). The installation must then
+#                        declare the pool "people" with the provider "corp-idp" of issuer
+#                        E2E_ISSUER_URI, client id "cloud-portal", that key's key set inline and
+#                        the mapping google.subject=assertion.sub,google.groups=assertion.groups,
+#                        and make the group "admins" of that pool a platform administrator.
+#   E2E_ISSUER_URI       Issuer of that provider (default: https://idp.example.com/realms/cloud).
+#   E2E_ORGANIZATION     Organization id of the installation (default: 0).
 #
 # Instances need both backends: with both, the suite creates, changes, stops, starts and deletes
 # instances; with one only, it checks that instance calls name the backend that is missing.
@@ -37,6 +46,12 @@ readonly IMAGE_PROJECT="${E2E_IMAGE_PROJECT:-debian-cloud}"
 readonly IMAGE_FAMILY="${E2E_IMAGE_FAMILY:-debian-12}"
 readonly EXPANDABLE_DISK_TYPE="${E2E_EXPANDABLE_DISK_TYPE:-}"
 readonly MACHINE_TYPE="${E2E_MACHINE_TYPE:-e2-micro}"
+readonly ISSUER_KEY="${E2E_ISSUER_KEY:-}"
+readonly ISSUER_URI="${E2E_ISSUER_URI:-https://idp.example.com/realms/cloud}"
+readonly ORGANIZATION="${E2E_ORGANIZATION:-0}"
+readonly POOLS_PATH="iam.googleapis.com/locations/global/workforcePools"
+readonly CLIENT_ID="cloud-portal"
+readonly MAPPING="google.subject=assertion.sub,google.groups=assertion.groups"
 INSTANCES=false
 if [[ "${NETWORK_BACKEND}" == "true" && "${COMPUTE_BACKEND}" == "true" ]]; then
   INSTANCES=true
@@ -535,6 +550,124 @@ remove_networking() {
     fail "networks remain after their deletion"
 }
 
+#######################################
+# Signs a person in with gcloud through a workforce credential configuration: the test issuer
+# mints their ID token into the file the configuration reads, and the configuration's token and
+# introspection addresses are rewritten to the platform's.
+# Globals:
+#   WORK_DIR, ISSUER_KEY, ISSUER_URI, CLIENT_ID
+# Arguments:
+#   Gateway URL, pool, subject, comma-separated groups (may be empty).
+#######################################
+federated_login() {
+  local gateway_url="$1" pool="$2" subject="$3" groups="$4"
+  local id_token="${WORK_DIR}/${pool}-${subject}.jwt" config="${WORK_DIR}/${pool}-${subject}.json"
+  "${WORK_DIR}/issuer" token -key="${ISSUER_KEY}" -issuer="${ISSUER_URI}" -audience="${CLIENT_ID}" \
+    -subject="${subject}" -groups="${groups}" >"${id_token}"
+  gcloud iam workforce-pools create-cred-config "locations/global/workforcePools/${pool}/providers/corp-idp" \
+    --subject-token-type=urn:ietf:params:oauth:token-type:id_token --credential-source-file="${id_token}" \
+    --workforce-pool-user-project=e2e-billing --output-file="${config}.google"
+  jq --arg token_url "${gateway_url}/sts/v1/token" --arg token_info_url "${gateway_url}/sts/v1/introspect" \
+    '.token_url = $token_url | .token_info_url = $token_info_url' "${config}.google" >"${config}"
+  gcloud auth login --cred-file="${config}" --quiet
+}
+
+#######################################
+# Workforce identity federation with gcloud: pools and providers, a declared administrator
+# creating a project, a group of another pool bound in it and used, a disabled provider.
+# Globals:
+#   WORK_DIR, ORGANIZATION, ISSUER_KEY, ISSUER_URI, POOLS_PATH, CLIENT_ID, MAPPING
+# Arguments:
+#   Gateway URL, administrator key file.
+#######################################
+check_workforce_federation() {
+  local gateway_url="$1" admin_key="$2" script_dir output
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  (cd "${script_dir}" && go build -o "${WORK_DIR}/issuer" ./issuer)
+  local project
+  project="e2e-fed-$(date +%s)"
+  activate "${admin_key}"
+
+  step "gcloud: the declared workforce pool is read-only"
+  [[ "$(gcloud iam workforce-pools describe people --location=global --format='value(state)')" == "ACTIVE" ]] ||
+    fail "the declared pool people is not ACTIVE"
+  [[ "$(gcloud iam workforce-pools describe people --location=global --format='value(parent)')" == "organizations/${ORGANIZATION}" ]] ||
+    fail "the declared pool does not belong to organizations/${ORGANIZATION}"
+  if output="$(gcloud iam workforce-pools delete people --location=global 2>&1)"; then
+    fail "a declared pool was deleted through the API"
+  fi
+  grep -q 'FAILED_PRECONDITION\|declared by the installation' <<<"${output}" ||
+    fail "expected the declared pool to be refused as such, got: ${output}"
+
+  step "gcloud: create, describe, list and update a workforce pool"
+  gcloud iam workforce-pools create partners --location=global --organization="${ORGANIZATION}" \
+    --display-name="Partners" --session-duration=3600s
+  [[ "$(gcloud iam workforce-pools describe partners --location=global --format='value(name,parent,state)')" == \
+    "locations/global/workforcePools/partners"$'\t'"organizations/${ORGANIZATION}"$'\t'"ACTIVE" ]] ||
+    fail "the pool does not show its name, its parent and state ACTIVE"
+  grep -qx 'locations/global/workforcePools/partners' <<<"$(gcloud iam workforce-pools list --location=global \
+    --organization="${ORGANIZATION}" --format='value(name)')" || fail "the pool is missing from the list"
+  gcloud iam workforce-pools update partners --location=global --description="Partners of the suite"
+  [[ "$(gcloud iam workforce-pools describe partners --location=global --format='value(description)')" == "Partners of the suite" ]] ||
+    fail "the pool was not updated"
+
+  step "gcloud: create, describe and list an OpenID Connect provider"
+  "${WORK_DIR}/issuer" jwks "${ISSUER_KEY}" >"${WORK_DIR}/jwks.json"
+  gcloud iam workforce-pools providers create-oidc corp-idp --workforce-pool=partners --location=global \
+    --issuer-uri="${ISSUER_URI}" --client-id="${CLIENT_ID}" --attribute-mapping="${MAPPING}" \
+    --jwk-json-path="${WORK_DIR}/jwks.json" \
+    --web-sso-response-type=id-token --web-sso-assertion-claims-behavior=only-id-token-claims
+  [[ "$(gcloud iam workforce-pools providers describe corp-idp --workforce-pool=partners --location=global --format=json |
+    jq -r '[.oidc.issuerUri, .oidc.clientId, .attributeMapping["google.subject"]] | join(" ")')" == \
+    "${ISSUER_URI} ${CLIENT_ID} assertion.sub" ]] || fail "the provider does not show its issuer, client id and mapping"
+  grep -q '/providers/corp-idp$' <<<"$(gcloud iam workforce-pools providers list --workforce-pool=partners \
+    --location=global --format='value(name)')" || fail "the provider is missing from the list"
+
+  step "gcloud: a person of the declared administrator group creates a project"
+  federated_login "${gateway_url}" people alice admins
+  [[ "$(gcloud config get-value account 2>/dev/null)" == "principal://${POOLS_PATH}/people/subject/alice" ]] ||
+    fail "gcloud is not signed in as the federated person"
+  gcloud projects create "${project}" --name="Federated" --no-enable-cloud-apis
+  grep -qx "${project}" <<<"$(gcloud projects list --format='value(projectId)')" ||
+    fail "the federated creator does not list the project"
+
+  step "gcloud: a group of another pool is bound in the project and used"
+  gcloud projects add-iam-policy-binding "${project}" --member="principalSet://${POOLS_PATH}/partners/group/dev" \
+    --role=roles/viewer --condition=None >/dev/null
+  federated_login "${gateway_url}" partners bob dev
+  grep -qx "${project}" <<<"$(gcloud projects list --format='value(projectId)')" ||
+    fail "a member of the bound group does not list the project"
+  gcloud iam service-accounts list --project="${project}" >/dev/null ||
+    fail "a member of the bound group cannot list the service accounts of the project"
+  expect_denied "a member of a group bound to roles/viewer creating a service account" \
+    gcloud iam service-accounts create intruder --project="${project}"
+  federated_login "${gateway_url}" partners carol ""
+  expect_denied "a person of the pool outside the group" gcloud projects describe "${project}"
+
+  step "gcloud: a disabled provider refuses its tokens"
+  activate "${admin_key}"
+  gcloud iam workforce-pools providers update-oidc corp-idp --workforce-pool=partners --location=global --disabled
+  gcloud config set account "principal://${POOLS_PATH}/partners/subject/bob"
+  if output="$(gcloud projects describe "${project}" 2>&1)"; then
+    fail "a token obtained through a disabled provider still works"
+  fi
+  grep -q 'UNAUTHENTICATED' <<<"${output}" || fail "expected the token to be refused as unauthenticated, got: ${output}"
+  if output="$(federated_login "${gateway_url}" partners bob dev 2>&1)"; then
+    fail "a disabled provider still exchanges ID tokens"
+  fi
+  grep -q 'invalid_grant' <<<"${output}" || fail "expected the exchange to be refused with invalid_grant, got: ${output}"
+
+  step "gcloud: delete the provider and the pool"
+  activate "${admin_key}"
+  gcloud iam workforce-pools providers delete corp-idp --workforce-pool=partners --location=global
+  gcloud iam workforce-pools delete partners --location=global
+  if output="$(gcloud iam workforce-pools describe partners --location=global 2>&1)"; then
+    fail "a deleted pool is still found"
+  fi
+  grep -qi 'not.found' <<<"${output}" || fail "expected the deleted pool to be answered as not found, got: ${output}"
+  gcloud projects delete "${project}"
+}
+
 main() {
   if (($# != 2)); then
     err "usage: run.sh <gateway-url> <admin-key-file>"
@@ -706,6 +839,12 @@ main() {
   step "gcloud: delete the project"
   activate "${admin_key}"
   gcloud projects delete "${project}"
+
+  if [[ -n "${ISSUER_KEY}" ]]; then
+    check_workforce_federation "${gateway_url}" "${admin_key}"
+  else
+    echo "E2E_ISSUER_KEY is not set, skipping workforce identity federation"
+  fi
 
   step "gateway: no unmatched route"
   check_unmatched_routes

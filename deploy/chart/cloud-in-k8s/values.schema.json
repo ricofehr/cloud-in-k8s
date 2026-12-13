@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "cloud-in-k8s values",
+  "description": "Refuses unknown keys under organization and federation, so that a misspelt key cannot silently empty the declarations the bootstrap keeps. The templates check the values themselves; the other values are not constrained here.",
+  "type": "object",
+  "properties": {
+    "organization": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {}
+      }
+    },
+    "federation": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "allowedIssuers": {},
+        "workforcePools": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/definitions/workforcePool" }
+        },
+        "administrators": {}
+      }
+    }
+  },
+  "definitions": {
+    "workforcePool": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {},
+        "displayName": {},
+        "description": {},
+        "sessionDuration": {},
+        "disabled": {},
+        "providers": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/definitions/workforcePoolProvider" }
+        }
+      }
+    },
+    "workforcePoolProvider": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {},
+        "issuerUri": {},
+        "clientId": {},
+        "attributeMapping": {},
+        "jwksJson": {},
+        "disabled": {}
+      }
+    }
+  }
+}

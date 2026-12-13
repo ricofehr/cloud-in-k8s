@@ -138,9 +138,49 @@ networkBackend:
   # Name of the Kube-OVN Subnet Cloud NAT takes its addresses from. Empty: no Cloud NAT.
   externalSubnet: ""
 
+organization:
+  # The one organization of the installation: every workforce pool belongs to it, and gcloud
+  # names it with --organization. 1 to 19 digits. Set it once: pools created under one id are
+  # not found under another.
+  id: "0"
+
+federation:
+  # Issuers the gateway may fetch signing keys from, besides those of the declared providers
+  # below. Each is an https URL, compared exactly with the iss claim of the ID tokens. A provider
+  # created through the API for an issuer not listed here must carry its keys inline
+  # (oidc.jwksJson). The gateway must be able to reach these issuers, and those of declared
+  # providers without inline keys, over HTTPS.
+  allowedIssuers: []
+  # Workforce pools the installation declares, with their OpenID Connect providers. The
+  # bootstrap creates them at install and brings them back to these values at every upgrade,
+  # deleting declared pools and providers no longer listed; through the API they are read-only.
+  # Pools and providers created through the API are never touched. Each pool takes id,
+  # displayName, description, sessionDuration (900s to 43200s, default 3600s), disabled and
+  # providers; each provider takes id, issuerUri, clientId, attributeMapping (google.subject is
+  # required; google.groups, google.display_name and attribute.<name> are optional; each value
+  # is assertion.<claim>), jwksJson (optional inline keys, a JSON Web Key Set) and disabled.
+  workforcePools: []
+  # - id: people
+  #   displayName: People
+  #   sessionDuration: 3600s
+  #   providers:
+  #     - id: corp-idp
+  #       issuerUri: https://idp.example.com/realms/cloud
+  #       clientId: cloud-portal
+  #       attributeMapping:
+  #         google.subject: assertion.sub
+  #         google.groups: assertion.groups
+  # Members of declared pools that hold the platform-wide administrator roles: they may create
+  # projects and manage workforce pools. Each is a principal:// or principalSet:// member, e.g.
+  # principalSet://iam.googleapis.com/locations/global/workforcePools/people/group/admins.
+  # A member removed from the list loses those rights at the next upgrade; the administrator
+  # service account keeps its own.
+  administrators: []
+
 bootstrap:
   # Creates the platform administrator after install; its key file lands in the Secret
-  # cloud-in-k8s-admin-key. Running it again never creates a second key.
+  # cloud-in-k8s-admin-key. Running it again never creates a second key. It also keeps the
+  # declared workforce pools and administrators above, which need it enabled.
   enabled: true
   timeout: 5m
 

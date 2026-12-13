@@ -52,7 +52,7 @@ func (s *Service) CreateProject(ctx context.Context, caller auth.Principal, proj
 	if slices.Contains(s.ReservedIDs, project.ID) {
 		return operation.Ref{}, apierror.New(apierror.InvalidArgument, "project id %q is reserved", project.ID)
 	}
-	project.Creator, project.CreatorUniqueID = caller.Email, caller.UniqueID
+	project.Creator, project.CreatorUniqueID = caller.Member(), caller.UniqueID
 	created, err := s.Projects.Create(ctx, project)
 	if err != nil {
 		return operation.Ref{}, err
@@ -157,7 +157,7 @@ func (s *Service) GetOperation(ctx context.Context, caller auth.Principal, id st
 		return OperationResult{}, err
 	}
 	beingCreatedByCaller := exists && project.UID == ref.UID && project.State == domain.StateUnspecified &&
-		project.Creator == caller.Email && project.CreatorUniqueID == caller.UniqueID
+		iam.AsMember(project.Creator) == caller.Member() && project.CreatorUniqueID == caller.UniqueID
 	if !beingCreatedByCaller {
 		if err := s.Authorizer.Require(ctx, caller, ref.Name, iam.PermProjectsGet); err != nil {
 			return OperationResult{}, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"slices"
 	"strings"
@@ -50,11 +51,21 @@ type KeyGenerator interface {
 	Generate(email string, now time.Time) (GeneratedKey, error)
 }
 
+// WorkforcePoolGetter reads a workforce pool, to pin the federated members of a policy to it.
+type WorkforcePoolGetter interface {
+	Get(ctx context.Context, poolID string) (domain.WorkforcePool, error)
+}
+
+// AdministratorRoles are the roles the platform-wide administrator policy grants to the
+// platform administrators: every permission on every project, and the creation of projects.
+var AdministratorRoles = []string{"roles/owner", "roles/resourcemanager.projectCreator"}
+
 // Service implements the IAM use cases. Every method checks the caller's permission first.
 type Service struct {
 	Accounts   ServiceAccountStore
 	Keys       KeyStore
 	Policies   PolicyStore
+	Pools      WorkforcePoolGetter
 	Authorizer *Authorizer
 	Generator  KeyGenerator
 	// TokenURL is written into key files as token_uri.
@@ -293,37 +304,155 @@ func (s *Service) SetPolicy(ctx context.Context, caller auth.Principal, projectI
 	return s.Policies.Set(ctx, projectID, policy)
 }
 
-// resolveMembers pins every "serviceAccount:" member of a submitted policy to an account. A
-// member the stored policy already holds keeps the account it was granted to, so re-saving a
-// policy never hands a deleted account's roles to a new account of the same name; a new member
-// must name an account that exists.
+// SetFederatedAdministrators makes the federated members of the platform-wide administrator
+// policy exactly the given ones, each bound to the AdministratorRoles and pinned to its pool,
+// and leaves its other members as they are. A member whose pool is not declared when it is read
+// is left out, neither bound nor pinned: the policy is written with the others, and the error
+// names each member left out. It has no permission check: it serves the platform bootstrap,
+// which declares the administrators of the installation.
+func (s *Service) SetFederatedAdministrators(ctx context.Context, members []string) (domain.Policy, error) {
+	current, err := s.Policies.GetAdmin(ctx)
+	if err != nil {
+		return domain.Policy{}, err
+	}
+	for _, member := range members {
+		if _, federated := domain.WorkforcePoolOfMember(member); !federated {
+			return domain.Policy{}, apierror.New(apierror.InvalidArgument,
+				"administrator %q is not a principal:// or principalSet:// workforce member", member)
+		}
+	}
+	// Declared administrators follow their declared pools: each is pinned to its pool as it
+	// exists now, even one created again since the last run, and only to a pool that is declared
+	// when it is read. Only the bootstrap creates a declared pool, and the API deletes no
+	// declared pool and deletes any pool only by the UID it read, so the UID pinned here is that
+	// of a pool the installation created. Other members keep their pin.
+	held := domain.Policy{MemberIDs: map[string]string{}}
+	for member, uniqueID := range current.MemberIDs {
+		if !isFederatedMember(member) {
+			held.MemberIDs[member] = uniqueID
+		}
+	}
+	granted, leftOut := make([]string, 0, len(members)), []error(nil)
+	for _, member := range members {
+		poolUID, refusal, err := s.pinDeclared(ctx, member)
+		switch {
+		case err != nil:
+			return domain.Policy{}, err
+		case refusal != nil:
+			leftOut = append(leftOut, refusal)
+		default:
+			held.MemberIDs[member] = poolUID
+			granted = append(granted, member)
+		}
+	}
+	submitted := withFederatedAdministrators(current, granted)
+	if err := submitted.Validate(); err != nil {
+		return domain.Policy{}, err
+	}
+	if submitted.MemberIDs, err = s.resolveMembers(ctx, submitted, held); err != nil {
+		return domain.Policy{}, err
+	}
+	written, err := s.Policies.SetAdmin(ctx, submitted)
+	if err != nil {
+		return domain.Policy{}, err
+	}
+	return written, errors.Join(leftOut...)
+}
+
+// withFederatedAdministrators returns the bindings of the administrator policy with its
+// federated members replaced by members, bound to the AdministratorRoles.
+func withFederatedAdministrators(current domain.Policy, members []string) domain.Policy {
+	submitted := domain.Policy{Etag: current.Etag}
+	granted := map[string]bool{}
+	for _, binding := range current.Bindings {
+		binding.Members = slices.DeleteFunc(slices.Clone(binding.Members), isFederatedMember)
+		if slices.Contains(AdministratorRoles, binding.Role) {
+			binding.Members = append(binding.Members, members...)
+			granted[binding.Role] = true
+		}
+		if len(binding.Members) > 0 {
+			submitted.Bindings = append(submitted.Bindings, binding)
+		}
+	}
+	for _, role := range AdministratorRoles {
+		if !granted[role] && len(members) > 0 {
+			submitted.Bindings = append(submitted.Bindings, domain.Binding{Role: role, Members: slices.Clone(members)})
+		}
+	}
+	return submitted
+}
+
+// pinDeclared returns the UID of the pool of a declared administrator, which must be a pool the
+// installation declares: a pool that does not exist, or one created through the API under the
+// id of a declared one, gets no platform-wide right, and refusal says so. err is a failure to
+// read the pool.
+func (s *Service) pinDeclared(ctx context.Context, member string) (poolUID string, refusal, err error) {
+	poolID, _ := domain.WorkforcePoolOfMember(member)
+	pool, err := s.Pools.Get(ctx, poolID)
+	switch {
+	case apierror.Is(err, apierror.NotFound):
+		return "", apierror.New(apierror.InvalidArgument, "workforce pool %s of member %q does not exist", poolID, member), nil
+	case err != nil:
+		return "", nil, err
+	case !pool.Declared:
+		return "", apierror.New(apierror.FailedPrecondition,
+			"administrator %q: workforce pool %s is not declared by the installation", member, poolID), nil
+	}
+	return pool.UID, nil, nil
+}
+
+func isFederatedMember(member string) bool {
+	_, federated := domain.WorkforcePoolOfMember(member)
+	return federated
+}
+
+// resolveMembers pins every member of a submitted policy that can match a caller: a
+// "serviceAccount:" member to its account, a "principal://" or "principalSet://" member to its
+// workforce pool. A member the stored policy already holds keeps what it was granted to, so
+// re-saving a policy never hands the roles of a deleted account or pool to a new one of the
+// same name; a new member must name an account or a pool that exists.
 func (s *Service) resolveMembers(ctx context.Context, submitted, current domain.Policy) (map[string]string, error) {
 	resolved := map[string]string{}
 	for _, binding := range submitted.Bindings {
 		for _, member := range binding.Members {
-			email, isServiceAccount := domain.ServiceAccountEmail(member)
-			if _, done := resolved[member]; done || !isServiceAccount {
+			_, isServiceAccount := domain.ServiceAccountEmail(member)
+			if _, done := resolved[member]; done || (!isServiceAccount && !isFederatedMember(member)) {
 				continue
 			}
 			if grantedTo, held := current.MemberIDs[member]; held {
 				resolved[member] = grantedTo
 				continue
 			}
-			accountID, projectID, ok := domain.ParseEmail(email)
-			if !ok {
-				return nil, apierror.New(apierror.InvalidArgument, "invalid member %q", member)
-			}
-			account, err := s.Accounts.Get(ctx, projectID, accountID)
-			if apierror.Is(err, apierror.NotFound) {
-				return nil, apierror.New(apierror.InvalidArgument, "service account %s does not exist", email)
-			}
+			uniqueID, err := s.pin(ctx, member)
 			if err != nil {
 				return nil, err
 			}
-			resolved[member] = account.UniqueID
+			resolved[member] = uniqueID
 		}
 	}
 	return resolved, nil
+}
+
+// pin returns what a new member is granted to: the unique id of its account, or the UID of its
+// workforce pool.
+func (s *Service) pin(ctx context.Context, member string) (string, error) {
+	if poolID, federated := domain.WorkforcePoolOfMember(member); federated {
+		pool, err := s.Pools.Get(ctx, poolID)
+		if apierror.Is(err, apierror.NotFound) {
+			return "", apierror.New(apierror.InvalidArgument, "workforce pool %s of member %q does not exist", poolID, member)
+		}
+		return pool.UID, err
+	}
+	email, _ := domain.ServiceAccountEmail(member)
+	accountID, projectID, ok := domain.ParseEmail(email)
+	if !ok {
+		return "", apierror.New(apierror.InvalidArgument, "invalid member %q", member)
+	}
+	account, err := s.Accounts.Get(ctx, projectID, accountID)
+	if apierror.Is(err, apierror.NotFound) {
+		return "", apierror.New(apierror.InvalidArgument, "service account %s does not exist", email)
+	}
+	return account.UniqueID, err
 }
 
 // TestPermissions returns the permissions among those submitted that the caller holds on a project.

@@ -25,6 +25,59 @@ configured with the endpoint override `https://<host>/iam/` works unchanged.
 `{account}` is the service account email or its numeric unique id. `{project}` may be `-` when
 the account is addressed by email, as Google clients do.
 
+### Workforce pools and providers
+
+| Method | Path (after `/iam`) | Permission |
+|---|---|---|
+| `locations.workforcePools.create` | `POST /v1/locations/global/workforcePools?workforcePoolId={pool}` | `iam.workforcePools.create` |
+| `locations.workforcePools.get` | `GET /v1/locations/global/workforcePools/{pool}` | `iam.workforcePools.get` |
+| `locations.workforcePools.list` | `GET /v1/locations/global/workforcePools?parent=organizations/{id}` | `iam.workforcePools.list` |
+| `locations.workforcePools.patch` | `PATCH /v1/locations/global/workforcePools/{pool}?updateMask=…` | `iam.workforcePools.update` |
+| `locations.workforcePools.delete` | `DELETE /v1/locations/global/workforcePools/{pool}` | `iam.workforcePools.delete` |
+| `locations.workforcePools.operations.get` | `GET …/workforcePools/{pool}/operations/{operation}` | `iam.workforcePools.get` |
+| `locations.workforcePools.providers.create` | `POST …/workforcePools/{pool}/providers?workforcePoolProviderId={provider}` | `iam.workforcePoolProviders.create` |
+| `locations.workforcePools.providers.get` | `GET …/workforcePools/{pool}/providers/{provider}` | `iam.workforcePoolProviders.get` |
+| `locations.workforcePools.providers.list` | `GET …/workforcePools/{pool}/providers` | `iam.workforcePoolProviders.list` |
+| `locations.workforcePools.providers.patch` | `PATCH …/workforcePools/{pool}/providers/{provider}?updateMask=…` | `iam.workforcePoolProviders.update` |
+| `locations.workforcePools.providers.delete` | `DELETE …/workforcePools/{pool}/providers/{provider}` | `iam.workforcePoolProviders.delete` |
+| `locations.workforcePools.providers.operations.get` | `GET …/providers/{provider}/operations/{operation}` | `iam.workforcePoolProviders.get` |
+
+Workforce pools belong to no project: these methods are authorized by the **platform-wide
+administrator policy only**. A project role, `roles/owner` included, gives no right on them.
+
+These are the commands the end-to-end suite runs, as the platform administrator, against an
+installation whose organization id is `0`:
+
+```sh
+gcloud iam workforce-pools create partners --location=global --organization=0 \
+  --display-name="Partners" --session-duration=3600s
+gcloud iam workforce-pools describe partners --location=global
+gcloud iam workforce-pools list --location=global --organization=0
+gcloud iam workforce-pools update partners --location=global --description="Partners of the suite"
+gcloud iam workforce-pools providers create-oidc corp-idp --workforce-pool=partners --location=global \
+  --issuer-uri=https://idp.example.com/realms/cloud --client-id=cloud-portal \
+  --attribute-mapping=google.subject=assertion.sub,google.groups=assertion.groups \
+  --jwk-json-path=jwks.json \
+  --web-sso-response-type=id-token --web-sso-assertion-claims-behavior=only-id-token-claims
+gcloud iam workforce-pools providers describe corp-idp --workforce-pool=partners --location=global
+gcloud iam workforce-pools providers list --workforce-pool=partners --location=global
+gcloud iam workforce-pools providers update-oidc corp-idp --workforce-pool=partners --location=global --disabled
+gcloud iam workforce-pools providers delete corp-idp --workforce-pool=partners --location=global
+gcloud iam workforce-pools delete partners --location=global
+```
+
+`jwks.json` holds the provider's signing keys inline, as a JSON Web Key Set. It may be left out
+when the issuer is listed in `federation.allowedIssuers`, in which case the gateway fetches the keys the
+issuer publishes; see [authentication](../authentication.md#where-the-signing-keys-come-from).
+`gcloud` requires the two `--web-sso-*` flags; the platform stores them as written.
+
+A pool declared in the chart values, and every provider of it, reads like any other and answers
+`400 FAILED_PRECONDITION` to an update, a delete, or a provider added to it.
+
+A delete removes the pool or the provider it read, by its UID: if another one took its id in
+between (the installation replacing a pool created through the API by the declared one, for
+instance), the delete answers `409 ABORTED` and removes nothing; read it again and retry.
+
 Project IAM policies (`getIamPolicy`, `setIamPolicy`, `testIamPermissions`) belong to the
 [Resource Manager API](resource-manager.md), as at Google.
 
@@ -40,25 +93,50 @@ Roles are compiled into the platform; this table is checked against the code by 
 | `roles/compute.networkViewer` | Compute Network Viewer | `compute.regions.get`, `compute.regions.list`, `compute.zones.get`, `compute.zones.list`, `compute.networks.get`, `compute.networks.list`, `compute.subnetworks.get`, `compute.subnetworks.list`, `compute.firewalls.get`, `compute.firewalls.list`, `compute.routers.get`, `compute.routers.list`, `resourcemanager.projects.get` |
 | `roles/compute.securityAdmin` | Compute Security Admin | `compute.regions.get`, `compute.regions.list`, `compute.zones.get`, `compute.zones.list`, `resourcemanager.projects.get`, `compute.networks.get`, `compute.networks.list`, `compute.networks.updatePolicy`, `compute.firewalls.create`, `compute.firewalls.get`, `compute.firewalls.list`, `compute.firewalls.update`, `compute.firewalls.delete` |
 | `roles/compute.storageAdmin` | Compute Storage Admin | `compute.regions.get`, `compute.regions.list`, `compute.zones.get`, `compute.zones.list`, `compute.images.get`, `compute.images.list`, `compute.machineTypes.get`, `compute.machineTypes.list`, `compute.diskTypes.get`, `compute.diskTypes.list`, `compute.disks.create`, `compute.disks.get`, `compute.disks.list`, `compute.disks.delete`, `compute.disks.resize`, `compute.disks.setLabels`, `compute.disks.use`, `resourcemanager.projects.get`, `compute.images.useReadOnly` |
-| `roles/editor` | Editor | `resourcemanager.projects.get`, `resourcemanager.projects.list`, `resourcemanager.projects.update`, `resourcemanager.projects.getIamPolicy`, `iam.serviceAccounts.create`, `iam.serviceAccounts.get`, `iam.serviceAccounts.list`, `iam.serviceAccounts.update`, `iam.serviceAccounts.delete`, `iam.serviceAccounts.enable`, `iam.serviceAccounts.disable`, `iam.serviceAccounts.actAs`, `iam.serviceAccountKeys.create`, `iam.serviceAccountKeys.get`, `iam.serviceAccountKeys.list`, `iam.serviceAccountKeys.delete`, `compute.projects.get`, `compute.regions.get`, `compute.regions.list`, `compute.zones.get`, `compute.zones.list`, `compute.networks.create`, `compute.networks.get`, `compute.networks.list`, `compute.networks.delete`, `compute.networks.updatePolicy`, `compute.subnetworks.create`, `compute.subnetworks.get`, `compute.subnetworks.list`, `compute.subnetworks.delete`, `compute.subnetworks.use`, `compute.firewalls.create`, `compute.firewalls.get`, `compute.firewalls.list`, `compute.firewalls.update`, `compute.firewalls.delete`, `compute.routers.create`, `compute.routers.get`, `compute.routers.list`, `compute.routers.update`, `compute.routers.delete`, `compute.disks.create`, `compute.disks.get`, `compute.disks.list`, `compute.disks.delete`, `compute.disks.resize`, `compute.disks.setLabels`, `compute.disks.use`, `compute.images.get`, `compute.images.list`, `compute.images.useReadOnly`, `compute.machineTypes.get`, `compute.machineTypes.list`, `compute.diskTypes.get`, `compute.diskTypes.list`, `compute.instances.create`, `compute.instances.get`, `compute.instances.list`, `compute.instances.delete`, `compute.instances.start`, `compute.instances.stop`, `compute.instances.reset`, `compute.instances.setMetadata`, `compute.instances.setLabels`, `compute.instances.setTags`, `compute.instances.getSerialPortOutput`, `compute.instances.attachDisk`, `compute.instances.detachDisk` |
+| `roles/editor` | Editor | `resourcemanager.projects.get`, `resourcemanager.projects.list`, `resourcemanager.projects.update`, `resourcemanager.projects.getIamPolicy`, `iam.serviceAccounts.create`, `iam.serviceAccounts.get`, `iam.serviceAccounts.list`, `iam.serviceAccounts.update`, `iam.serviceAccounts.delete`, `iam.serviceAccounts.enable`, `iam.serviceAccounts.disable`, `iam.serviceAccounts.actAs`, `iam.serviceAccountKeys.create`, `iam.serviceAccountKeys.get`, `iam.serviceAccountKeys.list`, `iam.serviceAccountKeys.delete`, `iam.workforcePools.get`, `iam.workforcePools.list`, `iam.workforcePoolProviders.get`, `iam.workforcePoolProviders.list`, `compute.projects.get`, `compute.regions.get`, `compute.regions.list`, `compute.zones.get`, `compute.zones.list`, `compute.networks.create`, `compute.networks.get`, `compute.networks.list`, `compute.networks.delete`, `compute.networks.updatePolicy`, `compute.subnetworks.create`, `compute.subnetworks.get`, `compute.subnetworks.list`, `compute.subnetworks.delete`, `compute.subnetworks.use`, `compute.firewalls.create`, `compute.firewalls.get`, `compute.firewalls.list`, `compute.firewalls.update`, `compute.firewalls.delete`, `compute.routers.create`, `compute.routers.get`, `compute.routers.list`, `compute.routers.update`, `compute.routers.delete`, `compute.disks.create`, `compute.disks.get`, `compute.disks.list`, `compute.disks.delete`, `compute.disks.resize`, `compute.disks.setLabels`, `compute.disks.use`, `compute.images.get`, `compute.images.list`, `compute.images.useReadOnly`, `compute.machineTypes.get`, `compute.machineTypes.list`, `compute.diskTypes.get`, `compute.diskTypes.list`, `compute.instances.create`, `compute.instances.get`, `compute.instances.list`, `compute.instances.delete`, `compute.instances.start`, `compute.instances.stop`, `compute.instances.reset`, `compute.instances.setMetadata`, `compute.instances.setLabels`, `compute.instances.setTags`, `compute.instances.getSerialPortOutput`, `compute.instances.attachDisk`, `compute.instances.detachDisk` |
 | `roles/iam.serviceAccountAdmin` | Service Account Admin | `resourcemanager.projects.get`, `iam.serviceAccounts.create`, `iam.serviceAccounts.get`, `iam.serviceAccounts.list`, `iam.serviceAccounts.update`, `iam.serviceAccounts.delete`, `iam.serviceAccounts.enable`, `iam.serviceAccounts.disable` |
 | `roles/iam.serviceAccountKeyAdmin` | Service Account Key Admin | `iam.serviceAccounts.get`, `iam.serviceAccounts.list`, `iam.serviceAccountKeys.create`, `iam.serviceAccountKeys.get`, `iam.serviceAccountKeys.list`, `iam.serviceAccountKeys.delete` |
 | `roles/iam.serviceAccountUser` | Service Account User | `iam.serviceAccounts.actAs`, `iam.serviceAccounts.get`, `iam.serviceAccounts.list` |
-| `roles/owner` | Owner | `resourcemanager.projects.get`, `resourcemanager.projects.list`, `resourcemanager.projects.update`, `resourcemanager.projects.delete`, `resourcemanager.projects.getIamPolicy`, `resourcemanager.projects.setIamPolicy`, `iam.serviceAccounts.create`, `iam.serviceAccounts.get`, `iam.serviceAccounts.list`, `iam.serviceAccounts.update`, `iam.serviceAccounts.delete`, `iam.serviceAccounts.enable`, `iam.serviceAccounts.disable`, `iam.serviceAccounts.actAs`, `iam.serviceAccountKeys.create`, `iam.serviceAccountKeys.get`, `iam.serviceAccountKeys.list`, `iam.serviceAccountKeys.delete`, `compute.projects.get`, `compute.regions.get`, `compute.regions.list`, `compute.zones.get`, `compute.zones.list`, `compute.networks.create`, `compute.networks.get`, `compute.networks.list`, `compute.networks.delete`, `compute.networks.updatePolicy`, `compute.subnetworks.create`, `compute.subnetworks.get`, `compute.subnetworks.list`, `compute.subnetworks.delete`, `compute.subnetworks.use`, `compute.firewalls.create`, `compute.firewalls.get`, `compute.firewalls.list`, `compute.firewalls.update`, `compute.firewalls.delete`, `compute.routers.create`, `compute.routers.get`, `compute.routers.list`, `compute.routers.update`, `compute.routers.delete`, `compute.disks.create`, `compute.disks.get`, `compute.disks.list`, `compute.disks.delete`, `compute.disks.resize`, `compute.disks.setLabels`, `compute.disks.use`, `compute.images.get`, `compute.images.list`, `compute.images.useReadOnly`, `compute.machineTypes.get`, `compute.machineTypes.list`, `compute.diskTypes.get`, `compute.diskTypes.list`, `compute.instances.create`, `compute.instances.get`, `compute.instances.list`, `compute.instances.delete`, `compute.instances.start`, `compute.instances.stop`, `compute.instances.reset`, `compute.instances.setMetadata`, `compute.instances.setLabels`, `compute.instances.setTags`, `compute.instances.getSerialPortOutput`, `compute.instances.attachDisk`, `compute.instances.detachDisk` |
+| `roles/iam.workforcePoolAdmin` | IAM Workforce Pool Admin | `iam.workforcePools.get`, `iam.workforcePools.list`, `iam.workforcePoolProviders.get`, `iam.workforcePoolProviders.list`, `iam.workforcePools.create`, `iam.workforcePools.update`, `iam.workforcePools.delete`, `iam.workforcePoolProviders.create`, `iam.workforcePoolProviders.update`, `iam.workforcePoolProviders.delete` |
+| `roles/iam.workforcePoolViewer` | IAM Workforce Pool Viewer | `iam.workforcePools.get`, `iam.workforcePools.list`, `iam.workforcePoolProviders.get`, `iam.workforcePoolProviders.list` |
+| `roles/owner` | Owner | `resourcemanager.projects.get`, `resourcemanager.projects.list`, `resourcemanager.projects.update`, `resourcemanager.projects.delete`, `resourcemanager.projects.getIamPolicy`, `resourcemanager.projects.setIamPolicy`, `iam.serviceAccounts.create`, `iam.serviceAccounts.get`, `iam.serviceAccounts.list`, `iam.serviceAccounts.update`, `iam.serviceAccounts.delete`, `iam.serviceAccounts.enable`, `iam.serviceAccounts.disable`, `iam.serviceAccounts.actAs`, `iam.serviceAccountKeys.create`, `iam.serviceAccountKeys.get`, `iam.serviceAccountKeys.list`, `iam.serviceAccountKeys.delete`, `iam.workforcePools.create`, `iam.workforcePools.get`, `iam.workforcePools.list`, `iam.workforcePools.update`, `iam.workforcePools.delete`, `iam.workforcePoolProviders.create`, `iam.workforcePoolProviders.get`, `iam.workforcePoolProviders.list`, `iam.workforcePoolProviders.update`, `iam.workforcePoolProviders.delete`, `compute.projects.get`, `compute.regions.get`, `compute.regions.list`, `compute.zones.get`, `compute.zones.list`, `compute.networks.create`, `compute.networks.get`, `compute.networks.list`, `compute.networks.delete`, `compute.networks.updatePolicy`, `compute.subnetworks.create`, `compute.subnetworks.get`, `compute.subnetworks.list`, `compute.subnetworks.delete`, `compute.subnetworks.use`, `compute.firewalls.create`, `compute.firewalls.get`, `compute.firewalls.list`, `compute.firewalls.update`, `compute.firewalls.delete`, `compute.routers.create`, `compute.routers.get`, `compute.routers.list`, `compute.routers.update`, `compute.routers.delete`, `compute.disks.create`, `compute.disks.get`, `compute.disks.list`, `compute.disks.delete`, `compute.disks.resize`, `compute.disks.setLabels`, `compute.disks.use`, `compute.images.get`, `compute.images.list`, `compute.images.useReadOnly`, `compute.machineTypes.get`, `compute.machineTypes.list`, `compute.diskTypes.get`, `compute.diskTypes.list`, `compute.instances.create`, `compute.instances.get`, `compute.instances.list`, `compute.instances.delete`, `compute.instances.start`, `compute.instances.stop`, `compute.instances.reset`, `compute.instances.setMetadata`, `compute.instances.setLabels`, `compute.instances.setTags`, `compute.instances.getSerialPortOutput`, `compute.instances.attachDisk`, `compute.instances.detachDisk` |
 | `roles/resourcemanager.projectCreator` | Project Creator | `resourcemanager.projects.create` |
 | `roles/resourcemanager.projectIamAdmin` | Project IAM Admin | `resourcemanager.projects.get`, `resourcemanager.projects.getIamPolicy`, `resourcemanager.projects.setIamPolicy` |
-| `roles/viewer` | Viewer | `resourcemanager.projects.get`, `resourcemanager.projects.list`, `resourcemanager.projects.getIamPolicy`, `iam.serviceAccounts.get`, `iam.serviceAccounts.list`, `iam.serviceAccountKeys.get`, `iam.serviceAccountKeys.list`, `compute.projects.get`, `compute.regions.get`, `compute.regions.list`, `compute.zones.get`, `compute.zones.list`, `compute.networks.get`, `compute.networks.list`, `compute.subnetworks.get`, `compute.subnetworks.list`, `compute.firewalls.get`, `compute.firewalls.list`, `compute.routers.get`, `compute.routers.list`, `compute.disks.get`, `compute.disks.list`, `compute.images.get`, `compute.images.list`, `compute.machineTypes.get`, `compute.machineTypes.list`, `compute.diskTypes.get`, `compute.diskTypes.list`, `compute.instances.get`, `compute.instances.list`, `compute.instances.getSerialPortOutput` |
+| `roles/viewer` | Viewer | `resourcemanager.projects.get`, `resourcemanager.projects.list`, `resourcemanager.projects.getIamPolicy`, `iam.serviceAccounts.get`, `iam.serviceAccounts.list`, `iam.serviceAccountKeys.get`, `iam.serviceAccountKeys.list`, `iam.workforcePools.get`, `iam.workforcePools.list`, `iam.workforcePoolProviders.get`, `iam.workforcePoolProviders.list`, `compute.projects.get`, `compute.regions.get`, `compute.regions.list`, `compute.zones.get`, `compute.zones.list`, `compute.networks.get`, `compute.networks.list`, `compute.subnetworks.get`, `compute.subnetworks.list`, `compute.firewalls.get`, `compute.firewalls.list`, `compute.routers.get`, `compute.routers.list`, `compute.disks.get`, `compute.disks.list`, `compute.images.get`, `compute.images.list`, `compute.machineTypes.get`, `compute.machineTypes.list`, `compute.diskTypes.get`, `compute.diskTypes.list`, `compute.instances.get`, `compute.instances.list`, `compute.instances.getSerialPortOutput` |
 
 `roles/owner` does not include `resourcemanager.projects.create`: creating projects is granted
 platform-wide through `roles/resourcemanager.projectCreator`, which only the platform
-administrator policy can bind.
+administrator policy can bind. The workforce pool permissions in `roles/owner`, `roles/editor`
+and `roles/viewer` take effect only when the role is bound in the platform administrator
+policy, since pools belong to no project.
 
 ## How authorization works
 
 A call on a project is allowed when a role bound to the caller, in that project's policy or in
-the platform administrator policy, contains the method's permission. Only `serviceAccount:`
-members can match a caller; `user:`, `group:`, `domain:`, `allUsers` and
-`allAuthenticatedUsers` are stored as written and never match.
+the platform administrator policy, contains the method's permission. A call on workforce pools
+looks at the platform administrator policy only.
+
+These members match a caller:
+
+| Member | Matches |
+|---|---|
+| `serviceAccount:<email>` | that service account |
+| `principal://iam.googleapis.com/locations/global/workforcePools/<pool>/subject/<subject>` | the person of that pool with that subject |
+| `principalSet://iam.googleapis.com/locations/global/workforcePools/<pool>/group/<group>` | the people of that pool whose mapped groups hold that group |
+| `principalSet://iam.googleapis.com/locations/global/workforcePools/<pool>/attribute.<name>/<value>` | the people of that pool whose mapped attribute `<name>` is `<value>` |
+| `principalSet://iam.googleapis.com/locations/global/workforcePools/<pool>/*` | every person of that pool |
+
+`user:`, `group:`, `domain:`, `allUsers` and `allAuthenticatedUsers` are stored as written and
+never match. A `principal://` or `principalSet://` member naming a pool that does not exist, or
+written in any other form, answers `400 INVALID_ARGUMENT`.
+
+A person's groups and attributes are those the provider's attribute mapping produced when they
+exchanged their ID token: a person who leaves a group at the identity provider keeps the group's
+bindings until their access token expires, and loses them at their next exchange.
+
+The members of the platform administrator policy are the administrator service account and the
+`federation.administrators` of the chart values; an installation gives its first person
+platform-wide rights that way (see [install](../install.md#workforce-identity-federation)).
 
 ## Differences from Google Cloud
 
@@ -68,6 +146,42 @@ members can match a caller; `user:`, `group:`, `domain:`, `allUsers` and
   the same email starts with no role anywhere, even where a policy still lists that email;
   remove the member and add it again to grant the new account. Binding an account that does
   not exist answers `400 INVALID_ARGUMENT`.
+- **Federated bindings follow the pool, not its id**, in the same way: a pool deleted and
+  created again under the same id holds none of the bindings of the deleted one, and none of
+  its tokens. To bind the new pool, remove the member in one `setIamPolicy` and add it back in
+  **another**: removing and adding it back in a single update keeps the member pinned to the
+  deleted pool. A pool declared in the chart values under the id of a pool created through the
+  API replaces that pool rather than adopting it, with the same effect.
+- **A provider deleted and created again** under the same id does not revive the tokens
+  obtained through the deleted one.
+- **Workforce pools**:
+  - **OIDC providers only**: a SAML provider (`saml`), an attribute condition
+    (`attributeCondition`) or a client secret (`oidc.clientSecret`) answers
+    `400 INVALID_ARGUMENT` naming the field. Browser sign-in, which needs the client secret, is
+    not implemented yet.
+  - **The attribute mapping selects claims**: each value is `assertion.<claim>`, one top-level
+    claim, for `google.subject` (required), `google.groups`, `google.display_name` and
+    `attribute.<name>`. CEL expressions, nested claims, `google.posix_username` and the other
+    keys are refused when the provider is written, never ignored.
+  - **Ids** follow Google's rules: a pool id is 6 to 63 lowercase letters, digits or hyphens,
+    starts with a letter and does not end with a hyphen; a provider id is 4 to 32, starting and
+    ending with a letter or a digit; neither starts with `gcp-`.
+  - **Delete is immediate**: a pool and its providers are gone at once, there is no 30-day
+    soft deletion, and `undelete` answers `501 UNIMPLEMENTED`.
+  - **Operations are returned done**: create, update and delete store the change before they
+    answer; the operation paths answer a done operation while the pool or provider exists.
+  - **One organization**: the installation states one organization id (`organization.id`,
+    `0` by default), and pools are created and listed with that parent only; any other answers
+    `400 INVALID_ARGUMENT`. There is no organization resource and no organization policy.
+  - **Issuers are allow-listed**: the gateway fetches signing keys only from the issuers of
+    declared providers and of `federation.allowedIssuers`. A provider created through the API
+    for an issuer not in `federation.allowedIssuers` must carry its keys inline
+    (`oidc.jwksJson`), or creating it answers `400 INVALID_ARGUMENT`.
+  - **`jwks_uri` is pinned to the issuer's host**: an issuer whose discovery document points
+    its keys at another host, or redirects there, is answered as unreachable.
+  - `showDeleted` is accepted and ignored; `accessRestrictions`, `detailedAuditLogging` and
+    `webSsoConfig`, which `gcloud` sends, are accepted. SCIM tenants, extra attributes and
+    workforce pool IAM policies are not served.
 - **IAM conditions** are refused: a binding carrying a `condition` answers `400 INVALID_ARGUMENT`.
 - **Policies on service accounts**, `undelete`, `signBlob`, `signJwt`, key `upload`, and
   disabling a single key answer `501 UNIMPLEMENTED`.

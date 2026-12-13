@@ -63,7 +63,8 @@ spec:
                   type: string
                 description: |-
                   MemberIDs maps each "serviceAccount:" member to the unique id of the account the bindings
-                  were granted to. A member without an entry matches nobody.
+                  were granted to, and each "principal://" or "principalSet://" member to the UID of its
+                  workforce pool. A member without an entry matches nobody.
                 type: object
             type: object
         type: object

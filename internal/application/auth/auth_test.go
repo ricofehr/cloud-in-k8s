@@ -3,6 +3,7 @@ package auth_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,6 +22,8 @@ const (
 	projectID   = "demo-project"
 	accountID   = "builder"
 	uniqueID    = "100000000000000000001"
+	poolID      = "people"
+	providerID  = "corp-idp"
 )
 
 var (
@@ -29,10 +32,13 @@ var (
 )
 
 type fixture struct {
-	service *auth.Service
-	memory  *apptest.Memory
-	key     iam.GeneratedKey
-	clock   time.Time
+	service  *auth.Service
+	memory   *apptest.Memory
+	codec    *token.Codec
+	key      iam.GeneratedKey
+	pool     domainiam.WorkforcePool
+	provider domainiam.WorkforcePoolProvider
+	clock    time.Time
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -46,10 +52,19 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{memory: apptest.NewMemory(), clock: now}
+	f := &fixture{memory: apptest.NewMemory(), codec: codec, clock: now}
 	f.service = &auth.Service{
 		Accounts: f.memory.Accounts, Keys: f.memory.Keys, Projects: f.memory.Projects,
+		Pools: f.memory.Pools, Providers: f.memory.Providers,
 		Codec: codec, ExternalURL: externalURL, Now: func() time.Time { return f.clock },
+	}
+	f.pool, err = f.memory.Pools.Create(ctx, domainiam.WorkforcePool{ID: poolID, Parent: "organizations/0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.provider, err = f.memory.Providers.Create(ctx, domainiam.WorkforcePoolProvider{Pool: poolID, ID: providerID})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err := f.memory.Projects.Create(ctx, resourcemanager.Project{ID: projectID}); err != nil {
 		t.Fatal(err)
@@ -221,5 +236,187 @@ func TestKeyOutsideValidity(t *testing.T) {
 	f.clock = f.key.ValidBefore.Add(time.Second)
 	if _, err := f.service.Authenticate(context.Background(), accessToken, "iam"); !apierror.Is(err, apierror.Unauthenticated) {
 		t.Errorf("got %v, want UNAUTHENTICATED", err)
+	}
+}
+
+// federatedToken issues a federated access token for alice through the pool and provider of
+// the fixture, as the token exchange does.
+func (f *fixture) federatedToken(t *testing.T) string {
+	t.Helper()
+	issued, err := f.codec.IssueWorkforceToken(auth.WorkforceClaims{
+		Pool: poolID, PoolUID: f.pool.UID, Provider: providerID, ProviderUID: f.provider.UID, Subject: "alice",
+		Groups: []string{"admins"}, Attributes: map[string]string{"team": "core"}, DisplayName: "Alice",
+	}, time.Hour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return issued.Value
+}
+
+func TestAuthenticateFederated(t *testing.T) {
+	f := newFixture(t)
+	principal, err := f.service.Authenticate(context.Background(), f.federatedToken(t), "iam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if principal.Member() != "principal://iam.googleapis.com/locations/global/workforcePools/people/subject/alice" {
+		t.Errorf("evaluated as %q", principal.Member())
+	}
+	if principal.Kind != domainiam.WorkforceIdentity || principal.UniqueID != f.pool.UID || principal.Email != "" ||
+		!slices.Equal(principal.Groups, []string{"admins"}) || principal.Attributes["team"] != "core" ||
+		principal.DisplayName != "Alice" || principal.Username() != principal.Member() {
+		t.Errorf("principal %+v", principal)
+	}
+}
+
+func TestFederatedTokenStopsWithItsPoolOrProvider(t *testing.T) {
+	ctx := context.Background()
+	revocations := map[string]func(*fixture) error{
+		"provider disabled": func(f *fixture) error {
+			_, err := f.memory.Providers.Update(ctx, poolID, providerID, func(p *domainiam.WorkforcePoolProvider) error {
+				p.Disabled = true
+				return nil
+			})
+			return err
+		},
+		"provider deleted": func(f *fixture) error { return f.memory.Providers.DeleteCurrent(ctx, poolID, providerID) },
+		"pool disabled": func(f *fixture) error {
+			_, err := f.memory.Pools.Update(ctx, poolID, func(p *domainiam.WorkforcePool) error {
+				p.Disabled = true
+				return nil
+			})
+			return err
+		},
+		"pool deleted": func(f *fixture) error { return f.memory.Pools.DeleteCurrent(ctx, poolID) },
+		"pool deleted and created again with the same provider": func(f *fixture) error {
+			if err := f.memory.Pools.DeleteCurrent(ctx, poolID); err != nil {
+				return err
+			}
+			if _, err := f.memory.Pools.Create(ctx, domainiam.WorkforcePool{ID: poolID, Parent: "organizations/0"}); err != nil {
+				return err
+			}
+			_, err := f.memory.Providers.Create(ctx, domainiam.WorkforcePoolProvider{Pool: poolID, ID: providerID})
+			return err
+		},
+		"provider deleted and created again": func(f *fixture) error {
+			if err := f.memory.Providers.DeleteCurrent(ctx, poolID, providerID); err != nil {
+				return err
+			}
+			_, err := f.memory.Providers.Create(ctx, domainiam.WorkforcePoolProvider{Pool: poolID, ID: providerID})
+			return err
+		},
+		"pool created again while its provider was left over": func(f *fixture) error {
+			if err := f.memory.Pools.DeleteCurrent(ctx, poolID); err != nil {
+				return err
+			}
+			if _, err := f.memory.Pools.Create(ctx, domainiam.WorkforcePool{ID: poolID, Parent: "organizations/0"}); err != nil {
+				return err
+			}
+			f.memory.Providers.PutLeftover(f.provider)
+			return nil
+		},
+	}
+	for name, revoke := range revocations {
+		f := newFixture(t)
+		bearer := f.federatedToken(t)
+		if _, err := f.service.Authenticate(ctx, bearer, "iam"); err != nil {
+			t.Fatalf("%s: token refused before the change: %v", name, err)
+		}
+		if err := revoke(f); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err := f.service.Authenticate(ctx, bearer, "iam"); !apierror.Is(err, apierror.Unauthenticated) {
+			t.Errorf("%s: got %v, want UNAUTHENTICATED", name, err)
+		}
+		if _, err := f.service.DescribeWorkforceToken(ctx, bearer); !apierror.Is(err, apierror.Unauthenticated) {
+			t.Errorf("%s: introspection got %v, want UNAUTHENTICATED", name, err)
+		}
+	}
+}
+
+// TestLeftoverProviderAuthenticatesNobody presents a token naming the pool created again and a
+// provider left over from the deleted pool of the same id: the provider serves no new pool.
+func TestLeftoverProviderAuthenticatesNobody(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	if err := f.memory.Pools.DeleteCurrent(ctx, poolID); err != nil {
+		t.Fatal(err)
+	}
+	recreated, err := f.memory.Pools.Create(ctx, domainiam.WorkforcePool{ID: poolID, Parent: "organizations/0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.memory.Providers.PutLeftover(f.provider)
+	f.pool = recreated
+	bearer := f.federatedToken(t)
+	if _, err := f.service.Authenticate(ctx, bearer, "iam"); !apierror.Is(err, apierror.Unauthenticated) {
+		t.Errorf("token through a leftover provider: got %v, want UNAUTHENTICATED", err)
+	}
+	if _, err := f.service.DescribeWorkforceToken(ctx, bearer); !apierror.Is(err, apierror.Unauthenticated) {
+		t.Errorf("introspection of a token through a leftover provider: got %v, want UNAUTHENTICATED", err)
+	}
+}
+
+func TestDescribeWorkforceToken(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	bearer := f.federatedToken(t)
+	info, err := f.service.DescribeWorkforceToken(ctx, bearer)
+	if err != nil || info.Principal.Member() != domainiam.WorkforceSubjectMember(poolID, "alice") || info.Issuer != "cloud-in-k8s" ||
+		!info.IssuedAt.Equal(now) || !info.ExpiresAt.Equal(now.Add(time.Hour)) {
+		t.Fatalf("description: %+v, %v", info, err)
+	}
+	for name, credential := range map[string]string{
+		"service account access token": f.accessToken(t),
+		"self-signed service account":  f.assertion(t, func(spec *tokentest.JWT) { spec.Subject, spec.Audience = email, externalURL }),
+		"forged":                       bearer + "x",
+		"not a token":                  "opaque",
+	} {
+		if _, err := f.service.DescribeWorkforceToken(ctx, credential); !apierror.Is(err, apierror.Unauthenticated) {
+			t.Errorf("%s: got %v, want UNAUTHENTICATED", name, err)
+		}
+	}
+	if _, err := f.memory.Pools.Update(ctx, poolID, func(p *domainiam.WorkforcePool) error {
+		p.Disabled = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.service.DescribeWorkforceToken(ctx, bearer); !apierror.Is(err, apierror.Unauthenticated) {
+		t.Errorf("token of a disabled pool: got %v, want UNAUTHENTICATED", err)
+	}
+}
+
+func TestFederatedTokenExpires(t *testing.T) {
+	f := newFixture(t)
+	bearer := f.federatedToken(t)
+	f.clock = now.Add(61 * time.Minute)
+	if _, err := f.service.Authenticate(context.Background(), bearer, "iam"); !apierror.Is(err, apierror.Unauthenticated) {
+		t.Errorf("expired federated token: got %v, want UNAUTHENTICATED", err)
+	}
+}
+
+// TestIdentityProviderTokenIsNoBearerCredential presents ID tokens an identity provider would
+// issue, for a person of the pool, as bearer credentials: only the token exchange takes them.
+func TestIdentityProviderTokenIsNoBearerCredential(t *testing.T) {
+	f := newFixture(t)
+	idpKey, err := token.KeyGenerator{}.Generate("idp.example.com", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idTokens := map[string]string{
+		"signed by the provider": tokentest.Sign(t, idpKey.PrivateKeyPEM, tokentest.JWT{
+			KeyID: "idp-key-1", Issuer: "https://idp.example.com/realms/cloud", Subject: "alice",
+			Audience: "cloud-portal", IssuedAt: now, Lifetime: 5 * time.Minute,
+		}),
+		"with the gateway as audience": tokentest.Sign(t, idpKey.PrivateKeyPEM, tokentest.JWT{
+			KeyID: "idp-key-1", Issuer: "https://idp.example.com/realms/cloud", Subject: "https://idp.example.com/realms/cloud",
+			Audience: externalURL + "/iam/", IssuedAt: now, Lifetime: 5 * time.Minute,
+		}),
+	}
+	for name, idToken := range idTokens {
+		if _, err := f.service.Authenticate(context.Background(), idToken, "iam"); !apierror.Is(err, apierror.Unauthenticated) {
+			t.Errorf("%s: got %v, want UNAUTHENTICATED", name, err)
+		}
 	}
 }

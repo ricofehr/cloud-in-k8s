@@ -50,11 +50,14 @@ spec:
               id is the object name.
             properties:
               creator:
-                description: Creator is the email of the service account that created
-                  the project; it becomes owner.
+                description: |-
+                  Creator is the policy member of the caller that created the project; it becomes owner.
+                  Projects created before federation hold the bare email of a service account.
                 type: string
               creatorUniqueId:
-                description: CreatorUniqueID is the unique id of that service account.
+                description: |-
+                  CreatorUniqueID is the unique id of that service account, or the UID of the workforce
+                  pool of that person.
                 type: string
               displayName:
                 maxLength: 30

@@ -4,9 +4,11 @@ A private cloud that speaks the **Google Cloud API** on top of a Kubernetes clus
 `gcloud` or the Terraform Google provider at it with endpoint overrides and they work
 unmodified; behind the API, resources become Kubernetes objects.
 
-**Status: foundation, networking, disks and instances.** Projects, IAM, authentication, VPC
-networks, firewall rules, Cloud NAT, public images, persistent disks and virtual machine
-instances are implemented. External addresses for instances, Cloud SQL, Cloud Run, Pub/Sub, load
+**Status: foundation, networking, disks, instances and workforce identity federation.**
+Projects, IAM, authentication of service accounts and of people federated from an OpenID Connect
+identity provider, VPC networks, firewall rules, Cloud NAT, public images, persistent disks and
+virtual machine instances are implemented. Browser sign-in for people
+(`gcloud auth login --login-config`) is next. External addresses for instances, Cloud SQL, Cloud Run, Pub/Sub, load
 balancers and Certificate Manager are on the [roadmap](#roadmap).
 
 Not affiliated with or endorsed by Google. Google Cloud, GCP and Compute Engine are trademarks
@@ -19,7 +21,7 @@ of Google LLC; they are named here only to say which API the platform is compati
               |  REST, Google paths and JSON shapes
               v
  +--------------------------------------------------+
- | gateway        /token                            |
+ | gateway        /token, /sts/v1/token             |
  |                /iam/v1/...                       |
  |                /cloudresourcemanager/v1/...      |
  |                /compute/v1/...                   |
@@ -38,8 +40,9 @@ of Google LLC; they are named here only to say which API the platform is compati
 
 - One binary, three commands: `gateway`, `controller`, `bootstrap`.
 - State lives in custom resources of group `cloudk8s.dev` (`Project`, `IAMServiceAccount`,
-  `IAMServiceAccountKey`, `IAMPolicy`, `ComputeNetwork`, `ComputeSubnetwork`,
-  `ComputeFirewall`, `ComputeRouter`, `ComputeDisk`). No database.
+  `IAMServiceAccountKey`, `IAMPolicy`, `IAMWorkforcePool`, `IAMWorkforcePoolProvider`,
+  `ComputeNetwork`, `ComputeSubnetwork`, `ComputeFirewall`, `ComputeRouter`, `ComputeDisk`,
+  `ComputeInstance`). No database.
 - A Google project is a Kubernetes namespace.
 - A VPC network is a Kube-OVN VPC, next to the cluster's own pod network. This part is optional:
   it needs Kube-OVN and Multus on the cluster and is off by default.
@@ -47,10 +50,13 @@ of Google LLC; they are named here only to say which API the platform is compati
   downloaded and verified beforehand. This part is optional too: it needs CDI on the cluster and
   is off by default.
 - Callers authenticate with ordinary service account key files whose `token_uri` points at
-  the platform. See [docs/authentication.md](docs/authentication.md).
+  the platform, or, for people, by exchanging an ID token of their organisation's OpenID Connect
+  identity provider through a workforce pool, as with Google's Workforce Identity Federation.
+  See [docs/authentication.md](docs/authentication.md).
 
 Supported APIs and their differences from Google Cloud:
-[IAM](docs/services/iam.md), [Resource Manager](docs/services/resource-manager.md),
+[IAM](docs/services/iam.md), [Security Token Service](docs/services/sts.md),
+[Resource Manager](docs/services/resource-manager.md),
 [Compute Engine networking](docs/services/compute-networking.md),
 [Compute Engine images and disks](docs/services/compute-disks.md). How the platform is designed
 and how the code implements it: [DEEP.md](DEEP.md).
@@ -122,6 +128,48 @@ gcloud iam roles describe roles/compute.networkAdmin
 # From here on, work as the project's own account rather than as the platform administrator.
 gcloud auth activate-service-account --key-file=builder.json
 ```
+
+### People: workforce identity federation (IAM, Security Token Service)
+
+People sign in as themselves with an ID token of their organisation's OpenID Connect identity
+provider, exchanged through a workforce pool. Here the suite's test identity provider
+(`test/e2e/issuer`, run with Go from this repository) stands in for the real one; on a real
+installation, declare the pool in the chart values instead ([install](docs/install.md#workforce-identity-federation)).
+
+```sh
+# A test identity provider: a signing key, its key set, and an ID token for bob, of group dev.
+go run ./test/e2e/issuer key "$PWD/issuer.pem"
+go run ./test/e2e/issuer jwks "$PWD/issuer.pem" > jwks.json
+go run ./test/e2e/issuer token -key="$PWD/issuer.pem" -issuer=https://idp.example.com/realms/cloud \
+  -audience=cloud-portal -subject=bob -groups=dev > partners-bob.jwt
+
+# As the platform administrator: a pool, its provider with the keys inline, and a binding of
+# the pool's group dev in the project.
+gcloud auth activate-service-account --key-file=admin.json
+gcloud iam workforce-pools create partners --location=global --organization=0 \
+  --display-name="Partners" --session-duration=3600s
+gcloud iam workforce-pools providers create-oidc corp-idp --workforce-pool=partners --location=global \
+  --issuer-uri=https://idp.example.com/realms/cloud --client-id=cloud-portal \
+  --attribute-mapping=google.subject=assertion.sub,google.groups=assertion.groups \
+  --jwk-json-path=jwks.json \
+  --web-sso-response-type=id-token --web-sso-assertion-claims-behavior=only-id-token-claims
+gcloud projects add-iam-policy-binding demo-project --role=roles/viewer --condition=None \
+  --member=principalSet://iam.googleapis.com/locations/global/workforcePools/partners/group/dev
+
+# As bob: a credential configuration whose token addresses are the platform's, then a sign-in.
+gcloud iam workforce-pools create-cred-config locations/global/workforcePools/partners/providers/corp-idp \
+  --subject-token-type=urn:ietf:params:oauth:token-type:id_token \
+  --credential-source-file="$PWD/partners-bob.jwt" \
+  --workforce-pool-user-project=demo-project --output-file=partners-bob.json.google
+jq --arg token_url http://127.0.0.1:8080/sts/v1/token --arg token_info_url http://127.0.0.1:8080/sts/v1/introspect \
+  '.token_url = $token_url | .token_info_url = $token_info_url' partners-bob.json.google > partners-bob.json
+gcloud auth login --cred-file=partners-bob.json
+gcloud projects list
+
+gcloud auth activate-service-account --key-file=builder.json
+```
+
+Browser sign-in (`gcloud auth login --login-config`) is not implemented yet.
 
 ### Regions and zones (Compute Engine)
 
@@ -247,6 +295,7 @@ gcloud compute networks subnets delete demo-sub demo-sub-b --project=demo-projec
 gcloud compute networks delete demo-net demo-auto --project=demo-project
 
 gcloud auth activate-service-account --key-file=admin.json
+gcloud iam workforce-pools delete partners --location=global
 gcloud projects delete demo-project
 ```
 
@@ -354,7 +403,7 @@ curl --silent http://127.0.0.1:8080/openapi.json | jq --raw-output '.paths | key
 ## Development
 
 Requirements: Go, `golangci-lint`, Helm, `kubeconform`; for the end-to-end suite also
-`gcloud` and Terraform (or OpenTofu with `TF_BIN=tofu`).
+`gcloud`, Terraform (or OpenTofu with `TF_BIN=tofu`) and `jq`.
 
 ```sh
 make tools        # code generators and the test API server binaries

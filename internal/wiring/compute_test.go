@@ -52,15 +52,16 @@ func TestLoadTopology(t *testing.T) {
 	}
 }
 
-// TestChartConfigurationIsReadable keeps the configuration file the chart renders and the one
-// the binary reads the same format.
-func TestChartConfigurationIsReadable(t *testing.T) {
+// renderedConfiguration renders the chart with one of its CI values files and writes the
+// configuration file it holds; it skips the test where helm is not installed.
+func renderedConfiguration(t *testing.T, values string) string {
+	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm is not installed")
 	}
 	chart := filepath.Join("..", "..", "deploy", "chart", "cloud-in-k8s")
 	rendered, err := exec.Command("helm", "template", "check", chart, "--namespace", "cloud-in-k8s",
-		"--values", filepath.Join(chart, "ci", "network-values.yaml"), "--show-only", "templates/config.yaml").Output()
+		"--values", filepath.Join(chart, "ci", values), "--show-only", "templates/config.yaml").Output()
 	if err != nil {
 		t.Fatalf("render the chart: %v", err)
 	}
@@ -74,6 +75,13 @@ func TestChartConfigurationIsReadable(t *testing.T) {
 	if err := os.WriteFile(path, []byte(configMap.Data["config.json"]), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return path
+}
+
+// TestChartConfigurationIsReadable keeps the configuration file the chart renders and the one
+// the binary reads the same format.
+func TestChartConfigurationIsReadable(t *testing.T) {
+	path := renderedConfiguration(t, "network-values.yaml")
 	topology, err := wiring.LoadTopology(path)
 	if err != nil {
 		t.Fatalf("the binary refuses the configuration the chart renders: %v", err)
@@ -92,6 +100,10 @@ func TestChartConfigurationIsReadable(t *testing.T) {
 	}
 	if members := catalog.Family("debian-cloud", "debian-12"); len(members) != 1 || members[0].SizeGB != 3 || !strings.HasPrefix(members[0].Checksum, "sha512:") {
 		t.Errorf("default Debian image: %+v", members)
+	}
+	federation, err := wiring.LoadFederation(path)
+	if err != nil || federation.Organization() != "organizations/0" {
+		t.Errorf("federation settings read from the chart: %+v, %v", federation, err)
 	}
 }
 

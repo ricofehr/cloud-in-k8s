@@ -14,7 +14,8 @@ const ServiceName = "iam"
 
 // Handler serves IAM v1.
 type Handler struct {
-	IAM *iam.Service
+	IAM       *iam.Service
+	Workforce *iam.Workforce
 }
 
 type endpoint func(w http.ResponseWriter, r *http.Request) (any, error)
@@ -54,6 +55,8 @@ func (h *Handler) match(r *http.Request) endpoint {
 		return unimplemented("custom roles")
 	case len(path) >= 3 && path[0] == "projects" && path[2] == "serviceAccounts":
 		return h.matchServiceAccounts(r.Method, path[1], path[3:], verb)
+	case len(path) >= 3 && path[0] == "locations" && path[1] == "global" && path[2] == "workforcePools":
+		return h.matchWorkforcePools(r.Method, path[3:], verb)
 	}
 	return nil
 }

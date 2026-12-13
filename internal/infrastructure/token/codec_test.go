@@ -2,11 +2,16 @@ package token
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+
 	"github.com/ricofehr/cloud-in-k8s/internal/application/auth"
 	"github.com/ricofehr/cloud-in-k8s/internal/application/iam"
+	domainiam "github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/token/tokentest"
 )
 
@@ -48,15 +53,130 @@ func TestAccessTokenRoundTrip(t *testing.T) {
 	if token.Lifetime != time.Hour {
 		t.Errorf("lifetime %v, want one hour", token.Lifetime)
 	}
-	claims, err := codec.ParseAccessToken(token.Value, now.Add(59*time.Minute))
-	if err != nil || claims.Email != email || claims.KeyID != "key-1" {
-		t.Fatalf("got %+v, %v", claims, err)
+	parsed, err := codec.ParseAccessToken(token.Value, now.Add(59*time.Minute))
+	if err != nil || parsed.Kind != domainiam.ServiceAccountIdentity || parsed.Claims.Email != email || parsed.Claims.KeyID != "key-1" {
+		t.Fatalf("got %+v, %v", parsed, err)
 	}
 	if _, err := codec.ParseAccessToken(token.Value, now.Add(61*time.Minute)); err == nil || errors.Is(err, auth.ErrForeignToken) {
 		t.Errorf("expired token: got %v, want a verification error", err)
 	}
 	if _, err := newCodec(t).ParseAccessToken(token.Value, now); err == nil || errors.Is(err, auth.ErrForeignToken) {
 		t.Errorf("token signed by another platform key: got %v, want a verification error", err)
+	}
+}
+
+// TestAccessTokenOfThePreviousVersion parses a token signed as the version before federation
+// signed them, with no type claim: it is still a service account token.
+func TestAccessTokenOfThePreviousVersion(t *testing.T) {
+	codec := newCodec(t)
+	previous := jwt.NewWithClaims(jwt.SigningMethodEdDSA, jwt.MapClaims{
+		"iss": "cloud-in-k8s", "sub": email, "kid": "key-1", "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+	})
+	raw, err := previous.SignedString(codec.signingKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := codec.ParseAccessToken(raw, now)
+	if err != nil || parsed.Kind != domainiam.ServiceAccountIdentity || parsed.Claims != (auth.Claims{Email: email, KeyID: "key-1"}) {
+		t.Errorf("got %+v, %v", parsed, err)
+	}
+}
+
+var federated = auth.WorkforceClaims{
+	Pool: "people", PoolUID: "8f1c2a4e-0000-4000-8000-000000000001",
+	Provider: "corp-idp", ProviderUID: "8f1c2a4e-0000-4000-8000-000000000002", Subject: "alice",
+	Groups: []string{"admins", "dev"}, Attributes: map[string]string{"team": "core"}, DisplayName: "Alice",
+}
+
+func TestWorkforceTokenRoundTrip(t *testing.T) {
+	codec := newCodec(t)
+	token, err := codec.IssueWorkforceToken(federated, 8*time.Hour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token.Lifetime != 8*time.Hour {
+		t.Errorf("lifetime %v, want the session duration", token.Lifetime)
+	}
+	parsed, err := codec.ParseAccessToken(token.Value, now.Add(7*time.Hour))
+	got := parsed.Workforce
+	if err != nil || parsed.Kind != domainiam.WorkforceIdentity || got.Pool != federated.Pool || got.PoolUID != federated.PoolUID ||
+		got.Provider != federated.Provider || got.ProviderUID != federated.ProviderUID || got.Subject != federated.Subject || !slices.Equal(got.Groups, federated.Groups) ||
+		!maps.Equal(got.Attributes, federated.Attributes) || got.DisplayName != federated.DisplayName {
+		t.Fatalf("got %+v, %v", parsed, err)
+	}
+	if parsed.Issuer != "cloud-in-k8s" || !parsed.IssuedAt.Equal(now.Truncate(time.Second)) || !parsed.ExpiresAt.Equal(now.Add(8*time.Hour).Truncate(time.Second)) {
+		t.Errorf("registered claims: issuer %q, issued %v, expires %v", parsed.Issuer, parsed.IssuedAt, parsed.ExpiresAt)
+	}
+	var claims jwt.MapClaims
+	if _, _, err := jwt.NewParser().ParseUnverified(token.Value, &claims); err != nil {
+		t.Fatal(err)
+	}
+	if claims["sub"] != "principal://iam.googleapis.com/locations/global/workforcePools/people/subject/alice" ||
+		claims["typ"] != "workforce" || claims["iss"] != "cloud-in-k8s" || claims["pool_uid"] != federated.PoolUID ||
+		claims["provider_uid"] != federated.ProviderUID {
+		t.Errorf("unexpected claims %v", claims)
+	}
+	if _, err := codec.ParseAccessToken(token.Value, now.Add(8*time.Hour+time.Minute)); err == nil || errors.Is(err, auth.ErrForeignToken) {
+		t.Errorf("expired federated token: got %v, want a verification error", err)
+	}
+	if _, err := newCodec(t).ParseAccessToken(token.Value, now); err == nil || errors.Is(err, auth.ErrForeignToken) {
+		t.Errorf("federated token signed by another platform key: got %v, want a verification error", err)
+	}
+}
+
+func TestIssueWorkforceTokenRefusesWhatCannotBeParsed(t *testing.T) {
+	codec := newCodec(t)
+	with := func(change func(*auth.WorkforceClaims)) auth.WorkforceClaims {
+		claims := federated
+		change(&claims)
+		return claims
+	}
+	cases := map[string]struct {
+		claims   auth.WorkforceClaims
+		lifetime time.Duration
+	}{
+		"no lifetime":            {federated, 0},
+		"beyond twelve hours":    {federated, 12*time.Hour + time.Second},
+		"no pool UID":            {with(func(c *auth.WorkforceClaims) { c.PoolUID = "" }), time.Hour},
+		"no provider":            {with(func(c *auth.WorkforceClaims) { c.Provider = "" }), time.Hour},
+		"no provider UID":        {with(func(c *auth.WorkforceClaims) { c.ProviderUID = "" }), time.Hour},
+		"empty subject":          {with(func(c *auth.WorkforceClaims) { c.Subject = "" }), time.Hour},
+		"subject over 127 bytes": {with(func(c *auth.WorkforceClaims) { c.Subject = string(make([]byte, 128)) }), time.Hour},
+	}
+	for name, tc := range cases {
+		if _, err := codec.IssueWorkforceToken(tc.claims, tc.lifetime, now); err == nil {
+			t.Errorf("%s: token issued", name)
+		}
+	}
+}
+
+func TestParseAccessTokenRefusesMalformedFederatedTokens(t *testing.T) {
+	codec := newCodec(t)
+	member := "principal://iam.googleapis.com/locations/global/workforcePools/people/subject/alice"
+	base := func() jwt.MapClaims {
+		return jwt.MapClaims{
+			"iss": "cloud-in-k8s", "sub": member, "typ": "workforce", "pool": "people", "pool_uid": federated.PoolUID,
+			"provider": "corp-idp", "provider_uid": federated.ProviderUID, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
+		}
+	}
+	cases := map[string]func(jwt.MapClaims){
+		"unknown type":              func(c jwt.MapClaims) { c["typ"] = "workload" },
+		"subject not a principal":   func(c jwt.MapClaims) { c["sub"] = email },
+		"pool differs from subject": func(c jwt.MapClaims) { c["pool"] = "partners" },
+		"no pool UID":               func(c jwt.MapClaims) { delete(c, "pool_uid") },
+		"no provider":               func(c jwt.MapClaims) { delete(c, "provider") },
+		"no provider UID":           func(c jwt.MapClaims) { delete(c, "provider_uid") },
+	}
+	for name, change := range cases {
+		claims := base()
+		change(claims)
+		raw, err := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(codec.signingKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := codec.ParseAccessToken(raw, now); err == nil || errors.Is(err, auth.ErrForeignToken) {
+			t.Errorf("%s: got %v, want a verification error", name, err)
+		}
 	}
 }
 

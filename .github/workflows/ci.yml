@@ -58,10 +58,14 @@ jobs:
     env:
       NAMESPACE: cloud-in-k8s
       GATEWAY_URL: http://127.0.0.1:8080
+      E2E_ISSUER_URI: https://idp.example.com/realms/cloud
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
@@ -77,6 +81,26 @@ jobs:
           kind load docker-image "${IMAGE}:${GITHUB_SHA}"
           kubectl create namespace "${NAMESPACE}"
           kubectl label namespace "${NAMESPACE}" pod-security.kubernetes.io/enforce=restricted
+      # The suite signs people in through a workforce pool the chart values declare, with an
+      # administrator group, as an installation does. The test identity provider's keys are
+      # inline, so the gateway never calls it.
+      - name: Declare a workforce pool of the test identity provider
+        run: |
+          E2E_ISSUER_KEY="${RUNNER_TEMP}/issuer.pem"
+          echo "E2E_ISSUER_KEY=${E2E_ISSUER_KEY}" >> "${GITHUB_ENV}"
+          go run ./test/e2e/issuer key "${E2E_ISSUER_KEY}"
+          jq --null-input --arg issuer "${E2E_ISSUER_URI}" --arg jwks "$(go run ./test/e2e/issuer jwks "${E2E_ISSUER_KEY}")" '{
+            federation: {
+              workforcePools: [{
+                id: "people", displayName: "People",
+                providers: [{
+                  id: "corp-idp", issuerUri: $issuer, clientId: "cloud-portal", jwksJson: $jwks,
+                  attributeMapping: {"google.subject": "assertion.sub", "google.groups": "assertion.groups"}
+                }]
+              }],
+              administrators: ["principalSet://iam.googleapis.com/locations/global/workforcePools/people/group/admins"]
+            }
+          }' > "${RUNNER_TEMP}/federation-values.json"
       - name: Install the chart
         run: |
           helm install cloud-in-k8s deploy/chart/cloud-in-k8s \
@@ -85,6 +109,7 @@ jobs:
             --set image.tag="${GITHUB_SHA}" \
             --set image.pullPolicy=Never \
             --set gateway.externalURL="${GATEWAY_URL}" \
+            --values "${RUNNER_TEMP}/federation-values.json" \
             --wait --timeout 5m
       - name: Run the end-to-end suite
         run: |
@@ -106,6 +131,7 @@ jobs:
           gcloud projects create upgrade-check --no-enable-cloud-apis
           gcloud iam service-accounts create survivor --project=upgrade-check
           before="$(kubectl -n "${NAMESPACE}" get secret cloud-in-k8s-admin-key -o jsonpath='{.metadata.uid}')"
+          pool_before="$(kubectl get iamworkforcepools people -o jsonpath='{.metadata.uid}')"
 
           helm upgrade cloud-in-k8s deploy/chart/cloud-in-k8s --namespace "${NAMESPACE}" --reuse-values --wait --timeout 5m
           # The same chart changes no pod: restart them, so that the state is read back by new processes.
@@ -121,6 +147,24 @@ jobs:
           after="$(kubectl -n "${NAMESPACE}" get secret cloud-in-k8s-admin-key -o jsonpath='{.metadata.uid}')"
           test "${before}" = "${after}"
           test "$(kubectl get iamserviceaccountkeys -n cloud-platform-system -o name | wc -l)" -eq 1
+          # The declared pool is kept as it is, not created again.
+          test "$(kubectl get iamworkforcepools people -o jsonpath='{.metadata.uid}')" = "${pool_before}"
+      - name: An upgrade removing a declared administrator takes its rights away
+        env:
+          ADMINS: principalSet://iam.googleapis.com/locations/global/workforcePools/people/group/admins
+        run: |
+          members() {
+            kubectl -n "${NAMESPACE}" get iampolicies platform -o json | jq --raw-output '.spec.bindings[].members[]'
+          }
+          grep --quiet --line-regexp --fixed-strings "${ADMINS}" <<<"$(members)"
+          helm upgrade cloud-in-k8s deploy/chart/cloud-in-k8s --namespace "${NAMESPACE}" --reuse-values \
+            --set-json 'federation.administrators=[]' --wait --timeout 5m
+          if grep --quiet --fixed-strings "${ADMINS}" <<<"$(members)"; then
+            echo "the administrator removed from the values still holds platform-wide rights" >&2
+            exit 1
+          fi
+          grep --quiet '^serviceAccount:platform-admin@' <<<"$(members)"
+          test "$(kubectl get iamworkforcepools people -o jsonpath='{.spec.declared}')" = true
       - name: Diagnostics
         if: failure()
         run: |

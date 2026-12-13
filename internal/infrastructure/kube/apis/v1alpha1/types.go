@@ -11,10 +11,12 @@ type ProjectSpec struct {
 	DisplayName string `json:"displayName,omitempty"`
 	// +optional
 	Labels map[string]string `json:"labels,omitempty"`
-	// Creator is the email of the service account that created the project; it becomes owner.
+	// Creator is the policy member of the caller that created the project; it becomes owner.
+	// Projects created before federation hold the bare email of a service account.
 	// +optional
 	Creator string `json:"creator,omitempty"`
-	// CreatorUniqueID is the unique id of that service account.
+	// CreatorUniqueID is the unique id of that service account, or the UID of the workforce
+	// pool of that person.
 	// +optional
 	CreatorUniqueID string `json:"creatorUniqueId,omitempty"`
 }
@@ -140,7 +142,8 @@ type IAMPolicySpec struct {
 	// +listType=atomic
 	Bindings []PolicyBinding `json:"bindings,omitempty"`
 	// MemberIDs maps each "serviceAccount:" member to the unique id of the account the bindings
-	// were granted to. A member without an entry matches nobody.
+	// were granted to, and each "principal://" or "principalSet://" member to the UID of its
+	// workforce pool. A member without an entry matches nobody.
 	// +optional
 	MemberIDs map[string]string `json:"memberIds,omitempty"`
 }

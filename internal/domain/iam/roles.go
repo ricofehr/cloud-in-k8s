@@ -29,6 +29,18 @@ const (
 	PermServiceAccountKeysList   = "iam.serviceAccountKeys.list"
 	PermServiceAccountKeysDelete = "iam.serviceAccountKeys.delete"
 
+	PermWorkforcePoolsCreate = "iam.workforcePools.create"
+	PermWorkforcePoolsGet    = "iam.workforcePools.get"
+	PermWorkforcePoolsList   = "iam.workforcePools.list"
+	PermWorkforcePoolsUpdate = "iam.workforcePools.update"
+	PermWorkforcePoolsDelete = "iam.workforcePools.delete"
+
+	PermWorkforcePoolProvidersCreate = "iam.workforcePoolProviders.create"
+	PermWorkforcePoolProvidersGet    = "iam.workforcePoolProviders.get"
+	PermWorkforcePoolProvidersList   = "iam.workforcePoolProviders.list"
+	PermWorkforcePoolProvidersUpdate = "iam.workforcePoolProviders.update"
+	PermWorkforcePoolProvidersDelete = "iam.workforcePoolProviders.delete"
+
 	// PermComputeProjectsGet reads what Compute keeps about a project, which clients ask for
 	// before they create an instance.
 	PermComputeProjectsGet = "compute.projects.get"
@@ -115,12 +127,24 @@ var computeInstances = []string{
 	PermInstancesGetSerialPortOutput, PermInstancesAttachDisk, PermInstancesDetachDisk,
 }
 
+var workforcePoolRead = []string{
+	PermWorkforcePoolsGet, PermWorkforcePoolsList, PermWorkforcePoolProvidersGet, PermWorkforcePoolProvidersList,
+}
+
+var workforcePoolWrite = []string{
+	PermWorkforcePoolsCreate, PermWorkforcePoolsUpdate, PermWorkforcePoolsDelete,
+	PermWorkforcePoolProvidersCreate, PermWorkforcePoolProvidersUpdate, PermWorkforcePoolProvidersDelete,
+}
+
 var allPermissions = []string{
 	PermProjectsCreate, PermProjectsGet, PermProjectsList, PermProjectsUpdate, PermProjectsDelete,
 	PermProjectsGetIAMPolicy, PermProjectsSetIAMPolicy,
 	PermServiceAccountsCreate, PermServiceAccountsGet, PermServiceAccountsList, PermServiceAccountsUpdate,
 	PermServiceAccountsDelete, PermServiceAccountsEnable, PermServiceAccountsDisable, PermServiceAccountsActAs,
 	PermServiceAccountKeysCreate, PermServiceAccountKeysGet, PermServiceAccountKeysList, PermServiceAccountKeysDelete,
+	PermWorkforcePoolsCreate, PermWorkforcePoolsGet, PermWorkforcePoolsList, PermWorkforcePoolsUpdate, PermWorkforcePoolsDelete,
+	PermWorkforcePoolProvidersCreate, PermWorkforcePoolProvidersGet, PermWorkforcePoolProvidersList,
+	PermWorkforcePoolProvidersUpdate, PermWorkforcePoolProvidersDelete,
 	PermComputeProjectsGet, PermRegionsGet, PermRegionsList, PermZonesGet, PermZonesList,
 	PermNetworksCreate, PermNetworksGet, PermNetworksList, PermNetworksDelete, PermNetworksUpdatePolicy,
 	PermSubnetworksCreate, PermSubnetworksGet, PermSubnetworksList, PermSubnetworksDelete, PermSubnetworksUse,
@@ -165,7 +189,8 @@ var roles = []Role{
 	{
 		Name: "roles/editor", Title: "Editor", Description: "Edit access to all resources, without access management.",
 		Permissions: permissionsWhere(func(p string) bool {
-			return p != PermProjectsCreate && p != PermProjectsSetIAMPolicy && p != PermProjectsDelete
+			return p != PermProjectsCreate && p != PermProjectsSetIAMPolicy && p != PermProjectsDelete &&
+				!slices.Contains(workforcePoolWrite, p)
 		}),
 	},
 	{
@@ -189,6 +214,16 @@ var roles = []Role{
 	{
 		Name: "roles/iam.serviceAccountUser", Title: "Service Account User", Description: "Run operations as a service account.",
 		Permissions: []string{PermServiceAccountsActAs, PermServiceAccountsGet, PermServiceAccountsList},
+	},
+	{
+		Name: "roles/iam.workforcePoolAdmin", Title: "IAM Workforce Pool Admin",
+		Description: "Create and manage workforce pools and their providers.",
+		Permissions: slices.Concat(workforcePoolRead, workforcePoolWrite),
+	},
+	{
+		Name: "roles/iam.workforcePoolViewer", Title: "IAM Workforce Pool Viewer",
+		Description: "Read workforce pools and their providers.",
+		Permissions: workforcePoolRead,
 	},
 	{
 		Name: "roles/resourcemanager.projectIamAdmin", Title: "Project IAM Admin", Description: "Administer the IAM policy of a project.",

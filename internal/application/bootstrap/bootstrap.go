@@ -1,8 +1,10 @@
-// Package bootstrap creates the first administrator of a freshly installed platform.
+// Package bootstrap creates the first administrator of a freshly installed platform, and keeps
+// what the installation declares about workforce identity federation as it declares it.
 package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -41,20 +43,27 @@ type KeyDeleter interface {
 	Delete(ctx context.Context, projectID, accountID, keyID string) error
 }
 
-// Bootstrapper makes sure the platform has its administrator. Running it again changes nothing.
+// Bootstrapper makes sure the platform has its administrator, its declared workforce pools and
+// its federated administrators. Running it again with the same declarations changes nothing.
 type Bootstrapper struct {
 	Projects ProjectStore
 	Policies AdminPolicyStore
 	Vault    KeyVault
 	Keys     KeyDeleter
 	IAM      *appiam.Service
+	// Workforce keeps the declared workforce pools and providers; Federation is what the
+	// installation declares.
+	Workforce  *appiam.Workforce
+	Federation iam.Federation
 	// PollInterval and Timeout bound the wait for the controller to provision the system project.
 	PollInterval time.Duration
 	Timeout      time.Duration
 }
 
 // Run creates whatever is missing among: the system project, the administrator service account,
-// the administrator policy and, only when its Secret does not exist, one administrator key.
+// the administrator policy and, only when its Secret does not exist, one administrator key. It
+// then brings the declared workforce pools and providers to what the installation declares and
+// makes the declared members, and only them, the federated administrators of the platform.
 func (b *Bootstrapper) Run(ctx context.Context) error {
 	_, err := b.Projects.Create(ctx, resourcemanager.Project{ID: SystemProjectID, DisplayName: "Platform system"})
 	if err != nil && !apierror.Is(err, apierror.AlreadyExists) {
@@ -69,11 +78,34 @@ func (b *Bootstrapper) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("create the administrator service account: %w", err)
 	}
-	err = b.Policies.EnsureAdmin(ctx, iam.Grant(admin.Identity(), "roles/owner", "roles/resourcemanager.projectCreator"))
+	err = b.Policies.EnsureAdmin(ctx, iam.Grant(admin.Identity(), appiam.AdministratorRoles...))
 	if err != nil {
 		return fmt.Errorf("create the administrator policy: %w", err)
 	}
-	return b.deliverKey(ctx, admin)
+	if err := b.deliverKey(ctx, admin); err != nil {
+		return err
+	}
+	return b.ReconcileFederation(ctx)
+}
+
+// ReconcileFederation keeps the declared pools first, so that the federated administrators are
+// pinned to the pools as they exist after this run. A declared pool that cannot be kept, for
+// instance because someone holding the pool admin role creates it again through the API while
+// the run replaces it, holds back nothing else: the other pools, the removals and the
+// administrators are applied, the administrators of a pool that is not declared are left out,
+// and the run then fails naming that pool. The administrator service account's own bindings are
+// left as they are.
+func (b *Bootstrapper) ReconcileFederation(ctx context.Context) error {
+	poolsErr := b.Workforce.ReconcileDeclared(ctx, b.Federation.Pools)
+	_, adminsErr := b.IAM.SetFederatedAdministrators(ctx, b.Federation.Administrators)
+	if adminsErr != nil {
+		adminsErr = fmt.Errorf("set the federated platform administrators: %w", adminsErr)
+	}
+	if poolsErr == nil {
+		return adminsErr
+	}
+	return fmt.Errorf("everything else was applied, except what follows; remove its cause and run the installation again: %w",
+		errors.Join(fmt.Errorf("keep the declared workforce pools: %w", poolsErr), adminsErr))
 }
 
 func (b *Bootstrapper) waitForProject(ctx context.Context) error {

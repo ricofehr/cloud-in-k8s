@@ -71,6 +71,31 @@ func (s *Policies) EnsureAdmin(ctx context.Context, policy domain.Policy) error 
 	return nil
 }
 
+// SetAdmin replaces the administrator policy, creating it when there is none. As for a project
+// policy, a write based on a stale read is refused.
+func (s *Policies) SetAdmin(ctx context.Context, policy domain.Policy) (domain.Policy, error) {
+	object := &v1alpha1.IAMPolicy{}
+	key := client.ObjectKey{Namespace: s.PlatformNamespace, Name: v1alpha1.PlatformPolicyName}
+	err := s.Client.Get(ctx, key, object)
+	switch {
+	case apierrors.IsNotFound(err) && policy.Etag == "":
+		object = &v1alpha1.IAMPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}, Spec: policySpec(policy)}
+		if err := s.Client.Create(ctx, object); err != nil {
+			return domain.Policy{}, mapError(err, "the platform policy")
+		}
+		return toPolicy(object), nil
+	case apierrors.IsNotFound(err) || (err == nil && policy.Etag != "" && policy.Etag != etagOf(object)):
+		return domain.Policy{}, apierror.New(apierror.Aborted, "the platform policy changed since it was read, read it again and retry")
+	case err != nil:
+		return domain.Policy{}, mapError(err, "the platform policy")
+	}
+	object.Spec = policySpec(policy)
+	if err := s.Client.Update(ctx, object); err != nil {
+		return domain.Policy{}, mapError(err, "the platform policy")
+	}
+	return toPolicy(object), nil
+}
+
 func (s *Policies) get(ctx context.Context, projectID string) (*v1alpha1.IAMPolicy, error) {
 	if !validNames(projectID) {
 		return nil, notFound(projectLabel(projectID))

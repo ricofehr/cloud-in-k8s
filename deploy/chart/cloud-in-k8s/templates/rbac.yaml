@@ -56,6 +56,11 @@ rules:
   - apiGroups: ["cloudk8s.dev"]
     resources: ["iampolicies"]
     verbs: ["get", "update"]
+  # Workforce pools and their providers are cluster-scoped. It serves them through the API and
+  # reads them on every call of a federated person.
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["iamworkforcepools", "iamworkforcepoolproviders"]
+    verbs: ["get", "list", "create", "update", "delete"]
   {{- if .Values.networkBackend.enabled }}
   - apiGroups: ["cloudk8s.dev"]
     resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters"]
@@ -304,7 +309,8 @@ rules:
     verbs: ["create"]
   {{- end }}
 ---
-# The bootstrap creates the system project and its administrator account and key.
+# The bootstrap creates the system project and its administrator account and key, and keeps the
+# workforce pools and providers the installation declares as declared.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -318,6 +324,9 @@ rules:
   - apiGroups: ["cloudk8s.dev"]
     resources: ["iamserviceaccountkeys"]
     verbs: ["get", "list", "create", "delete"]
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["iamworkforcepools", "iamworkforcepoolproviders"]
+    verbs: ["get", "list", "create", "update", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -330,6 +339,11 @@ rules:
   - apiGroups: ["cloudk8s.dev"]
     resources: ["iampolicies"]
     verbs: ["create"]
+  # It rewrites the federated administrators of the platform policy, and of no other.
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["iampolicies"]
+    resourceNames: ["platform"]
+    verbs: ["get", "update"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
