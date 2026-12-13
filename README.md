@@ -79,7 +79,9 @@ kubectl -n cloud-in-k8s get secret cloud-in-k8s-admin-key \
 kubectl -n cloud-in-k8s port-forward service/cloud-in-k8s-gateway 8080:80 &
 ```
 
-For a real cluster, see [docs/install.md](docs/install.md).
+For a real cluster, see [docs/install.md](docs/install.md): the chart is published as an OCI
+artifact for every commit of the default branch whose pipeline completed, and a chart version
+runs the image built from the same commit.
 
 ## Provision services with gcloud
 

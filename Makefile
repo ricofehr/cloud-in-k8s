@@ -3,6 +3,7 @@ SHELL := /bin/bash
 
 IMAGE ?= cloud-in-k8s:dev
 CHART := deploy/chart/cloud-in-k8s
+COMMIT ?= $(shell git rev-parse HEAD)
 CRD_DIR := $(CHART)/templates/crds
 API_PATHS := ./internal/infrastructure/kube/apis/...
 # CRDs are generated for the platform's own kinds only: the other packages mirror third-party kinds.
@@ -16,7 +17,7 @@ CHART_URL := https://cloud.example.test
 CRD_SCHEMAS := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
 KUBECONFORM := kubeconform -strict -summary -skip CustomResourceDefinition -schema-location default -schema-location '$(CRD_SCHEMAS)'
 
-.PHONY: tools fmt lint generate test build image chart-lint e2e e2e-local e2e-network e2e-storage e2e-instances
+.PHONY: tools fmt lint generate test build image chart-lint chart-package e2e e2e-local e2e-network e2e-storage e2e-instances
 
 tools: ## Install the code generators and the test API server binaries.
 	go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
@@ -41,6 +42,10 @@ build: ## Build the binary into bin/.
 
 image: ## Build the container image.
 	$(CONTAINER_TOOL) build -t $(IMAGE) .
+
+chart-package: ## Package the chart as published: version 0.0.0-g<commit>, application version <commit>. make chart-package COMMIT=...
+	$(if $(COMMIT),,$(error COMMIT is empty: run from a git checkout or pass COMMIT=<commit>))
+	helm package $(CHART) --version 0.0.0-g$(COMMIT) --app-version $(COMMIT) --destination bin
 
 chart-lint: ## Lint the chart, validate its rendered manifests in every mode and check it refuses invalid values.
 	helm lint $(CHART) --set gateway.externalURL=$(CHART_URL)
