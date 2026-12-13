@@ -7,10 +7,10 @@
 
 ## 2. Publishing
 
-- [ ] 2.1 Push the chart in the `publish` job after the image; verify `actionlint` and a green run on the pull request (the push itself only runs on the default branch)
+- [x] 2.1 Push the chart in the `publish` job after the image; verify `actionlint` and a green run on the pull request (the push itself only runs on the default branch)
 - [x] 2.2 Document the OCI address and the version scheme in `docs/install.md` and the README; verify the documented command renders against the local package
 
 ## 3. Verify
 
-- [ ] 3.1 Run `make lint`, `make test`, `make chart-lint` and `openspec validate publish-chart-oci --strict`; verify they pass
-- [ ] 3.2 After merge: the chart version of the published commit is in the registry, public, and renders the image of that commit
+- [x] 3.1 Run `make lint`, `make test`, `make chart-lint` and `openspec validate publish-chart-oci --strict`; verify they pass
+- [x] 3.2 After merge: the chart version of the published commit is in the registry, public, and renders the image of that commit
