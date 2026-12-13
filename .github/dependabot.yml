@@ -1,0 +1,38 @@
+# Weekly version updates. Minor and patch bumps are grouped per ecosystem; each major
+# bump opens its own PR. Not covered on purpose: the Terraform fixture of the end-to-end
+# suite (test/e2e/terraform), whose provider constraint tracks the API surface the
+# gateway emulates, and the third-party CRDs vendored under test/crds.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      gomod-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      docker-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "helm"
+    directory: "/deploy/chart/cloud-in-k8s"
+    schedule:
+      interval: "weekly"
+    groups:
+      helm-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

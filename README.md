@@ -433,6 +433,25 @@ Adding a Google service means: its model in `domain`, its use cases in `applicat
 handler package in `infrastructure/httpapi`, its resources and reconciler in
 `infrastructure/kube`, and one line in `wiring`.
 
+### Agent tooling
+
+Changes are made the agent-driven, spec-driven way, with
+[OpenSpec](https://github.com/Fission-AI/OpenSpec). It works the same in Claude Code, opencode and
+Antigravity (`agy`), with no configuration needed in your home directory:
+
+| Path | Contents |
+|---|---|
+| `CLAUDE.md`, `AGENTS.md` | Rules for every coding agent (workflow, dev rules, style, no personal data). |
+| `.agents/` | Skills shared by every harness (`new-task`, `post-impl-check`, `push-pr`, `openspec-*`), and the agents and rules for `agy`. |
+| `.claude/` | Claude Code agents, settings, helper scripts, and links to the shared skills. |
+| `.opencode/` | The agents for opencode. |
+| `.github/dependabot.yml` | Weekly updates of Go modules, GitHub Actions, the Go build image and chart dependencies. |
+
+Start a task with `/new-task <what you want>` (Claude Code) or by asking the agent to run the
+`new-task` skill. Prerequisites: `git`, `gh` (authenticated), and the `openspec` CLI. The
+`openspec-archive` workflow archives a merged change by itself; it needs the
+`OPENSPEC_ARCHIVE_TOKEN` repository secret.
+
 ## Roadmap
 
 | Service | Backing |
