@@ -46,7 +46,9 @@ jobs:
       - name: Lint
         run: make lint
       - name: Shell scripts
-        run: shellcheck test/e2e/run.sh test/e2e/network/run.sh test/e2e/storage/run.sh test/e2e/instances/run.sh test/chart/validation.sh
+        run: |
+          git ls-files -z '*.sh' '*.bash' | xargs -0 -r shellcheck
+          shellcheck .claude/scripts/base-ref
       - name: Tests
         run: make test
       - name: Chart

@@ -7,3 +7,24 @@ coverage.out
 *.tfstate.*
 .terraform.lock.hcl
 /test/e2e/.work/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local agent state (never committed)
+.claude/settings.local.json
+.claude/worktrees/
+.claude/agent-memory/
+
+# Local environment
+.env
+.env.*
+
+# go
+*.out
+
+# helm
+*.tgz
