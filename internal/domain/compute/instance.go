@@ -53,13 +53,18 @@ type AttachedDisk struct {
 	AutoDelete bool
 }
 
-// AccessConfig asks for an external address on an interface. The platform stores it and gives
-// no address yet.
+// AccessConfig asks for an external address on an interface.
 type AccessConfig struct {
 	Name        string
 	Type        string
 	NetworkTier string
+	// NatIP is the IP of the static address the caller chose; empty for an ephemeral address.
+	NatIP string
 }
+
+// Ephemeral reports whether the access configuration takes an address only for as long as the
+// instance runs.
+func (a AccessConfig) Ephemeral() bool { return a.NatIP == "" }
 
 // NetworkInterface is the one interface of an instance.
 type NetworkInterface struct {
@@ -100,6 +105,16 @@ type Instance struct {
 	// address it holds; both are empty until the platform has acted.
 	Phase     string
 	NetworkIP string
+	// ExternalIP is the external address the instance holds, empty while it holds none.
+	ExternalIP string
+}
+
+// HoldsExternalAddress reports whether the instance counts against the quota of external
+// addresses in use: one with an access configuration, unless it is an ephemeral one of an
+// instance asked to stop.
+func (i Instance) HoldsExternalAddress() bool {
+	configs := i.Interface.AccessConfigs
+	return len(configs) > 0 && (i.Running || !configs[0].Ephemeral())
 }
 
 // Status tells where the instance is in its life.
@@ -218,17 +233,81 @@ func (i *Instance) prepareAccessConfigs() error {
 		return apierror.New(apierror.InvalidArgument, "an interface holds at most one access configuration")
 	}
 	for index := range configs {
-		if configs[index].Type == "" {
-			configs[index].Type = AccessConfigNAT
-		}
-		if configs[index].Type != AccessConfigNAT {
-			return apierror.New(apierror.Unimplemented, "access configurations of type %s are not supported by this platform", configs[index].Type)
-		}
-		if configs[index].Name == "" {
-			configs[index].Name = DefaultAccessConfigName
+		if err := prepareAccessConfig(&configs[index]); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func prepareAccessConfig(config *AccessConfig) error {
+	if config.Type == "" {
+		config.Type = AccessConfigNAT
+	}
+	if config.Type != AccessConfigNAT {
+		return apierror.New(apierror.Unimplemented, "access configurations of type %s are not supported by this platform", config.Type)
+	}
+	if config.Name == "" {
+		config.Name = DefaultAccessConfigName
+	}
+	if config.NatIP != "" {
+		ip, err := netip.ParseAddr(config.NatIP)
+		if err != nil || !ip.Is4() {
+			return apierror.New(apierror.InvalidArgument, "natIP %q is not an IPv4 address", config.NatIP)
+		}
+		config.NatIP = ip.String()
+	}
+	tier, err := normalizeNetworkTier(config.NetworkTier)
+	config.NetworkTier = tier
+	return err
+}
+
+// AddAccessConfig gives the interface of the instance an access configuration, which it must
+// not hold already.
+func (i *Instance) AddAccessConfig(config AccessConfig) error {
+	if len(i.Interface.AccessConfigs) > 0 {
+		return apierror.New(apierror.InvalidArgument,
+			"the interface of instance %q already holds access configuration %q: an interface holds at most one",
+			i.Name, i.Interface.AccessConfigs[0].Name)
+	}
+	if err := prepareAccessConfig(&config); err != nil {
+		return err
+	}
+	i.Interface.AccessConfigs = []AccessConfig{config}
+	return nil
+}
+
+// DeleteAccessConfig removes the access configuration of the interface that has a name.
+func (i *Instance) DeleteAccessConfig(name string) error {
+	if !slices.ContainsFunc(i.Interface.AccessConfigs, func(config AccessConfig) bool { return config.Name == name }) {
+		return apierror.New(apierror.InvalidArgument, "the interface of instance %q has no access configuration %q", i.Name, name)
+	}
+	i.Interface.AccessConfigs = nil
+	return nil
+}
+
+// ExternalAddressUser finds, among the instances of a project, one that names a static address
+// by its IP, which no other address holds.
+func ExternalAddressUser(instances []Instance, ip string) (Instance, bool) {
+	for _, instance := range instances {
+		configs := instance.Interface.AccessConfigs
+		if len(configs) > 0 && configs[0].NatIP == ip {
+			return instance, true
+		}
+	}
+	return Instance{}, false
+}
+
+// CheckInUseAddressQuota refuses one more external address in use when the other instances of
+// a project hold their quota of them.
+func CheckInUseAddressQuota(quotas Quotas, others []Instance) error {
+	held := 0
+	for _, other := range others {
+		if other.HoldsExternalAddress() {
+			held++
+		}
+	}
+	return CheckQuota("external addresses in use", held, quotas.InUseAddresses)
 }
 
 // PrepareInstance validates an instance about to be created, whose interface names its

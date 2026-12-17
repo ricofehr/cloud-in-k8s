@@ -61,6 +61,15 @@ const (
 	PermSubnetworksList   = "compute.subnetworks.list"
 	PermSubnetworksDelete = "compute.subnetworks.delete"
 	PermSubnetworksUse    = "compute.subnetworks.use"
+	// PermSubnetworksUseExternalIP lets a workload of a subnetwork hold an external address.
+	PermSubnetworksUseExternalIP = "compute.subnetworks.useExternalIp"
+
+	PermAddressesCreate    = "compute.addresses.create"
+	PermAddressesGet       = "compute.addresses.get"
+	PermAddressesList      = "compute.addresses.list"
+	PermAddressesDelete    = "compute.addresses.delete"
+	PermAddressesSetLabels = "compute.addresses.setLabels"
+	PermAddressesUse       = "compute.addresses.use"
 
 	PermFirewallsCreate = "compute.firewalls.create"
 	PermFirewallsGet    = "compute.firewalls.get"
@@ -104,13 +113,19 @@ const (
 	PermInstancesGetSerialPortOutput = "compute.instances.getSerialPortOutput"
 	PermInstancesAttachDisk          = "compute.instances.attachDisk"
 	PermInstancesDetachDisk          = "compute.instances.detachDisk"
+	PermInstancesAddAccessConfig     = "compute.instances.addAccessConfig"
+	PermInstancesDeleteAccessConfig  = "compute.instances.deleteAccessConfig"
 )
 
 var computeLocationRead = []string{PermRegionsGet, PermRegionsList, PermZonesGet, PermZonesList}
 
 var computeNetworkRead = []string{
 	PermNetworksGet, PermNetworksList, PermSubnetworksGet, PermSubnetworksList,
-	PermFirewallsGet, PermFirewallsList, PermRoutersGet, PermRoutersList,
+	PermFirewallsGet, PermFirewallsList, PermRoutersGet, PermRoutersList, PermAddressesGet, PermAddressesList,
+}
+
+var computeAddressUse = []string{
+	PermSubnetworksUseExternalIP, PermAddressesUse, PermAddressesGet, PermAddressesList,
 }
 
 var computeCatalogRead = []string{
@@ -125,6 +140,7 @@ var computeInstances = []string{
 	PermInstancesCreate, PermInstancesGet, PermInstancesList, PermInstancesDelete, PermInstancesStart, PermInstancesStop,
 	PermInstancesReset, PermInstancesSetMetadata, PermInstancesSetLabels, PermInstancesSetTags,
 	PermInstancesGetSerialPortOutput, PermInstancesAttachDisk, PermInstancesDetachDisk,
+	PermInstancesAddAccessConfig, PermInstancesDeleteAccessConfig,
 }
 
 var workforcePoolRead = []string{
@@ -148,6 +164,8 @@ var allPermissions = []string{
 	PermComputeProjectsGet, PermRegionsGet, PermRegionsList, PermZonesGet, PermZonesList,
 	PermNetworksCreate, PermNetworksGet, PermNetworksList, PermNetworksDelete, PermNetworksUpdatePolicy,
 	PermSubnetworksCreate, PermSubnetworksGet, PermSubnetworksList, PermSubnetworksDelete, PermSubnetworksUse,
+	PermSubnetworksUseExternalIP,
+	PermAddressesCreate, PermAddressesGet, PermAddressesList, PermAddressesDelete, PermAddressesSetLabels, PermAddressesUse,
 	PermFirewallsCreate, PermFirewallsGet, PermFirewallsList, PermFirewallsUpdate, PermFirewallsDelete,
 	PermRoutersCreate, PermRoutersGet, PermRoutersList, PermRoutersUpdate, PermRoutersDelete,
 	PermDisksCreate, PermDisksGet, PermDisksList, PermDisksDelete, PermDisksResize, PermDisksSetLabels, PermDisksUse,
@@ -156,6 +174,7 @@ var allPermissions = []string{
 	PermInstancesCreate, PermInstancesGet, PermInstancesList, PermInstancesDelete, PermInstancesStart, PermInstancesStop,
 	PermInstancesReset, PermInstancesSetMetadata, PermInstancesSetLabels, PermInstancesSetTags,
 	PermInstancesGetSerialPortOutput, PermInstancesAttachDisk, PermInstancesDetachDisk,
+	PermInstancesAddAccessConfig, PermInstancesDeleteAccessConfig,
 }
 
 // Role is a named set of permissions.
@@ -235,11 +254,12 @@ var roles = []Role{
 	},
 	{
 		Name: "roles/compute.networkAdmin", Title: "Compute Network Admin",
-		Description: "Create and manage networks, subnetworks and routers; read firewall rules.",
+		Description: "Create and manage networks, subnetworks, routers and addresses; read firewall rules.",
 		Permissions: slices.Concat(computeLocationRead, computeNetworkRead, []string{
 			PermProjectsGet, PermNetworksCreate, PermNetworksDelete, PermNetworksUpdatePolicy,
 			PermSubnetworksCreate, PermSubnetworksDelete, PermSubnetworksUse,
 			PermRoutersCreate, PermRoutersUpdate, PermRoutersDelete,
+			PermAddressesCreate, PermAddressesDelete, PermAddressesSetLabels, PermAddressesUse, PermSubnetworksUseExternalIP,
 		}),
 	},
 	{
@@ -252,7 +272,7 @@ var roles = []Role{
 	},
 	{
 		Name: "roles/compute.networkViewer", Title: "Compute Network Viewer",
-		Description: "Read networks, subnetworks, firewall rules and routers.",
+		Description: "Read networks, subnetworks, firewall rules, routers and addresses.",
 		Permissions: slices.Concat(computeLocationRead, computeNetworkRead, []string{PermProjectsGet}),
 	},
 	{
@@ -263,18 +283,18 @@ var roles = []Role{
 	},
 	{
 		Name: "roles/compute.instanceAdmin.v1", Title: "Compute Instance Admin (v1)",
-		Description: "Create and manage instances and disks, and use subnetworks; read images, machine types, disk types and networks.",
-		Permissions: slices.Concat(computeLocationRead, computeCatalogRead, computeDisks, computeInstances, []string{
+		Description: "Create and manage instances and disks, and use subnetworks and external addresses; read images, machine types, disk types, networks and addresses.",
+		Permissions: slices.Concat(computeLocationRead, computeCatalogRead, computeDisks, computeInstances, computeAddressUse, []string{
 			PermProjectsGet, PermComputeProjectsGet, PermImagesUseReadOnly, PermSubnetworksUse,
 			PermNetworksGet, PermNetworksList, PermSubnetworksGet, PermSubnetworksList,
 		}),
 	},
 	{
 		Name: "roles/compute.networkUser", Title: "Compute Network User",
-		Description: "Use subnetworks; read networks and subnetworks.",
-		Permissions: []string{
+		Description: "Use subnetworks and external addresses; read networks, subnetworks and addresses.",
+		Permissions: slices.Concat(computeAddressUse, []string{
 			PermProjectsGet, PermSubnetworksUse, PermNetworksGet, PermNetworksList, PermSubnetworksGet, PermSubnetworksList,
-		},
+		}),
 	},
 }
 

@@ -81,7 +81,7 @@ deletes the namespace and that workload with it.
 | `federation.administrators` | `[]` | `principal://` and `principalSet://` members of declared pools that hold the platform-wide administrator roles. |
 | `compute.regions` | `us-central1` with zone `us-central1-a` and `autoSubnetCidr` `10.128.0.0/20` | Regions and zones the Compute API exposes. They are names: every zone is this cluster. A zone is named `<region>-<suffix>`; `autoSubnetCidr` is the range an auto mode network gets in the region. |
 | `compute.reservedRanges` | `[]` | Ranges no subnetwork may overlap. Required with the network backend. |
-| `compute.quotas` | 15 networks, 100 subnetworks, 200 firewall rules, 10 routers, 100 disks, 500 GB of disks in total, 20 instances, 24 vCPUs | How many resources of each kind one project may hold. |
+| `compute.quotas` | 15 networks, 100 subnetworks, 200 firewall rules, 10 routers, 100 disks, 500 GB of disks in total, 20 instances, 24 vCPUs, 8 static addresses, 8 external addresses in use | How many resources of each kind one project may hold. |
 | `compute.dnsServers` | `1.1.1.1`, `8.8.8.8` | DNS servers handed to instances, as IPv4 addresses. Instances sit outside the cluster network and cannot use the cluster's own DNS. |
 | `compute.maxDiskSizeGb` | `100` | Largest size of one disk, in GB. |
 | `compute.machineTypes` | `e2-micro`, `e2-small`, `f1-micro`, `g1-small` | Machine types the Compute API offers: name, vCPUs, memory. |
@@ -89,7 +89,7 @@ deletes the namespace and that workload with it.
 | `compute.images` | one Debian 12 and one Ubuntu 24.04 build, `amd64` | Public images: image project, name, family, size, HTTPS URL and checksum. |
 | `computeBackend.enabled` | `false` | Back images and disks with CDI. See [Compute backend](#compute-backend). |
 | `networkBackend.enabled` | `false` | Back networks, subnetworks, firewall rules and Cloud NAT with Kube-OVN and Multus. See [Network backend](#network-backend). |
-| `networkBackend.externalSubnet` | `""` | Kube-OVN Subnet that Cloud NAT takes its addresses from. Empty: no Cloud NAT. |
+| `networkBackend.externalSubnet` | `""` | Kube-OVN Subnet that Cloud NAT and the external addresses of instances take their addresses from. Empty: neither. |
 
 The chart refuses to render a configuration with no region, a region or zone listed twice, an
 invalid or overlapping range, or the network backend enabled without reserved ranges. It also
@@ -253,20 +253,27 @@ image is used to verify the issuer's certificate.
 ## Network backend
 
 Without a network backend the platform serves projects, IAM, regions and zones, and answers
-`501 UNIMPLEMENTED` on networks, subnetworks, firewall rules and routers. To serve them, the
+`501 UNIMPLEMENTED` on networks, subnetworks, firewall rules, routers and addresses. To serve them, the
 cluster must run, before `networkBackend.enabled` is set:
 
 - **Multus**, so that pods can have more than one interface.
 - **Kube-OVN in non-primary mode** (`cni.nonPrimaryCNI=true` in its chart), next to the
   cluster's own CNI, which keeps the pod network. The platform is tested against Kube-OVN
   `v1.17.2`.
-- For **Cloud NAT**, optional: Kube-OVN's VPC NAT gateway enabled, and an **external network**,
+- For **Cloud NAT and external addresses**, optional: Kube-OVN's VPC NAT gateway enabled, and an **external network**,
   that is a Kube-OVN `Subnet` with free addresses that can reach outside the cluster, attached
   through a `NetworkAttachmentDefinition` (Kube-OVN documents this as the external network of
   a VPC gateway). Its name goes in `networkBackend.externalSubnet`. The attachment must be
   **without an `ipam` section**: the platform creates its NAT gateways without a default
   address (`noDefaultEIP`), and Kube-OVN leaves such a gateway in `ContainerCreating` when the
   attachment asks it for one.
+
+**Sizing the external network.** Every address the platform hands out comes from it: one for
+the gateway of each network that has a NAT or an instance with an external address, one per
+NAT, one per static address, and one per ephemeral address of a running instance.
+`compute.quotas.routers`, `staticAddresses` and `inUseAddresses` bound what one project takes;
+when the network runs out, the operation that needed an address ends with a
+`FAILED_PRECONDITION` error naming it, and the instance keeps running without one.
 
 Installing these is the job of whatever provisions the cluster, not of this chart. If the
 backend is enabled on a cluster that lacks its kinds, the controller refuses to start and its
@@ -312,8 +319,30 @@ rebuild a gateway when only that annotation changes: after upgrading, delete the
 `vpc-nat-gw-<name>` of each such gateway in Kube-OVN's namespace, and Kube-OVN recreates it with
 the attachment.
 
-**Disabling the backend again.** Delete the networks, subnetworks, firewall rules and routers of
-every project first. With the backend off nothing releases them, and their projects could no
+**Upgrading to the release with external addresses.** The gateway of a NAT now belongs to its
+network, so that the NAT and the external addresses of the network's instances share it. At
+the upgrade the controller replaces each router's gateway by one of its network: **the address
+of a NAT may change**, and its traffic stops for the time the new gateway takes to start.
+Instances stored earlier with an access configuration, the default of
+`gcloud compute instances create`, get an ephemeral external address as if created now, within
+`compute.quotas.inUseAddresses`; remove the access configuration of those that must stay
+internal (`gcloud compute instances delete-access-config`) before the upgrade.
+
+**Rolling back from it.** Right after `helm rollback`, delete what the older release does not
+know of, so that its routers can make their own gateways again:
+
+```sh
+kubectl delete iptables-fip-rules.kubeovn.io,vips.kubeovn.io --selector cloudk8s.dev/project-id
+kubectl delete iptables-eips.kubeovn.io --selector 'cloudk8s.dev/owner-kind in (ComputeInstance,ComputeAddress)'
+kubectl delete vpc-nat-gateways.kubeovn.io --selector cloudk8s.dev/owner-kind=ComputeNetwork
+```
+
+Static addresses stay stored as `computeaddresses` objects in their project namespaces; the
+older release neither serves nor deletes them, and a project holding one cannot finish its
+deletion until the newer release is back or they are deleted by hand.
+
+**Disabling the backend again.** Delete the networks, subnetworks, firewall rules, routers and
+addresses of every project first. With the backend off nothing releases them, and their projects could no
 longer be deleted.
 
 What the API does and how it differs from Google Cloud is in
@@ -419,7 +448,8 @@ must therefore get KubeVirt before it is upgraded to a release that serves insta
 **Subnetworks serve DHCP.** From this release on, every subnetwork hands its workloads their
 address, its gateway and the servers of `compute.dnsServers`, including the subnetworks that
 existed before the upgrade. Set `compute.dnsServers` to resolvers your instances can reach:
-they sit on their VPC network, and reach outside it only through Cloud NAT.
+they sit on their VPC network, and reach outside it only through Cloud NAT or their external
+address.
 
 **Project namespaces run virtual machine pods.** KubeVirt runs each instance in a pod of its
 project namespace. Those pods need more than the `restricted` Pod Security Standard allows; the
@@ -448,7 +478,7 @@ and renders them at `/swagger`; [DEEP.md](../DEEP.md) explains how the platform 
 | Component | Cluster access |
 |---|---|
 | gateway | reads and writes the platform's custom resources in every namespace (the networking ones only with the network backend, disks only with the compute backend, instances only with both); creates and reads its signing-key Secret. With the compute backend: reads the DataVolumes of the platform namespace, to tell whether each image is imported. With both backends: **in project namespaces only**, reads the log of pods, which is where the serial port of an instance is read |
-| controller | reads Projects; creates and deletes namespaces (it only deletes a namespace it owns); creates each project's initial IAM policy. With the network backend: reads the networking resources, and creates, updates and deletes Kube-OVN objects and Multus attachments (it only changes those it made). With the compute backend: reads disks; creates, patches and deletes CDI DataVolumes (only those it made) in the platform namespace and in project namespaces; reads and patches claims, to grow a disk; may use the volumes of the platform namespace as the source of a copy. With both backends: reads instances and deletes the disks an instance takes with it; creates, patches and deletes KubeVirt virtual machines (only those it made) and deletes their running instance, to reset one; lists and watches pods, of which it only follows those that run an instance; **in project namespaces only**, patches pods and reads, creates, patches and deletes Secrets by name |
+| controller | reads Projects; creates and deletes namespaces (it only deletes a namespace it owns); creates each project's initial IAM policy. With the network backend: reads the networking resources and the instances, and creates, updates and deletes Kube-OVN objects and Multus attachments (it only changes those it made). With the compute backend: reads disks; creates, patches and deletes CDI DataVolumes (only those it made) in the platform namespace and in project namespaces; reads and patches claims, to grow a disk; may use the volumes of the platform namespace as the source of a copy. With both backends: updates instances and deletes the disks an instance takes with it; creates, patches and deletes KubeVirt virtual machines (only those it made) and deletes their running instance, to reset one; lists and watches pods, of which it only follows those that run an instance; **in project namespaces only**, patches pods and reads, creates, patches and deletes Secrets by name |
 | bootstrap | creates the system project, the administrator account, its key and the admin Secret; creates, updates and deletes workforce pools and providers (only those it declared); reads and updates the platform administrator policy, and no other |
 
 All pods of the platform run as non-root with a read-only root filesystem and satisfy the
@@ -492,7 +522,7 @@ kubectl delete projects.cloudk8s.dev --all        # removes every cloud-* namesp
 kubectl delete crd projects.cloudk8s.dev iamserviceaccounts.cloudk8s.dev \
   iamserviceaccountkeys.cloudk8s.dev iampolicies.cloudk8s.dev computenetworks.cloudk8s.dev \
   computesubnetworks.cloudk8s.dev computefirewalls.cloudk8s.dev computerouters.cloudk8s.dev \
-  computedisks.cloudk8s.dev computeinstances.cloudk8s.dev
+  computeaddresses.cloudk8s.dev computedisks.cloudk8s.dev computeinstances.cloudk8s.dev
 kubectl delete namespace cloud-in-k8s
 ```
 
@@ -515,13 +545,12 @@ kubectl delete namespace gcp-in-k8s
 
 ## Prerequisites for the services to come
 
-This release provides projects, IAM, authentication, networking, images, disks and instances. The next services rely on
+This release provides projects, IAM, authentication, networking, images, disks, instances and their external addresses. The next services rely on
 operators that the cluster must already run; installing them is the job of whatever provisions
 the cluster, not of this chart:
 
 | Service | Needs |
 |---|---|
-| External addresses of instances | nothing more: the external network Cloud NAT already uses |
 | Cloud SQL | CloudNativePG |
 | Pub/Sub | NATS with JetStream |
 | Load balancers | a `LoadBalancer` implementation (for example Cilium LB-IPAM with L2 announcements) and Gateway API |

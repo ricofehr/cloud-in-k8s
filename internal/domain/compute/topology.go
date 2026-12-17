@@ -38,10 +38,16 @@ type Quotas struct {
 	Instances  int
 	// CPUs bounds the total of the vCPUs of the instances of a project, stopped ones included.
 	CPUs int
+	// StaticAddresses bounds the external addresses a project reserves, and InUseAddresses the
+	// external addresses its instances hold: both come from the cluster's external network.
+	StaticAddresses int
+	InUseAddresses  int
 }
 
 // DefaultQuotas are the quotas of an installation that sets none.
-var DefaultQuotas = Quotas{Networks: 15, Subnetworks: 100, Firewalls: 200, Routers: 10, Disks: 100, DiskSizeGB: 500, Instances: 20, CPUs: 24}
+var DefaultQuotas = Quotas{Networks: 15, Subnetworks: 100, Firewalls: 200, Routers: 10, Disks: 100, DiskSizeGB: 500, Instances: 20, CPUs: 24,
+	StaticAddresses: 8, InUseAddresses: 8,
+}
 
 // orDefaults replaces the quotas left at zero by their defaults.
 func (q Quotas) orDefaults() Quotas {
@@ -56,6 +62,8 @@ func (q Quotas) orDefaults() Quotas {
 		Firewalls: pick(q.Firewalls, DefaultQuotas.Firewalls), Routers: pick(q.Routers, DefaultQuotas.Routers),
 		Disks: pick(q.Disks, DefaultQuotas.Disks), DiskSizeGB: pick(q.DiskSizeGB, DefaultQuotas.DiskSizeGB),
 		Instances: pick(q.Instances, DefaultQuotas.Instances), CPUs: pick(q.CPUs, DefaultQuotas.CPUs),
+		StaticAddresses: pick(q.StaticAddresses, DefaultQuotas.StaticAddresses),
+		InUseAddresses:  pick(q.InUseAddresses, DefaultQuotas.InUseAddresses),
 	}
 }
 
@@ -75,7 +83,8 @@ type Topology struct {
 	ReservedRanges []netip.Prefix
 	// NetworkBackend reports whether the cluster can back networks at all.
 	NetworkBackend bool
-	// ExternalSubnet names the cluster network NAT addresses come from; empty when there is none.
+	// ExternalSubnet names the cluster network NAT and external addresses come from; empty when
+	// there is none.
 	ExternalSubnet string
 	// Quotas are the per-project quotas as configured; read them through EffectiveQuotas.
 	Quotas Quotas
@@ -124,6 +133,8 @@ type topologyFile struct {
 		DiskSizeGB  int `json:"totalDiskSizeGb"`
 		Instances   int `json:"instances"`
 		CPUs        int `json:"cpus"`
+		Static      int `json:"staticAddresses"`
+		InUse       int `json:"inUseAddresses"`
 	} `json:"quotas"`
 	Compute struct {
 		DNSServers []string `json:"dnsServers"`
@@ -195,6 +206,7 @@ func ParseTopology(raw []byte) (Topology, error) {
 			Firewalls: file.Quotas.Firewalls, Routers: file.Quotas.Routers,
 			Disks: file.Quotas.Disks, DiskSizeGB: file.Quotas.DiskSizeGB,
 			Instances: file.Quotas.Instances, CPUs: file.Quotas.CPUs,
+			StaticAddresses: file.Quotas.Static, InUseAddresses: file.Quotas.InUse,
 		},
 		Catalog: file.catalog(),
 	}

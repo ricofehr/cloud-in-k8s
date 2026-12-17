@@ -202,6 +202,17 @@ resource "google_compute_router_nat" "main" {
   }
 }
 
+resource "google_compute_address" "main" {
+  count        = var.network_backend ? 1 : 0
+  name         = "tf-address"
+  region       = var.region
+  address_type = "EXTERNAL"
+
+  labels = {
+    managed_by = "terraform"
+  }
+}
+
 data "google_compute_image" "boot" {
   count   = var.compute_backend ? 1 : 0
   family  = var.image_family
@@ -262,7 +273,9 @@ resource "google_compute_instance" "main" {
   network_interface {
     subnetwork = google_compute_subnetwork.main[0].id
 
-    access_config {}
+    access_config {
+      nat_ip = google_compute_address.main[0].address
+    }
   }
 
   lifecycle {

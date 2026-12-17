@@ -50,6 +50,8 @@ image() {
 expect_refusal 'compute.quotas.disks must be at least 1' 'compute.quotas.disks=0'
 expect_refusal 'compute.maxDiskSizeGb must be at least 1' 'compute.maxDiskSizeGb=0'
 expect_refusal 'compute.quotas.instances must be at least 1' 'compute.quotas.instances=0'
+expect_refusal 'compute.quotas.staticAddresses must be at least 1' 'compute.quotas.staticAddresses=0'
+expect_refusal 'compute.quotas.inUseAddresses must be at least 1' 'compute.quotas.inUseAddresses=0'
 expect_refusal 'compute.dnsServers: "dns.example.test" is not an IPv4 address' 'compute.dnsServers=["dns.example.test"]'
 expect_refusal 'compute.dnsServers: "1.2.3.256" is not an IPv4 address' 'compute.dnsServers=["1.2.3.256"]'
 expect_refusal 'compute.dnsServers must name at least one DNS server' 'compute.dnsServers=[]'
@@ -191,6 +193,13 @@ if ! grep --quiet '"patch"' <<<"${backend_rights}"; then
   exit 1
 fi
 echo "chart validation: with the network backend, the controller may patch its objects"
+for kind in iptables-fip-rules vips iptables-eips/status computeaddresses computeinstances; do
+  if ! grep --quiet "\"${kind}\"" <<<"${rights}"; then
+    echo "chart validation: with the network backend, the controller is not granted ${kind}" >&2
+    exit 1
+  fi
+done
+echo "chart validation: with the network backend, the controller manages floating IPs, VIPs and addresses, and reads instances"
 
 # Without the compute backend, which is the default, the workloads hold no access right on its
 # kinds nor on claims.
@@ -234,12 +243,20 @@ platform_secret_rules="$(helm template check "${chart}" --namespace cloud-in-k8s
 for values in network-values.yaml compute-values.yaml; do
   rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
     --values "${chart}/ci/${values}" --show-only templates/rbac.yaml)"
-  if grep --quiet --extended-regexp '"kubevirt\.io"|"pods"|"pods/log"|computeinstances|rolebindings|ValidatingAdmissionPolicy' <<<"${rights}"; then
+  if grep --quiet --extended-regexp '"kubevirt\.io"|"pods"|"pods/log"|rolebindings|ValidatingAdmissionPolicy' <<<"${rights}"; then
     echo "chart validation: with ${values}, one backend only, the chart grants access rights on virtual machines or pods" >&2
     exit 1
   fi
   if [[ "$(grep --count '"secrets"' <<<"${rights}")" != "${platform_secret_rules}" ]]; then
     echo "chart validation: with ${values}, one backend only, the chart grants access rights on Secrets beyond the platform's own" >&2
+    exit 1
+  fi
+  # The only right on instances with one backend is reading them, which the network backend needs.
+  instance_rules="$(grep --count computeinstances <<<"${rights}" || true)"
+  read_rules="$(grep --after-context=1 --line-regexp --fixed-strings '    resources: ["computeinstances"]' <<<"${rights}" |
+    grep --count --line-regexp --fixed-strings '    verbs: ["get", "list", "watch"]' || true)"
+  if [[ "${instance_rules}" != "${read_rules}" ]]; then
+    echo "chart validation: with ${values}, one backend only, the chart grants more than reading instances" >&2
     exit 1
   fi
 done

@@ -97,7 +97,7 @@ func LoadTopology(path string) (compute.Topology, error) {
 	return topology, nil
 }
 
-const networkBackendMissing = "this installation has no network backend: networks, subnetworks, firewall rules and routers"
+const networkBackendMissing = "this installation has no network backend: networks, subnetworks, firewall rules, routers and addresses"
 
 const computeBackendMissing = "this installation has no compute backend: disks"
 
@@ -122,12 +122,14 @@ func newCompute(kubeClient client.Client, config Config, authorizer appcompute.A
 		Subnetworks: store.Unavailable[compute.Subnetwork]{Reason: networkBackendMissing},
 		Firewalls:   store.Unavailable[compute.Firewall]{Reason: networkBackendMissing},
 		Routers:     store.Unavailable[compute.Router]{Reason: networkBackendMissing},
+		Addresses:   store.Unavailable[compute.Address]{Reason: networkBackendMissing},
 		Disks:       store.Unavailable[compute.Disk]{Reason: computeBackendMissing},
 		Images:      &store.Images{Client: kubeClient, Namespace: config.Namespace},
 	}
 	if topology.NetworkBackend {
 		service.Networks, service.Subnetworks = store.NewNetworks(kubeClient), store.NewSubnetworks(kubeClient)
 		service.Firewalls, service.Routers = store.NewFirewalls(kubeClient), store.NewRouters(kubeClient)
+		service.Addresses = store.NewAddresses(kubeClient)
 	}
 	if topology.Catalog.Enabled {
 		service.Disks = store.NewDisks(kubeClient)

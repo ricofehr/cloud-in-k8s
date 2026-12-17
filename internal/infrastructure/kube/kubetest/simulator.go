@@ -25,6 +25,9 @@ const (
 	Zone   = "us-central1-a"
 
 	simulatorInterval = 50 * time.Millisecond
+	// The simulated external network hands out 203.0.113.10 to 203.0.113.250.
+	externalFirstHost = 10
+	externalLastHost  = 250
 )
 
 // ComputeTopology returns the topology tests of the compute backend run with: one region, no
@@ -162,19 +165,84 @@ func (e *Env) simulate(ctx context.Context) {
 			_ = e.Client.Status().Update(ctx, gateway)
 		}
 	}
-	addresses := &kubeovn.IptablesEIPList{}
-	_ = e.Client.List(ctx, addresses)
-	for i := range addresses.Items {
-		if address := &addresses.Items[i]; !address.Status.Ready {
-			address.Status.Ready, address.Status.IP = true, fmt.Sprintf("203.0.113.%d", 10+int(digest(address.Name)[0])%200)
-			_ = e.Client.Status().Update(ctx, address)
-		}
-	}
+	e.simulateExternalAddresses(ctx)
 	rules := &kubeovn.IptablesSnatRuleList{}
 	_ = e.Client.List(ctx, rules)
 	for i := range rules.Items {
 		if rule := &rules.Items[i]; !rule.Status.Ready {
 			rule.Status.Ready = true
+			_ = e.Client.Status().Update(ctx, rule)
+		}
+	}
+}
+
+// simulateExternalAddresses plays the address management of the external network: a
+// reservation or an external address gets the IP it asks for when no other object holds it,
+// else the first free one; an IP held by another object is not given twice. Floating IP rules
+// are in force once their external address is.
+func (e *Env) simulateExternalAddresses(ctx context.Context) {
+	reservations, addresses := &kubeovn.VipList{}, &kubeovn.IptablesEIPList{}
+	if e.Client.List(ctx, reservations) != nil || e.Client.List(ctx, addresses) != nil {
+		return
+	}
+	held := map[string]string{}
+	for i := range reservations.Items {
+		if ip := reservations.Items[i].Status.V4IP; ip != "" {
+			held[ip] = reservations.Items[i].Name
+		}
+	}
+	for i := range addresses.Items {
+		if ip := addresses.Items[i].Status.IP; ip != "" {
+			held[ip] = addresses.Items[i].Name
+		}
+	}
+	allocate := func(name, wanted string) string {
+		if wanted != "" {
+			if holder, taken := held[wanted]; taken && holder != name {
+				return ""
+			}
+			held[wanted] = name
+			return wanted
+		}
+		for host := externalFirstHost; host <= externalLastHost; host++ {
+			if ip := fmt.Sprintf("203.0.113.%d", host); held[ip] == "" {
+				held[ip] = name
+				return ip
+			}
+		}
+		return ""
+	}
+	for i := range reservations.Items {
+		// The kind has no status subresource: its status is written with the object.
+		if reservation := &reservations.Items[i]; reservation.Status.V4IP == "" {
+			if reservation.Status.V4IP = allocate(reservation.Name, reservation.Spec.V4IP); reservation.Status.V4IP != "" {
+				_ = e.Client.Update(ctx, reservation)
+			}
+		}
+	}
+	readyIPs := map[string]string{}
+	for i := range addresses.Items {
+		address := &addresses.Items[i]
+		if !address.Status.Ready {
+			wanted := address.Spec.V4IP
+			if wanted == "" {
+				// An address added again keeps its IP.
+				wanted = address.Status.IP
+			}
+			if address.Status.IP = allocate(address.Name, wanted); address.Status.IP == "" {
+				continue
+			}
+			address.Status.Ready = true
+			_ = e.Client.Status().Update(ctx, address)
+		}
+		readyIPs[address.Name] = address.Status.IP
+	}
+	rules := &kubeovn.IptablesFIPRuleList{}
+	_ = e.Client.List(ctx, rules)
+	for i := range rules.Items {
+		rule := &rules.Items[i]
+		if ip, ready := readyIPs[rule.Spec.EIP]; ready && (!rule.Status.Ready || rule.Status.V4IP != ip) {
+			rule.Status.Ready, rule.Status.V4IP = true, ip
 			_ = e.Client.Status().Update(ctx, rule)
 		}
 	}

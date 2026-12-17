@@ -180,6 +180,7 @@ func addInstanceReconciler(manager ctrl.Manager, options Options) error {
 	}
 	reconciler := &InstanceReconciler{
 		Client: manager.GetClient(), APIReader: manager.GetAPIReader(), Topology: options.Topology, RightsGrace: rightsGrace,
+		ExternalSubnet: options.Topology.ExternalSubnet,
 	}
 	return reconciler.SetupWithManager(manager)
 }
@@ -188,7 +189,8 @@ func addInstanceReconciler(manager ctrl.Manager, options Options) error {
 var backendKinds = []schema.GroupVersionKind{
 	kubeovn.GroupVersion.WithKind("Vpc"), kubeovn.GroupVersion.WithKind("Subnet"), kubeovn.GroupVersion.WithKind("SecurityGroup"),
 	kubeovn.GroupVersion.WithKind("VpcNatGateway"), kubeovn.GroupVersion.WithKind("IptablesEIP"),
-	kubeovn.GroupVersion.WithKind("IptablesSnatRule"), nad.GroupVersion.WithKind("NetworkAttachmentDefinition"),
+	kubeovn.GroupVersion.WithKind("IptablesSnatRule"), kubeovn.GroupVersion.WithKind("IptablesFIPRule"),
+	kubeovn.GroupVersion.WithKind("Vip"), nad.GroupVersion.WithKind("NetworkAttachmentDefinition"),
 }
 
 // addNetworkReconcilers registers the reconcilers of the network backend. It fails, naming
@@ -207,7 +209,10 @@ func addNetworkReconcilers(manager ctrl.Manager, options Options) error {
 		return fmt.Errorf("the network backend is enabled but the cluster lacks these kinds: %s", strings.Join(missing, ", "))
 	}
 	kubeClient := manager.GetClient()
-	network := &NetworkReconciler{Client: kubeClient, Topology: topology, NewID: appcompute.RandomID, Now: time.Now, Settle: settle}
+	network := &NetworkReconciler{
+		Client: kubeClient, APIReader: manager.GetAPIReader(), Topology: topology, ExternalSubnet: topology.ExternalSubnet,
+		NewID: appcompute.RandomID, Now: time.Now, Settle: settle,
+	}
 	if err := network.SetupWithManager(manager); err != nil {
 		return err
 	}
@@ -215,5 +220,9 @@ func addNetworkReconcilers(manager ctrl.Manager, options Options) error {
 	if err := subnetwork.SetupWithManager(manager); err != nil {
 		return err
 	}
-	return (&RouterReconciler{Client: kubeClient, ExternalSubnet: topology.ExternalSubnet}).SetupWithManager(manager)
+	if err := (&RouterReconciler{Client: kubeClient, ExternalSubnet: topology.ExternalSubnet}).SetupWithManager(manager); err != nil {
+		return err
+	}
+	addresses := &AddressReconciler{Client: kubeClient, APIReader: manager.GetAPIReader(), Topology: topology, ExternalSubnet: topology.ExternalSubnet}
+	return addresses.SetupWithManager(manager)
 }

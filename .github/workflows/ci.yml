@@ -309,8 +309,8 @@ jobs:
           kubectl -n kube-system logs daemonset/kube-multus-ds --all-containers --tail=60 || true
           kubectl -n kube-system logs daemonset/kube-multus-ds --previous --tail=60 || true
           kubectl -n kube-system logs deployment/kube-ovn-controller --tail=200 || true
-          kubectl get computenetworks,computesubnetworks,computefirewalls,computerouters --all-namespaces --output yaml || true
-          kubectl get vpcs.kubeovn.io,subnets.kubeovn.io,security-groups.kubeovn.io,vpc-nat-gateways.kubeovn.io,iptables-eips.kubeovn.io,iptables-snat-rules.kubeovn.io --output yaml || true
+          kubectl get computenetworks,computesubnetworks,computefirewalls,computerouters,computeaddresses --all-namespaces --output yaml || true
+          kubectl get vpcs.kubeovn.io,subnets.kubeovn.io,security-groups.kubeovn.io,vpc-nat-gateways.kubeovn.io,iptables-eips.kubeovn.io,iptables-snat-rules.kubeovn.io,iptables-fip-rules.kubeovn.io,vips.kubeovn.io --output yaml || true
           kubectl -n "${NAMESPACE}" logs --all-containers --selector app.kubernetes.io/name=cloud-in-k8s --tail=300 --prefix || true
           kubectl describe pods --all-namespaces --selector '!app.kubernetes.io/name' | tail -n 300 || true
 
@@ -546,6 +546,7 @@ jobs:
           timeout 60 bash -c 'until curl --silent --fail "${GATEWAY_URL}/readyz" > /dev/null; do sleep 1; done'
           export E2E_PROBE_IMAGE="${PROBE_IMAGE}"
           export E2E_OUTSIDE_ADDRESS="${OUTSIDE_ADDRESS}"
+          export E2E_OUTSIDE_CONNECT="docker exec e2e-outside /agnhost connect --timeout=3s"
           make e2e-instances GATEWAY_URL="${GATEWAY_URL}" ADMIN_KEY_FILE="${RUNNER_TEMP}/admin.json"
       - name: Diagnostics
         if: failure()
@@ -557,7 +558,7 @@ jobs:
           kubectl get pods --all-namespaces --output wide || true
           kubectl get events --all-namespaces --sort-by=.lastTimestamp | tail -n 120 || true
           kubectl get kubevirt,cdi --all-namespaces --output wide || true
-          kubectl get computeinstances,computedisks,computesubnetworks,computenetworks --all-namespaces --output yaml || true
+          kubectl get computeinstances,computedisks,computesubnetworks,computenetworks,computeaddresses --all-namespaces --output yaml || true
           kubectl get virtualmachines.kubevirt.io,virtualmachineinstances.kubevirt.io --all-namespaces --output yaml || true
           kubectl get datavolumes.cdi.kubevirt.io,persistentvolumeclaims --all-namespaces --output wide || true
           kubectl get subnets.kubeovn.io,security-groups.kubeovn.io,vpc-nat-gateways.kubeovn.io,ips.kubeovn.io --output wide || true

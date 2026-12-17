@@ -287,27 +287,27 @@ func TestInsertInstanceRefusalsOverHTTP(t *testing.T) {
 		"invalid name":                  with(`"name":"vm-1"`, `"name":"VM_1"`),
 		"two boot disks":                with(disksOf, `"disks":[{"boot":true,"initializeParams":{"sourceImage":"`+family+`"}},{"boot":true,"initializeParams":{"sourceImage":"`+family+`"}}]`),
 		"body that is not JSON":         `{"name":`,
+		"unknown static address":        with(`"subnetwork":"sub-a"`, `"subnetwork":"sub-a","accessConfigs":[{"type":"ONE_TO_ONE_NAT","natIP":"203.0.113.9"}]`),
 	}
 	for name, body := range invalid {
 		h.want(name, h.call(owner, http.MethodPost, instances, body), http.StatusBadRequest, "invalid")
 	}
 	unimplemented := map[string]string{
-		"two interfaces":               with(nicOf, `"networkInterfaces":[{"subnetwork":"sub-a"},{"subnetwork":"sub-a"}]`),
-		"address chosen by the caller": with(`"subnetwork":"sub-a"`, `"subnetwork":"sub-a","accessConfigs":[{"type":"ONE_TO_ONE_NAT","natIP":"203.0.113.9"}]`),
-		"other access type":            with(`"subnetwork":"sub-a"`, `"subnetwork":"sub-a","accessConfigs":[{"type":"DIRECT_IPV6"}]`),
-		"alias range":                  with(`"subnetwork":"sub-a"`, `"subnetwork":"sub-a","aliasIpRanges":[{"ipCidrRange":"/24"}]`),
-		"IPv6":                         with(`"subnetwork":"sub-a"`, `"subnetwork":"sub-a","stackType":"IPV4_IPV6"`),
-		"GPU":                          minimal(`,"guestAccelerators":[{"acceleratorType":"nvidia-t4","acceleratorCount":1}]`),
-		"IP forwarding":                minimal(`,"canIpForward":true`),
-		"minimum CPU platform":         minimal(`,"minCpuPlatform":"Intel Skylake"`),
-		"shielded instance":            minimal(`,"shieldedInstanceConfig":{"enableSecureBoot":true}`),
-		"confidential instance":        minimal(`,"confidentialInstanceConfig":{"enableConfidentialCompute":true}`),
-		"reservation":                  minimal(`,"reservationAffinity":{"consumeReservationType":"SPECIFIC_RESERVATION","key":"k","values":["r"]}`),
-		"machine image":                minimal(`,"sourceMachineImage":"global/machineImages/image-1"`),
-		"deletion protection":          minimal(`,"deletionProtection":true`),
-		"local SSD":                    with(disksOf, `"disks":[{"boot":true,"initializeParams":{"sourceImage":"`+family+`"}},{"type":"SCRATCH","initializeParams":{"diskType":"local-ssd"}}]`),
-		"new data disk":                with(disksOf, `"disks":[{"boot":true,"initializeParams":{"sourceImage":"`+family+`"}},{"initializeParams":{"diskSizeGb":"10"}}]`),
-		"boot disk from a snapshot":    with(`"sourceImage":"`+family+`"`, `"sourceImage":"`+family+`","sourceSnapshot":"global/snapshots/snap-1"`),
+		"two interfaces":            with(nicOf, `"networkInterfaces":[{"subnetwork":"sub-a"},{"subnetwork":"sub-a"}]`),
+		"other access type":         with(`"subnetwork":"sub-a"`, `"subnetwork":"sub-a","accessConfigs":[{"type":"DIRECT_IPV6"}]`),
+		"alias range":               with(`"subnetwork":"sub-a"`, `"subnetwork":"sub-a","aliasIpRanges":[{"ipCidrRange":"/24"}]`),
+		"IPv6":                      with(`"subnetwork":"sub-a"`, `"subnetwork":"sub-a","stackType":"IPV4_IPV6"`),
+		"GPU":                       minimal(`,"guestAccelerators":[{"acceleratorType":"nvidia-t4","acceleratorCount":1}]`),
+		"IP forwarding":             minimal(`,"canIpForward":true`),
+		"minimum CPU platform":      minimal(`,"minCpuPlatform":"Intel Skylake"`),
+		"shielded instance":         minimal(`,"shieldedInstanceConfig":{"enableSecureBoot":true}`),
+		"confidential instance":     minimal(`,"confidentialInstanceConfig":{"enableConfidentialCompute":true}`),
+		"reservation":               minimal(`,"reservationAffinity":{"consumeReservationType":"SPECIFIC_RESERVATION","key":"k","values":["r"]}`),
+		"machine image":             minimal(`,"sourceMachineImage":"global/machineImages/image-1"`),
+		"deletion protection":       minimal(`,"deletionProtection":true`),
+		"local SSD":                 with(disksOf, `"disks":[{"boot":true,"initializeParams":{"sourceImage":"`+family+`"}},{"type":"SCRATCH","initializeParams":{"diskType":"local-ssd"}}]`),
+		"new data disk":             with(disksOf, `"disks":[{"boot":true,"initializeParams":{"sourceImage":"`+family+`"}},{"initializeParams":{"diskSizeGb":"10"}}]`),
+		"boot disk from a snapshot": with(`"sourceImage":"`+family+`"`, `"sourceImage":"`+family+`","sourceSnapshot":"global/snapshots/snap-1"`),
 	}
 	for name, body := range unimplemented {
 		h.want(name, h.call(owner, http.MethodPost, instances, body), http.StatusNotImplemented, "notImplemented")
@@ -325,7 +325,7 @@ func TestInsertInstanceRefusalsOverHTTP(t *testing.T) {
 
 	for _, method := range []string{
 		"setMachineType", "setServiceAccount", "setScheduling", "updateShieldedInstanceConfig", "suspend", "resume",
-		"simulateMaintenanceEvent", "addAccessConfig", "setDeletionProtection", "setDiskAutoDelete",
+		"simulateMaintenanceEvent", "updateAccessConfig", "setDeletionProtection", "setDiskAutoDelete",
 	} {
 		h.want(method, h.call(owner, http.MethodPost, instances+"/vm-1/"+method, "{}"), http.StatusNotImplemented, "notImplemented")
 	}

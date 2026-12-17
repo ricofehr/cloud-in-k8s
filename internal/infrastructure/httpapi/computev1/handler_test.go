@@ -39,6 +39,7 @@ type harness struct {
 	subnetworks *apptest.ComputeStore[domain.Subnetwork]
 	firewalls   *apptest.ComputeStore[domain.Firewall]
 	routers     *apptest.ComputeStore[domain.Router]
+	addresses   *apptest.ComputeStore[domain.Address]
 	disks       *apptest.ComputeStore[domain.Disk]
 	instances   *apptest.ComputeStore[domain.Instance]
 	images      apptest.ImageStatuses
@@ -57,7 +58,7 @@ func newHarness(t *testing.T) *harness {
 	memory.SetAdminPolicy(policy)
 	h := &harness{
 		t: t, networks: apptest.NewNetworkStore(), subnetworks: apptest.NewSubnetworkStore(),
-		firewalls: apptest.NewFirewallStore(), routers: apptest.NewRouterStore(),
+		firewalls: apptest.NewFirewallStore(), routers: apptest.NewRouterStore(), addresses: apptest.NewAddressStore(),
 		disks: apptest.NewDiskStore(), images: apptest.ImageStatuses{},
 		instances: apptest.NewInstanceStore(), serial: apptest.SerialOutputs{},
 	}
@@ -72,7 +73,7 @@ func newHarness(t *testing.T) *harness {
 				NetworkBackend: true,
 				Catalog:        testCatalog(),
 			},
-			Networks: h.networks, Subnetworks: h.subnetworks, Firewalls: h.firewalls, Routers: h.routers,
+			Networks: h.networks, Subnetworks: h.subnetworks, Firewalls: h.firewalls, Routers: h.routers, Addresses: h.addresses,
 			Disks: h.disks, Images: h.images, Instances: h.instances, Serial: h.serial,
 			Authorizer: &iam.Authorizer{Policies: memory.Policies},
 			NewID:      func() (uint64, error) { nextID++; return nextID, nil },
@@ -173,6 +174,7 @@ func TestRoutingAndPermissions(t *testing.T) {
 	for _, path := range []string{
 		"/regions", "/regions/us-central1", "/zones", "/zones/us-central1-a", "/global/networks", "/global/firewalls",
 		"/regions/us-central1/subnetworks", "/regions/us-central1/routers", "/aggregated/subnetworks",
+		"/regions/us-central1/addresses", "/aggregated/addresses",
 	} {
 		if got := h.call(viewer, http.MethodGet, project+path, ""); got.status != http.StatusOK {
 			t.Errorf("viewer reading %s: HTTP %d: %v", path, got.status, got.body)
@@ -542,7 +544,7 @@ func TestRouters(t *testing.T) {
 	if patched.str("operationType") != "patch" {
 		t.Errorf("patch operation: %v", patched.body)
 	}
-	h.routers.Reconcile("demo-project", "us-central1", "router-a", func(r *domain.Router) { r.NATAddress, r.NATSubnetwork = "203.0.113.7", "sub-a" })
+	h.routers.Reconcile("demo-project", "us-central1", "router-a", func(r *domain.Router) { r.NATAddress = "203.0.113.7" })
 	withNAT := h.ok(http.MethodGet, collection+"/router-a", "")
 	nats, _ := withNAT.body["nats"].([]any)
 	if len(nats) != 1 {

@@ -63,7 +63,7 @@ rules:
     verbs: ["get", "list", "create", "update", "delete"]
   {{- if .Values.networkBackend.enabled }}
   - apiGroups: ["cloudk8s.dev"]
-    resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters"]
+    resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters", "computeaddresses"]
     verbs: ["get", "list", "create", "update", "delete"]
   {{- end }}
   {{- if .Values.computeBackend.enabled }}
@@ -127,25 +127,35 @@ rules:
     resources: ["namespaces"]
     verbs: ["get", "list", "watch", "create", "delete"]
   {{- if .Values.networkBackend.enabled }}
-  # With a network backend it also turns networks, subnetworks, firewall rules and routers into
-  # Kube-OVN objects and Multus attachments, and only ever changes those it made itself.
+  # With a network backend it also turns networks, subnetworks, firewall rules, routers and
+  # addresses into Kube-OVN objects and Multus attachments, and only ever changes those it made
+  # itself.
   - apiGroups: ["cloudk8s.dev"]
-    resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters"]
+    resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters", "computeaddresses"]
     verbs: ["get", "list", "watch", "update"]
   - apiGroups: ["cloudk8s.dev"]
     resources: ["computesubnetworks"]
     verbs: ["create", "delete"]
+  # Instances due an external IP decide whether a network needs its gateway and which sources
+  # its routes let out; without the compute backend there are none to find.
   - apiGroups: ["cloudk8s.dev"]
-    resources: ["computenetworks/status", "computesubnetworks/status", "computefirewalls/status", "computerouters/status"]
+    resources: ["computeinstances"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["computenetworks/status", "computesubnetworks/status", "computefirewalls/status", "computerouters/status", "computeaddresses/status"]
     verbs: ["update"]
   - apiGroups: ["cloudk8s.dev"]
-    resources: ["computenetworks/finalizers", "computesubnetworks/finalizers", "computefirewalls/finalizers", "computerouters/finalizers"]
+    resources: ["computenetworks/finalizers", "computesubnetworks/finalizers", "computefirewalls/finalizers", "computerouters/finalizers", "computeaddresses/finalizers"]
     verbs: ["update"]
   # Backend objects are changed by patch, never replaced: Kube-OVN writes fields of its own
   # into them.
   - apiGroups: ["kubeovn.io"]
-    resources: ["vpcs", "subnets", "security-groups", "vpc-nat-gateways", "iptables-eips", "iptables-snat-rules"]
+    resources: ["vpcs", "subnets", "security-groups", "vpc-nat-gateways", "iptables-eips", "iptables-snat-rules", "iptables-fip-rules", "vips"]
     verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  # Asks Kube-OVN to add back the external addresses a gateway lost with another one.
+  - apiGroups: ["kubeovn.io"]
+    resources: ["iptables-eips/status"]
+    verbs: ["patch"]
   - apiGroups: ["k8s.cni.cncf.io"]
     resources: ["network-attachment-definitions"]
     verbs: ["get", "list", "watch", "create", "patch", "delete"]

@@ -12,6 +12,7 @@ const (
 	firewallsPath   = projectPath + "/global/firewalls"
 	subnetworksPath = regionPath + "/subnetworks"
 	routersPath     = regionPath + "/routers"
+	addressesPath   = regionPath + "/addresses"
 	zonePath        = projectPath + "/zones/{zone}"
 	imagesPath      = projectPath + "/global/images"
 	disksPath       = zonePath + "/disks"
@@ -21,6 +22,8 @@ const (
 	imagesReadable = "authentication only in an image project; `compute.images.get` or `compute.images.list` in another project"
 
 	instanceDisks = "`compute.instances.create`, `compute.subnetworks.use`, `compute.disks.create` for a new boot disk and `compute.disks.use` for an existing disk"
+
+	instanceAccess = "`compute.instances.addAccessConfig`, `compute.subnetworks.useExternalIp` and `compute.addresses.use` for a static address"
 
 	targetReadable = "read access to the resource the operation targets"
 )
@@ -60,6 +63,13 @@ func Routes() []httpapi.Route {
 		httpapi.Delete(routersPath+"/{router}", "Delete a router and its NAT; returns an operation", iam.PermRoutersDelete),
 		httpapi.Get(routersPath+"/{router}/getRouterStatus", "Get the status of a router, with the address of its NAT", iam.PermRoutersGet),
 
+		httpapi.Post(addressesPath, "Reserve a static external address; returns an operation", iam.PermAddressesCreate),
+		httpapi.Get(addressesPath, "List the addresses of a region", iam.PermAddressesList),
+		httpapi.Get(addressesPath+"/{address}", "Get an address, with the instance using it", iam.PermAddressesGet),
+		httpapi.Delete(addressesPath+"/{address}", "Release a static address no instance uses; returns an operation", iam.PermAddressesDelete),
+		httpapi.Post(addressesPath+"/{address}/setLabels", "Replace the labels of an address; returns an operation", iam.PermAddressesSetLabels),
+		httpapi.Get(projectPath+"/aggregated/addresses", "List the addresses of a project per region", iam.PermAddressesList),
+
 		httpapi.Get(imagesPath, "List the images of an image project").Requiring(imagesReadable),
 		httpapi.Get(imagesPath+"/{image}", "Get an image").Requiring(imagesReadable),
 		httpapi.Get(imagesPath+"/family/{family}", "Get the newest image of an image family").Requiring(imagesReadable),
@@ -90,6 +100,8 @@ func Routes() []httpapi.Route {
 		httpapi.Post(instancePath+"/setLabels", "Replace the labels of an instance; returns an operation", iam.PermInstancesSetLabels),
 		httpapi.Post(instancePath+"/setTags", "Replace the network tags of an instance; returns an operation", iam.PermInstancesSetTags),
 		httpapi.Post(instancePath+"/attachDisk", "Attach a disk to an instance, running or not; returns an operation", iam.PermInstancesAttachDisk, iam.PermDisksUse),
+		httpapi.Post(instancePath+"/addAccessConfig", "Give an instance an external address, ephemeral or static; returns an operation").Requiring(instanceAccess),
+		httpapi.Post(instancePath+"/deleteAccessConfig", "Take the external address of an instance away; returns an operation", iam.PermInstancesDeleteAccessConfig),
 		httpapi.Post(instancePath+"/detachDisk", "Detach a disk from an instance by its device name; returns an operation", iam.PermInstancesDetachDisk),
 		httpapi.Get(instancePath+"/serialPort", "Read what an instance wrote to its first serial port", iam.PermInstancesGetSerialPortOutput),
 		httpapi.Get(projectPath+"/aggregated/instances", "List the instances of a project per zone", iam.PermInstancesList),

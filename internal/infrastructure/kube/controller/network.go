@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"time"
@@ -48,10 +49,17 @@ const (
 )
 
 // NetworkReconciler gives each ComputeNetwork its VPC and its security groups, which carry
-// the firewall rules of the network, and creates the subnetworks of an auto mode network.
+// the firewall rules of the network, creates the subnetworks of an auto mode network, and
+// gives the network the NAT gateway its Cloud NAT and external addresses go through, with the
+// routes of its VPC.
 type NetworkReconciler struct {
-	Client   client.Client
-	Topology compute.Topology
+	Client client.Client
+	// APIReader reads a gateway from the cluster itself, for the addresses it last carried.
+	APIReader client.Reader
+	Topology  compute.Topology
+	// ExternalSubnet names the cluster network gateways take external addresses from; empty
+	// when there is none.
+	ExternalSubnet string
 	// NewID draws the numeric id of the subnetworks made for auto mode networks.
 	NewID func() (uint64, error)
 	Now   func() time.Time
@@ -67,7 +75,12 @@ func (r *NetworkReconciler) SetupWithManager(manager ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(manager).
 		For(&v1alpha1.ComputeNetwork{}).
-		Owns(&v1alpha1.ComputeSubnetwork{}).
+		Watches(&v1alpha1.ComputeSubnetwork{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []reconcile.Request {
+			return networkOf(object.GetNamespace(), object.(*v1alpha1.ComputeSubnetwork).Spec.Network)
+		})).
+		Watches(&v1alpha1.ComputeInstance{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []reconcile.Request {
+			return networkOf(object.GetNamespace(), object.(*v1alpha1.ComputeInstance).Spec.NetworkInterface.Network)
+		})).
 		Watches(&v1alpha1.ComputeFirewall{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []reconcile.Request {
 			return networkOf(object.GetNamespace(), object.(*v1alpha1.ComputeFirewall).Spec.Network)
 		})).
@@ -76,6 +89,14 @@ func (r *NetworkReconciler) SetupWithManager(manager ctrl.Manager) error {
 		})).
 		Watches(&kubeovn.Vpc{}, handler.EnqueueRequestsFromMapFunc(ownerRequest("ComputeNetwork"))).
 		Watches(&kubeovn.SecurityGroup{}, handler.EnqueueRequestsFromMapFunc(ownerRequest("ComputeNetwork"))).
+		Watches(&kubeovn.VpcNatGateway{}, handler.EnqueueRequestsFromMapFunc(ownerRequest("ComputeNetwork"))).
+		Watches(&kubeovn.IptablesEIP{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, object client.Object) []reconcile.Request {
+			gateway := &kubeovn.VpcNatGateway{}
+			if r.Client.Get(ctx, client.ObjectKey{Name: object.(*kubeovn.IptablesEIP).Spec.NatGwDp}, gateway) != nil {
+				return nil
+			}
+			return ownerRequest("ComputeNetwork")(ctx, gateway)
+		})).
 		Complete(r)
 }
 
@@ -111,15 +132,17 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, request ctrl.Request)
 // provision creates what the network needs and reports what it is still waiting for, if anything.
 func (r *NetworkReconciler) provision(ctx context.Context, network *v1alpha1.ComputeNetwork) (waitingFor string, err error) {
 	vpc := &kubeovn.Vpc{ObjectMeta: metav1.ObjectMeta{Name: backendName(network)}}
-	// The routes of the VPC belong to the router reconciler: nothing is set on its spec here.
+	// The routes of the VPC are written by the gateway step, once the VPC exists.
 	if err := ensure(ctx, r.Client, network, vpc, func() {}); err != nil {
 		return "", err
 	}
-	firewallsInForce, err := r.reconcileFirewalls(ctx, network)
-	if err != nil {
+	// A firewall rule the backend refuses must not hold back the gateway and the routes, which
+	// decide what leaves the network.
+	firewallsInForce, firewallErr := r.reconcileFirewalls(ctx, network)
+	if err := r.ensureAutoSubnetworks(ctx, network); err != nil {
 		return "", err
 	}
-	if err := r.ensureAutoSubnetworks(ctx, network); err != nil {
+	if err := errors.Join(firewallErr, r.reconcileGateway(ctx, network)); err != nil {
 		return "", err
 	}
 	switch {
@@ -424,6 +447,15 @@ func (r *NetworkReconciler) ensureAutoSubnetworks(ctx context.Context, network *
 func (r *NetworkReconciler) finalize(ctx context.Context, network *v1alpha1.ComputeNetwork) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(network, computeFinalizer) {
 		return ctrl.Result{}, nil
+	}
+	// The gateway goes first: its pod holds an address in a subnetwork, whose backend is not
+	// released while it does, and it lives inside the VPC, which must outlast it.
+	gatewayGone, err := removeOwned(ctx, r.Client, network, &kubeovn.VpcNatGatewayList{}, nil)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !gatewayGone {
+		return ctrl.Result{RequeueAfter: backendRecheck}, nil
 	}
 	dependents, err := r.releaseDependents(ctx, network)
 	if err != nil {

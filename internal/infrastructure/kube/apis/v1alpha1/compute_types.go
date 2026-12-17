@@ -52,6 +52,20 @@ type ComputeNetworkStatus struct {
 	// group the ports of instances carrying that tag join as well.
 	// +optional
 	TagSecurityGroups map[string]string `json:"tagSecurityGroups,omitempty"`
+	// Gateway names the backend NAT gateway the network's Cloud NAT and external addresses go
+	// through, while the network needs one.
+	// +optional
+	Gateway string `json:"gateway,omitempty"`
+	// GatewaySubnetwork names the ComputeSubnetwork object ("<region>.<name>") hosting the
+	// gateway, and GatewayAddress the address of the gateway in it, which the default route of
+	// the network points at.
+	// +optional
+	GatewaySubnetwork string `json:"gatewaySubnetwork,omitempty"`
+	// +optional
+	GatewayAddress string `json:"gatewayAddress,omitempty"`
+	// GatewayReady tells that the gateway serves traffic.
+	// +optional
+	GatewayReady bool `json:"gatewayReady,omitempty"`
 }
 
 // ComputeNetwork is a Compute Engine VPC network.
@@ -260,13 +274,6 @@ type ComputeRouterStatus struct {
 	// NATAddress is the address the connections of the router's NAT leave from.
 	// +optional
 	NATAddress string `json:"natAddress,omitempty"`
-	// NATSubnetwork names the subnetwork hosting the NAT gateway.
-	// +optional
-	NATSubnetwork string `json:"natSubnetwork,omitempty"`
-	// NATGatewayAddress is the address of the NAT gateway inside that subnetwork, which the
-	// default route of the network points at.
-	// +optional
-	NATGatewayAddress string `json:"natGatewayAddress,omitempty"`
 }
 
 // ComputeRouter is a Compute Engine Cloud Router.
@@ -383,12 +390,15 @@ type InstanceDisk struct {
 	AutoDelete bool `json:"autoDelete,omitempty"`
 }
 
-// InstanceAccessConfig asks for an external address; it is stored and not yet served.
+// InstanceAccessConfig asks for an external address.
 type InstanceAccessConfig struct {
 	Name string `json:"name"`
 	Type string `json:"type"`
 	// +optional
 	NetworkTier string `json:"networkTier,omitempty"`
+	// NatIP is the IP of the static address the instance uses; empty for an ephemeral address.
+	// +optional
+	NatIP string `json:"natIP,omitempty"`
 }
 
 // InstanceNetworkInterface is the interface of an instance.
@@ -479,6 +489,9 @@ type ComputeInstanceStatus struct {
 	// what the guest writes to its serial port; empty while the instance is off.
 	// +optional
 	Pod string `json:"pod,omitempty"`
+	// ExternalIP is the external address the instance holds, empty while it holds none.
+	// +optional
+	ExternalIP string `json:"externalIP,omitempty"`
 }
 
 // ComputeInstance is a Compute Engine instance.
@@ -506,6 +519,69 @@ type ComputeInstanceList struct {
 	Items           []ComputeInstance `json:"items"`
 }
 
+// ComputeAddressSpec is the desired state of a static external address. The object is named
+// <region>.<name>.
+type ComputeAddressSpec struct {
+	// ID is the numeric id of the resource, as a decimal string.
+	// +kubebuilder:validation:Pattern=`^[0-9]{1,20}$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="id is immutable"
+	ID string `json:"id"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="name is immutable"
+	Name string `json:"name"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="region is immutable"
+	Region string `json:"region"`
+	// +kubebuilder:validation:MaxLength=2048
+	// +optional
+	Description string `json:"description,omitempty"`
+	// NetworkTier is stored and returned; the platform does not act on it.
+	// +optional
+	NetworkTier string `json:"networkTier,omitempty"`
+	// +kubebuilder:validation:MaxProperties=64
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+}
+
+// ComputeAddressStatus is the observed state of a static external address.
+type ComputeAddressStatus struct {
+	ComputeStatus `json:",inline"`
+	// Address is the IP held, kept for the whole life of the address once set.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="oldSelf == '' || self == oldSelf",message="an address keeps its IP"
+	Address string `json:"address,omitempty"`
+	// Users names the instance, in this namespace, that uses the address: the first to claim it.
+	// +optional
+	// +kubebuilder:validation:MaxItems=1
+	// +listType=set
+	Users []string `json:"users,omitempty"`
+	// EIP names the backend external address of the gateway the IP sits on while in use.
+	// +optional
+	EIP string `json:"eip,omitempty"`
+}
+
+// ComputeAddress is a Compute Engine static external address.
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:metadata:annotations="helm.sh/resource-policy=keep"
+// +kubebuilder:metadata:annotations="argocd.argoproj.io/sync-options=Delete=false,Prune=false"
+// +kubebuilder:printcolumn:name="Address",type=string,JSONPath=`.status.address`
+// +kubebuilder:printcolumn:name="Users",type=string,JSONPath=`.status.users`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+type ComputeAddress struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   ComputeAddressSpec   `json:"spec"`
+	Status ComputeAddressStatus `json:"status,omitempty"`
+}
+
+// ComputeAddressList is a list of addresses.
+// +kubebuilder:object:root=true
+type ComputeAddressList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []ComputeAddress `json:"items"`
+}
+
 // The reconcilers reach the status every Compute resource shares through StatusRef.
 
 func (n *ComputeNetwork) StatusRef() *ComputeStatus    { return &n.Status.ComputeStatus }
@@ -514,3 +590,4 @@ func (f *ComputeFirewall) StatusRef() *ComputeStatus   { return &f.Status }
 func (r *ComputeRouter) StatusRef() *ComputeStatus     { return &r.Status.ComputeStatus }
 func (d *ComputeDisk) StatusRef() *ComputeStatus       { return &d.Status.ComputeStatus }
 func (i *ComputeInstance) StatusRef() *ComputeStatus   { return &i.Status.ComputeStatus }
+func (a *ComputeAddress) StatusRef() *ComputeStatus    { return &a.Status.ComputeStatus }

@@ -26,6 +26,9 @@ type Network struct {
 	AutoCreateSubnetworks bool
 	RoutingMode           string
 	MTU                   int
+	// GatewaySubnetwork is the object key ("<region>.<name>") of the subnetwork hosting the
+	// gateway the network's Cloud NAT and external addresses go through, while it has one.
+	GatewaySubnetwork string
 }
 
 // Normalize applies the defaults of a new network and validates it.

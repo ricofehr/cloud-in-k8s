@@ -170,6 +170,7 @@ func NewNetworks(kubeClient client.Client) *Compute[domain.Network, *v1alpha1.Co
 			return domain.Network{
 				Meta:                  domain.Meta{ID: parseID(object.Spec.ID), Description: object.Spec.Description},
 				AutoCreateSubnetworks: object.Spec.AutoCreateSubnetworks, RoutingMode: object.Spec.RoutingMode, MTU: int(object.Spec.MTU),
+				GatewaySubnetwork: object.Status.GatewaySubnetwork,
 			}
 		},
 	}
@@ -256,7 +257,7 @@ func RouterFromObject(object *v1alpha1.ComputeRouter) domain.Router {
 	router := domain.Router{
 		Meta:   domain.Meta{Name: object.Spec.Name, ID: parseID(object.Spec.ID), Description: object.Spec.Description},
 		Region: object.Spec.Region, Network: object.Spec.Network, BGP: object.Spec.BGP,
-		NATAddress: object.Status.NATAddress, NATSubnetwork: object.Status.NATSubnetwork,
+		NATAddress: object.Status.NATAddress,
 	}
 	for _, nat := range object.Spec.NATs {
 		router.NATs = append(router.NATs, domain.NAT{
@@ -323,6 +324,34 @@ func NewDisks(kubeClient client.Client) *Compute[domain.Disk, *v1alpha1.ComputeD
 			}
 			return disk
 		},
+	}
+}
+
+// NewAddresses returns the store of static external addresses.
+func NewAddresses(kubeClient client.Client) *Compute[domain.Address, *v1alpha1.ComputeAddress] {
+	return &Compute[domain.Address, *v1alpha1.ComputeAddress]{
+		client: kubeClient, label: "address",
+		newObject: func() *v1alpha1.ComputeAddress { return &v1alpha1.ComputeAddress{} },
+		newList:   func() client.ObjectList { return &v1alpha1.ComputeAddressList{} },
+		region:    func(address domain.Address) string { return address.Region },
+		meta:      func(address *domain.Address) *domain.Meta { return &address.Meta },
+		status:    func(object *v1alpha1.ComputeAddress) v1alpha1.ComputeStatus { return object.Status.ComputeStatus },
+		write: func(address domain.Address, object *v1alpha1.ComputeAddress) {
+			object.Spec = v1alpha1.ComputeAddressSpec{
+				ID: formatID(address.ID), Name: address.Name, Region: address.Region, Description: address.Description,
+				NetworkTier: address.NetworkTier, Labels: address.Labels,
+			}
+		},
+		read: AddressFromObject,
+	}
+}
+
+// AddressFromObject builds an address from its custom resource, name and project excepted.
+func AddressFromObject(object *v1alpha1.ComputeAddress) domain.Address {
+	return domain.Address{
+		Meta:   domain.Meta{ID: parseID(object.Spec.ID), Description: object.Spec.Description},
+		Region: object.Spec.Region, NetworkTier: object.Spec.NetworkTier, Labels: object.Spec.Labels,
+		IP: object.Status.Address, Users: object.Status.Users,
 	}
 }
 

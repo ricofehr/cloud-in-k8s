@@ -35,6 +35,7 @@ func TestParseReference(t *testing.T) {
 		{"https://cloud.example.test/compute/v1/projects/demo-project/global/networks/net-a", Networks, Reference{Name: "net-a"}},
 		{"https://www.googleapis.com/compute/v1/projects/demo-project/regions/r1/subnetworks/sub-a", Subnetworks, Reference{Region: "r1", Name: "sub-a"}},
 		{"regions/r2/subnetworks/sub-a", Subnetworks, Reference{Region: "r2", Name: "sub-a"}},
+		{"regions/r1/addresses/web", Addresses, Reference{Region: "r1", Name: "web"}},
 		{"sub-a", Subnetworks, Reference{Region: "r1", Name: "sub-a"}},
 		{"disk-a", Disks, Reference{Region: "r1", Name: "disk-a"}},
 		{"zones/r2-a/disks/disk-a", Disks, Reference{Region: "r2-a", Name: "disk-a"}},
@@ -115,6 +116,13 @@ func TestQuotas(t *testing.T) {
 	withInstances := strings.Replace(validTopology, `"reservedRanges"`, `"quotas":{"instances":2,"cpus":4},"reservedRanges"`, 1)
 	if limited, err := ParseTopology([]byte(withInstances)); err != nil || limited.EffectiveQuotas().Instances != 2 || limited.EffectiveQuotas().CPUs != 4 {
 		t.Errorf("instance quotas: %+v, %v", limited.EffectiveQuotas(), err)
+	}
+	if DefaultQuotas.StaticAddresses != 8 || DefaultQuotas.InUseAddresses != 8 {
+		t.Errorf("default address quotas: %+v", DefaultQuotas)
+	}
+	withAddresses := strings.Replace(validTopology, `"reservedRanges"`, `"quotas":{"staticAddresses":2,"inUseAddresses":3},"reservedRanges"`, 1)
+	if limited, err := ParseTopology([]byte(withAddresses)); err != nil || limited.EffectiveQuotas().StaticAddresses != 2 || limited.EffectiveQuotas().InUseAddresses != 3 {
+		t.Errorf("address quotas: %+v, %v", limited.EffectiveQuotas(), err)
 	}
 	if err := CheckQuota("networks", 2, 3); err != nil {
 		t.Errorf("below the quota: %v", err)
