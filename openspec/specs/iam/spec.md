@@ -146,11 +146,11 @@ permissions that the caller holds there.
 - **THEN** the response contains only `iam.serviceAccounts.get`
 
 ### Requirement: Compute networking roles
-The predefined role catalogue SHALL include `roles/compute.networkAdmin` (networks, subnetworks
-and routers, firewall rules read-only), `roles/compute.securityAdmin` (firewall rules, networks
-read-only) and `roles/compute.networkViewer` (read-only on all of them), and `roles/owner`,
-`roles/editor` and `roles/viewer` SHALL include the Compute networking permissions matching their
-level.
+The predefined role catalogue SHALL include `roles/compute.networkAdmin` (networks, subnetworks,
+routers and addresses, firewall rules read-only), `roles/compute.securityAdmin` (firewall rules,
+networks read-only) and `roles/compute.networkViewer` (read-only on all of them), and
+`roles/owner`, `roles/editor` and `roles/viewer` SHALL include the Compute networking permissions
+matching their level.
 
 #### Scenario: Network administrator cannot change firewall rules
 - **WHEN** a service account bound only to `roles/compute.networkAdmin` creates a network, then
@@ -166,6 +166,11 @@ level.
 - **WHEN** a service account bound only to `roles/compute.networkViewer` lists networks, then
   deletes one
 - **THEN** the list succeeds and the deletion is answered HTTP 403
+
+#### Scenario: Network administrator reserves addresses
+- **WHEN** a service account bound only to `roles/compute.networkAdmin` inserts an address, and a
+  service account bound only to `roles/compute.networkViewer` deletes it
+- **THEN** the address is created and the deletion is answered HTTP 403
 
 ### Requirement: Compute storage role
 The predefined role catalogue SHALL include `roles/compute.storageAdmin`, holding every
@@ -192,7 +197,8 @@ subnetworks, and read access to networks and subnetworks), and `roles/owner`, `r
 
 #### Scenario: Instance administrator
 - **WHEN** a service account bound only to `roles/compute.instanceAdmin.v1` inserts an instance
-  with a new boot disk on an existing subnetwork, then inserts a firewall rule
+  with a new boot disk and the default access configuration on an existing subnetwork, then
+  inserts a firewall rule
 - **THEN** the instance is created and the firewall rule is answered HTTP 403
 
 #### Scenario: Use of a subnetwork is a permission
@@ -252,3 +258,14 @@ Workforce pool calls SHALL be authorized by the platform-wide administrator poli
 #### Scenario: Project owner is not a pool administrator
 - **WHEN** a caller that is owner of a project, and nothing platform-wide, lists workforce pools
 - **THEN** the API answers HTTP 403 with status `PERMISSION_DENIED`
+
+### Requirement: Roles that use external addresses
+`roles/compute.instanceAdmin.v1` and `roles/compute.networkUser` SHALL also hold
+`compute.subnetworks.useExternalIp`, `compute.addresses.use` and read access to addresses, and
+`roles/owner`, `roles/editor` and `roles/viewer` SHALL include the address permissions matching
+their level.
+
+#### Scenario: Instance administrator cannot reserve an address
+- **WHEN** a service account bound only to `roles/compute.instanceAdmin.v1` creates an instance on
+  an existing reserved address, then inserts an address
+- **THEN** the instance is created and the insert is answered HTTP 403
