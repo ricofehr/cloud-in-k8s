@@ -262,10 +262,18 @@ func (s *Service) DeleteSubnetwork(ctx context.Context, caller auth.Principal, p
 			continue
 		}
 		for _, nat := range router.NATs {
-			if !nat.AllSubnetworks && nat.Covers(router, subnetwork) || router.NATSubnetwork == name {
+			if !nat.AllSubnetworks && nat.Covers(router, subnetwork) {
 				return operation.Ref{}, domain.InUse("subnetwork %q is in use by NAT %q of router %q", name, nat.Name, router.Name)
 			}
 		}
+	}
+	network, err := s.Networks.Get(ctx, projectID, "", subnetwork.Network)
+	if err != nil {
+		return operation.Ref{}, err
+	}
+	if network.GatewaySubnetwork == domain.ObjectKey(region, name) {
+		return operation.Ref{}, domain.InUse("subnetwork %q hosts the external gateway of network %q, which its Cloud NAT and external addresses go through",
+			name, network.Name)
 	}
 	// A stopped instance holds no address in the range, and is still attached to it.
 	instances, err := s.instancesUsing(ctx, projectID)

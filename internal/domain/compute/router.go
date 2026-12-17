@@ -41,8 +41,6 @@ type Router struct {
 	NATs []NAT
 	// NATAddress is the address the connections of the router's NAT leave from, once allocated.
 	NATAddress string
-	// NATSubnetwork names the subnetwork hosting the NAT gateway, once chosen.
-	NATSubnetwork string
 }
 
 // Validate checks a router.

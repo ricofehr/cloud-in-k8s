@@ -184,14 +184,6 @@ spec:
                 description: NATAddress is the address the connections of the router's
                   NAT leave from.
                 type: string
-              natGatewayAddress:
-                description: |-
-                  NATGatewayAddress is the address of the NAT gateway inside that subnetwork, which the
-                  default route of the network points at.
-                type: string
-              natSubnetwork:
-                description: NATSubnetwork names the subnetwork hosting the NAT gateway.
-                type: string
               observedGeneration:
                 description: ObservedGeneration is the newest generation the controller
                   has acted on.

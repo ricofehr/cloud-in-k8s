@@ -42,8 +42,8 @@ compute:
   # or a NAT gateway attached to a subnetwork that overlaps them can no longer tell them apart.
   reservedRanges: []
   # How many resources of each kind one project may hold. Every network is a router in the
-  # cluster's shared network and every Cloud NAT takes an address from the external network,
-  # so these bound what one project can take from the others.
+  # cluster's shared network, and every Cloud NAT and external address takes an address from the
+  # external network, so these bound what one project can take from the others.
   quotas:
     networks: 15
     subnetworks: 100
@@ -55,6 +55,10 @@ compute:
     instances: 20
     # Total of the vCPUs of the instances of one project, stopped ones included.
     cpus: 24
+    # External addresses one project reserves, and external addresses its instances hold
+    # (ephemeral ones of stopped instances excluded). Both come from the external network.
+    staticAddresses: 8
+    inUseAddresses: 8
   # DNS servers handed to instances, as IPv4 addresses. Instances sit on their VPC network,
   # outside the cluster network, and cannot use the cluster's own DNS.
   dnsServers:
@@ -135,7 +139,8 @@ networkBackend:
   # mode) and Multus, which must be installed on the cluster first; see docs/install.md. When
   # false, the Compute API serves regions and zones and answers UNIMPLEMENTED for the rest.
   enabled: false
-  # Name of the Kube-OVN Subnet Cloud NAT takes its addresses from. Empty: no Cloud NAT.
+  # Name of the Kube-OVN Subnet Cloud NAT and the external addresses of instances take their
+  # addresses from. Empty: no Cloud NAT and no external address.
   externalSubnet: ""
 
 organization:

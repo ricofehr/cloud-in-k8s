@@ -166,6 +166,10 @@ func (h *Handler) matchCollection(method string, at scope, collection string, re
 		return h.matchSubnetworks(method, at, rest)
 	case collection == string(domain.Routers) && regional:
 		return h.matchRouters(method, at, rest)
+	case collection == string(domain.Addresses) && regional:
+		return h.matchAddresses(method, at, rest)
+	case collection == string(domain.Addresses):
+		return unsupported("global addresses")
 	case collection == string(domain.Images) && !regional:
 		return h.matchImages(method, at, rest)
 	}
@@ -193,6 +197,8 @@ func (h *Handler) matchAggregated(at scope, collection string) endpoint {
 	switch collection {
 	case string(domain.Subnetworks):
 		list = h.aggregatedSubnetworks
+	case string(domain.Addresses):
+		list = h.aggregatedAddresses
 	case string(domain.Disks):
 		list = h.aggregatedDisks
 	case string(domain.Instances):

@@ -46,6 +46,7 @@ type accessConfig struct {
 	Type        string `json:"type"`
 	Name        string `json:"name"`
 	NetworkTier string `json:"networkTier,omitempty"`
+	NatIP       string `json:"natIP,omitempty"`
 }
 
 type networkInterface struct {
@@ -106,8 +107,12 @@ func (h *Handler) renderInstance(i domain.Instance) instance {
 		Fingerprint: domain.TagsFingerprint([]string{i.Interface.Network, i.Interface.Subnetwork, i.NetworkIP}),
 	}
 	for _, config := range i.Interface.AccessConfigs {
+		natIP := config.NatIP
+		if config.Ephemeral() {
+			natIP = i.ExternalIP
+		}
 		nic.AccessConfigs = append(nic.AccessConfigs, accessConfig{
-			Kind: "compute#accessConfig", Type: config.Type, Name: config.Name, NetworkTier: config.NetworkTier,
+			Kind: "compute#accessConfig", Type: config.Type, Name: config.Name, NetworkTier: config.NetworkTier, NatIP: natIP,
 		})
 	}
 	rendered := instance{
@@ -289,21 +294,31 @@ func readInterfaces(interfaces []fields) (domain.NetworkInterface, error) {
 		nic.RequestedIP = parsed
 	}
 	for _, config := range configs {
-		if err := config.refuse(map[string]string{
-			"natIP": "an external address chosen by the caller", "setPublicPtr": "public DNS records", "publicPtrDomainName": "public DNS records",
-			"externalIpv6": "IPv6", "securityPolicy": "security policies",
-		}); err != nil {
+		read, err := readAccessConfig(config)
+		if err != nil {
 			return domain.NetworkInterface{}, err
-		}
-		var read domain.AccessConfig
-		for name, target := range map[string]any{"name": &read.Name, "type": &read.Type, "networkTier": &read.NetworkTier} {
-			if err := config.read(name, target); err != nil {
-				return domain.NetworkInterface{}, err
-			}
 		}
 		nic.AccessConfigs = append(nic.AccessConfigs, read)
 	}
 	return nic, nil
+}
+
+// readAccessConfig reads an access configuration of an interface, with the IP of the static
+// address it asks for, and refuses what the platform does not implement.
+func readAccessConfig(config fields) (domain.AccessConfig, error) {
+	if err := config.refuse(map[string]string{
+		"setPublicPtr": "public DNS records", "publicPtrDomainName": "public DNS records",
+		"externalIpv6": "IPv6", "securityPolicy": "security policies",
+	}); err != nil {
+		return domain.AccessConfig{}, err
+	}
+	var read domain.AccessConfig
+	for name, target := range map[string]any{"name": &read.Name, "type": &read.Type, "networkTier": &read.NetworkTier, "natIP": &read.NatIP} {
+		if err := config.read(name, target); err != nil {
+			return domain.AccessConfig{}, err
+		}
+	}
+	return read, nil
 }
 
 // readAttachedDisk reads what an instance says of one of its disks, new or existing, and
@@ -471,8 +486,7 @@ var unsupportedInstanceActions = map[string]string{
 	"setScheduling": "changing the scheduling of an instance", "updateShieldedInstanceConfig": "shielded instances",
 	"setShieldedInstanceIntegrityPolicy": "shielded instances", "suspend": "suspending an instance", "resume": "suspending an instance",
 	"simulateMaintenanceEvent": "maintenance events", "performMaintenance": "maintenance events",
-	"setDeletionProtection": "deletion protection", "addAccessConfig": "external addresses", "deleteAccessConfig": "external addresses",
-	"updateAccessConfig": "external addresses", "updateNetworkInterface": "changing the network interface of an instance",
+	"setDeletionProtection": "deletion protection", "updateAccessConfig": "changing an access configuration in place", "updateNetworkInterface": "changing the network interface of an instance",
 	"setDiskAutoDelete": "changing whether a disk is deleted with its instance", "setName": "renaming an instance",
 	"addResourcePolicies": "resource policies", "removeResourcePolicies": "resource policies",
 	"startWithEncryptionKey": "customer-supplied encryption keys", "updateDisplayDevice": "display devices",
@@ -510,6 +524,17 @@ func (h *Handler) matchInstanceAction(at scope, name, action string) endpoint {
 		})
 	case "attachDisk":
 		return func(w http.ResponseWriter, r *http.Request) (any, error) { return h.attachDisk(w, r, at, name) }
+	case "addAccessConfig":
+		return func(w http.ResponseWriter, r *http.Request) (any, error) { return h.addAccessConfig(w, r, at, name) }
+	case "deleteAccessConfig":
+		return power(func(r *http.Request) (any, error) {
+			query := r.URL.Query()
+			if err := checkInterfaceName(query.Get("networkInterface")); err != nil {
+				return nil, err
+			}
+			ref, err := h.Compute.DeleteAccessConfig(r.Context(), caller(r), at.project, at.zone, name, query.Get("accessConfig"))
+			return h.started(r, at, ref, err)
+		})
 	case "setMetadata":
 		return func(w http.ResponseWriter, r *http.Request) (any, error) {
 			return h.setInstanceMetadata(w, r, at, name)
@@ -545,6 +570,30 @@ func (h *Handler) attachDisk(w http.ResponseWriter, r *http.Request, at scope, n
 	}
 	ref, err := h.Compute.AttachDisk(r.Context(), httpapi.Caller(r), at.project, at.zone, name, attached)
 	return h.started(r, at, ref, err)
+}
+
+func (h *Handler) addAccessConfig(w http.ResponseWriter, r *http.Request, at scope, name string) (any, error) {
+	if err := checkInterfaceName(r.URL.Query().Get("networkInterface")); err != nil {
+		return nil, err
+	}
+	body, err := decodeFields(w, r)
+	if err != nil {
+		return nil, err
+	}
+	config, err := readAccessConfig(body)
+	if err != nil {
+		return nil, err
+	}
+	ref, err := h.Compute.AddAccessConfig(r.Context(), httpapi.Caller(r), at.project, at.zone, name, config)
+	return h.started(r, at, ref, err)
+}
+
+// checkInterfaceName refuses an interface other than the one an instance has.
+func checkInterfaceName(nic string) error {
+	if nic != interfaceName {
+		return apierror.New(apierror.InvalidArgument, "an instance has one network interface, %q, not %q", interfaceName, nic)
+	}
+	return nil
 }
 
 func (h *Handler) setInstanceMetadata(w http.ResponseWriter, r *http.Request, at scope, name string) (any, error) {

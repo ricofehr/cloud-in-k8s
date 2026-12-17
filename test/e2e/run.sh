@@ -2,8 +2,9 @@
 #
 # End-to-end check of a cloud-in-k8s gateway with the real Google tooling: gcloud and Terraform
 # create a project, service accounts, keys and IAM bindings, then networks, subnetworks,
-# firewall rules and a router with Cloud NAT, then disks from the public images, then instances
-# on those networks and disks; denied calls are asserted, and everything is torn down.
+# firewall rules, a router with Cloud NAT and a static external address, then disks from the
+# public images, then instances on those networks and disks, with external addresses; denied
+# calls are asserted, and everything is torn down.
 #
 # Usage: run.sh <gateway-url> <admin-key-file>
 #
@@ -308,6 +309,38 @@ instance_field() {
 }
 
 #######################################
+# Waits until a field of an instance reads as expected: external addresses are taken and let go
+# by the controller after the operation that asked for them.
+# Globals:
+#   ZONE
+# Arguments:
+#   Project, instance, gcloud format expression, expected value (may be empty), what it means.
+#######################################
+wait_for_instance_field() {
+  local attempt
+  for attempt in $(seq 1 60); do
+    if [[ "$(instance_field "$1" "$2" "$3")" == "$4" ]]; then
+      return 0
+    fi
+    if ((attempt < 60)); then
+      sleep 2
+    fi
+  done
+  fail "$5: ${3} of ${2} reads '$(instance_field "$1" "$2" "$3")', expected '${4}'"
+}
+
+#######################################
+# Describes a field of an address.
+# Globals:
+#   REGION
+# Arguments:
+#   Project, address, gcloud format expression.
+#######################################
+address_field() {
+  gcloud compute addresses describe "$2" --project="$1" --region="${REGION}" --format="value($3)"
+}
+
+#######################################
 # With one backend only, instance calls are refused and name the backend that is missing.
 # Globals:
 #   ZONE, COMPUTE_BACKEND
@@ -347,8 +380,8 @@ check_instances() {
   [[ "${address}" == 10.10.0.* ]] || fail "the instance has address '${address}', outside its subnetwork"
   [[ "$(instance_field "${project}" e2e-vm 'machineType.basename()')" == "${MACHINE_TYPE}" ]] ||
     fail "the instance does not name its machine type"
-  [[ -z "$(instance_field "${project}" e2e-vm 'networkInterfaces[0].accessConfigs[0].natIP')" ]] ||
-    fail "the instance reports an external address, which this platform does not give yet"
+  wait_for_instance_field "${project}" e2e-vm 'networkInterfaces[0].accessConfigs[0].natIP.yesno(yes=held,no=none)' held \
+    "the instance got no ephemeral external address"
   grep -qx e2e-vm <<<"$(gcloud compute instances list --project="${project}" --format='value(name)')" ||
     fail "the instance is missing from the list"
   [[ "$(disk_field "${project}" e2e-vm 'users[0].basename()')" == "e2e-vm" ]] ||
@@ -397,6 +430,28 @@ check_instances() {
     fail "the instance changed address across a stop and a start"
   gcloud compute instances reset e2e-vm --project="${project}" --zone="${ZONE}"
   [[ "$(instance_field "${project}" e2e-vm status)" == "RUNNING" ]] || fail "the instance is not RUNNING after a reset"
+
+  step "gcloud: external addresses"
+  gcloud compute instances stop e2e-vm --project="${project}" --zone="${ZONE}"
+  wait_for_instance_field "${project}" e2e-vm 'networkInterfaces[0].accessConfigs[0].natIP' "" \
+    "a stopped instance kept its ephemeral address"
+  gcloud compute instances start e2e-vm --project="${project}" --zone="${ZONE}"
+  wait_for_instance_field "${project}" e2e-vm 'networkInterfaces[0].accessConfigs[0].natIP.yesno(yes=held,no=none)' held \
+    "a started instance got no ephemeral address back"
+  gcloud compute instances delete-access-config e2e-vm --project="${project}" --zone="${ZONE}" --access-config-name=external-nat
+  [[ -z "$(instance_field "${project}" e2e-vm 'networkInterfaces[0].accessConfigs')" ]] ||
+    fail "the access configuration outlived its deletion"
+  local static
+  static="$(address_field "${project}" e2e-ip address)"
+  gcloud compute instances add-access-config e2e-vm --project="${project}" --zone="${ZONE}" \
+    --access-config-name=external-nat --address="${static}"
+  [[ "$(instance_field "${project}" e2e-vm 'networkInterfaces[0].accessConfigs[0].natIP')" == "${static}" ]] ||
+    fail "the instance does not report the static address it was given"
+  [[ "$(address_field "${project}" e2e-ip 'users[0].basename()')" == "e2e-vm" && "$(address_field "${project}" e2e-ip status)" == "IN_USE" ]] ||
+    fail "the static address does not name the instance using it"
+  if gcloud compute addresses delete e2e-ip --project="${project}" --region="${REGION}" >/dev/null 2>&1; then
+    fail "an address in use was released"
+  fi
 
   step "gcloud: refusals"
   if output="$(gcloud compute instances create e2e-twin --project="${project}" --zone="${ZONE}" --machine-type="${MACHINE_TYPE}" \
@@ -513,6 +568,20 @@ check_networking() {
   grep -q . <<<"$(gcloud compute routers get-status e2e-router --project="${project}" --region="${REGION}" --format='value(result.natStatus[0].autoAllocatedNatIps[0])')" ||
     fail "the router status does not report the address of the NAT"
 
+  step "gcloud: static external addresses"
+  gcloud compute addresses create e2e-ip --project="${project}" --region="${REGION}" --description="End to end"
+  [[ "$(address_field "${project}" e2e-ip status)" == "RESERVED" ]] || fail "the static address is not RESERVED"
+  grep -q . <<<"$(address_field "${project}" e2e-ip address)" || fail "the static address holds no IP"
+  gcloud compute addresses update e2e-ip --project="${project}" --region="${REGION}" --update-labels=purpose=e2e
+  [[ "$(address_field "${project}" e2e-ip labels.purpose)" == "e2e" ]] || fail "the labels of the address were not updated"
+  grep -qx e2e-ip <<<"$(gcloud compute addresses list --project="${project}" --format='value(name)')" ||
+    fail "the static address is missing from the list"
+  local output
+  if output="$(gcloud compute addresses create e2e-internal --project="${project}" --region="${REGION}" --subnet=e2e-sub 2>&1)"; then
+    fail "an internal address was reserved"
+  fi
+  grep -q 'not supported' <<<"${output}" || fail "expected internal addresses to be named as not supported, got: ${output}"
+
   step "gcloud: the networking roles"
   local network_admin_key="${WORK_DIR}/network-admin.json" security_admin_key="${WORK_DIR}/security-admin.json"
   account_with_role "${project}" e2e-netadmin roles/compute.networkAdmin "${network_admin_key}"
@@ -539,7 +608,8 @@ check_networking() {
 #######################################
 remove_networking() {
   local project="$1"
-  step "gcloud: delete the router, the firewall rules, the subnetworks and the networks"
+  step "gcloud: delete the address, the router, the firewall rules, the subnetworks and the networks"
+  gcloud compute addresses delete e2e-ip --project="${project}" --region="${REGION}"
   gcloud compute routers nats delete e2e-nat --project="${project}" --region="${REGION}" --router=e2e-router
   gcloud compute routers delete e2e-router --project="${project}" --region="${REGION}"
   # Several resources per command: gcloud sends them in one batch request.
@@ -772,6 +842,8 @@ main() {
   if [[ "${INSTANCES}" == "true" ]]; then
     [[ "$(instance_field "${project}" tf-vm status)" == "RUNNING" ]] || fail "terraform's instance is not RUNNING"
     [[ "$(instance_field "${project}" tf-vm 'disks[1].deviceName')" == "data" ]] || fail "terraform's instance lacks its attached disk"
+    [[ "$(instance_field "${project}" tf-vm 'networkInterfaces[0].accessConfigs[0].natIP')" == "$(address_field "${project}" tf-address address)" ]] ||
+      fail "terraform's instance does not hold terraform's static address"
     step "terraform: change the tags, the labels and the metadata of an instance in place"
     tf apply -input=false -auto-approve -no-color -var instance_tag=db
     expect_empty_plan "the instance was changed" -var instance_tag=db
@@ -795,6 +867,10 @@ main() {
       fail "the viewer cannot list networks"
     expect_denied "a viewer creating a network" \
       gcloud compute networks create intruder --project="${project}" --subnet-mode=custom
+    grep -qx e2e-ip <<<"$(gcloud compute addresses list --project="${project}" --format='value(name)')" ||
+      fail "the viewer cannot list addresses"
+    expect_denied "a viewer reserving an address" \
+      gcloud compute addresses create intruder --project="${project}" --region="${REGION}"
   fi
   if [[ "${COMPUTE_BACKEND}" == "true" ]]; then
     grep -qx e2e-data <<<"$(gcloud compute disks list --project="${project}" --format='value(name)')" ||

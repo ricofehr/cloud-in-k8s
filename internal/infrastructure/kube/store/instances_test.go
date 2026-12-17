@@ -38,7 +38,7 @@ func TestInstanceStore(t *testing.T) {
 			},
 			Interface: domain.NetworkInterface{
 				Network: "net-a", Subnetwork: "sub-a", RequestedIP: netip.MustParseAddr("10.10.0.50"),
-				AccessConfigs: []domain.AccessConfig{{Name: "External NAT", Type: domain.AccessConfigNAT, NetworkTier: "PREMIUM"}},
+				AccessConfigs: []domain.AccessConfig{{Name: "External NAT", Type: domain.AccessConfigNAT, NetworkTier: "PREMIUM", NatIP: "203.0.113.30"}},
 			},
 			Tags: []string{"web"}, Labels: map[string]string{"env": "dev"},
 			Metadata:        []domain.MetadataItem{{Key: "startup-script", Value: "#!/bin/sh\necho hello\n"}, {Key: "empty"}},
@@ -96,11 +96,12 @@ func TestInstanceStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		object.Status.Phase, object.Status.NetworkIP, object.Status.ObservedResetCount = domain.InstanceTerminated, "10.10.0.50", 1
+		object.Status.ExternalIP = "203.0.113.30"
 		if err := env.Client.Status().Update(ctx, object); err != nil {
 			t.Fatal(err)
 		}
 		observed, err := instances.Get(ctx, computeProject, zone, "vm-1")
-		if err != nil || observed.Status() != domain.InstanceTerminated || observed.NetworkIP != "10.10.0.50" {
+		if err != nil || observed.Status() != domain.InstanceTerminated || observed.NetworkIP != "10.10.0.50" || observed.ExternalIP != "203.0.113.30" {
 			t.Errorf("observed instance: %+v, %v", observed, err)
 		}
 		if listed, err := instances.List(ctx, computeProject); err != nil || len(listed) != 1 {

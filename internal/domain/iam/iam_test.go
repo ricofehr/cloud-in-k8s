@@ -266,10 +266,25 @@ func TestComputeInstanceRoles(t *testing.T) {
 	}
 	networkRead := []string{PermNetworksGet, PermNetworksList, PermSubnetworksGet, PermSubnetworksList}
 	sameSet("roles/compute.instanceAdmin.v1", slices.Concat(computeLocationRead, computeCatalogRead, computeDisks, computeInstances,
-		networkRead, []string{PermProjectsGet, PermComputeProjectsGet, PermImagesUseReadOnly, PermSubnetworksUse}))
-	sameSet("roles/compute.networkUser", slices.Concat(networkRead, []string{PermProjectsGet, PermSubnetworksUse}))
+		networkRead, computeAddressUse, []string{PermProjectsGet, PermComputeProjectsGet, PermImagesUseReadOnly, PermSubnetworksUse}))
+	sameSet("roles/compute.networkUser", slices.Concat(networkRead, computeAddressUse, []string{PermProjectsGet, PermSubnetworksUse}))
+	if holds("roles/compute.instanceAdmin.v1", PermAddressesCreate) || holds("roles/compute.networkUser", PermAddressesCreate) {
+		t.Error("only network administrators reserve addresses")
+	}
 
-	for _, permission := range slices.Concat(computeInstances, []string{PermSubnetworksUse}) {
+	addresses := []string{
+		PermAddressesCreate, PermAddressesGet, PermAddressesList, PermAddressesDelete, PermAddressesSetLabels, PermAddressesUse,
+		PermSubnetworksUseExternalIP,
+	}
+	for _, permission := range addresses {
+		if !holds("roles/compute.networkAdmin", permission) {
+			t.Errorf("networkAdmin lacks %s", permission)
+		}
+		if holds("roles/compute.networkViewer", permission) != isRead(permission) {
+			t.Errorf("networkViewer: unexpected grant state of %s", permission)
+		}
+	}
+	for _, permission := range slices.Concat(computeInstances, addresses, []string{PermSubnetworksUse}) {
 		for _, role := range []string{"roles/owner", "roles/editor"} {
 			if !holds(role, permission) {
 				t.Errorf("%s lacks %s", role, permission)

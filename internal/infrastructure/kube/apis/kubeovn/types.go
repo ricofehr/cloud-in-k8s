@@ -24,7 +24,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(GroupVersion,
 		&Vpc{}, &VpcList{}, &Subnet{}, &SubnetList{}, &SecurityGroup{}, &SecurityGroupList{},
 		&VpcNatGateway{}, &VpcNatGatewayList{}, &IptablesEIP{}, &IptablesEIPList{},
-		&IptablesSnatRule{}, &IptablesSnatRuleList{},
+		&IptablesSnatRule{}, &IptablesSnatRuleList{}, &IptablesFIPRule{}, &IptablesFIPRuleList{},
+		&Vip{}, &VipList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil
@@ -255,6 +256,9 @@ type IptablesEIPSpec struct {
 	NatGwDp string `json:"natGwDp"`
 	// +optional
 	ExternalSubnet string `json:"externalSubnet,omitempty"`
+	// V4IP asks for a given address of the external subnet; Kube-OVN chooses one when empty.
+	// +optional
+	V4IP string `json:"v4ip,omitempty"`
 }
 
 // IptablesEIPStatus is the observed state of an external address.
@@ -263,6 +267,9 @@ type IptablesEIPStatus struct {
 	Ready bool `json:"ready,omitempty"`
 	// +optional
 	IP string `json:"ip,omitempty"`
+	// Redo, changed while ready is false, has Kube-OVN add the address to its gateway again.
+	// +optional
+	Redo string `json:"redo,omitempty"`
 }
 
 // IptablesEIP is an external address allocated to a NAT gateway.
@@ -311,6 +318,76 @@ type IptablesSnatRuleList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []IptablesSnatRule `json:"items"`
+}
+
+// IptablesFIPRuleSpec is the desired state of a floating address: all traffic to the external
+// address goes to the internal one, and the internal one leaves from the external one.
+type IptablesFIPRuleSpec struct {
+	EIP        string `json:"eip"`
+	InternalIP string `json:"internalIp"`
+}
+
+// IptablesFIPRuleStatus is the observed state of a floating address.
+type IptablesFIPRuleStatus struct {
+	// +optional
+	Ready bool `json:"ready,omitempty"`
+	// +optional
+	V4IP string `json:"v4ip,omitempty"`
+}
+
+// IptablesFIPRule maps an external address of a NAT gateway to one internal address.
+// +kubebuilder:object:root=true
+type IptablesFIPRule struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   IptablesFIPRuleSpec   `json:"spec,omitempty"`
+	Status IptablesFIPRuleStatus `json:"status,omitempty"`
+}
+
+// IptablesFIPRuleList is a list of floating addresses.
+// +kubebuilder:object:root=true
+type IptablesFIPRuleList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []IptablesFIPRule `json:"items"`
+}
+
+// VipSpec is the desired state of a reserved address of a subnet.
+type VipSpec struct {
+	Subnet string `json:"subnet"`
+	// Type empty reserves the address in the subnet's IPAM and does nothing else with it.
+	// +optional
+	Type string `json:"type,omitempty"`
+	// V4IP asks for a given address; Kube-OVN chooses one when empty.
+	// +optional
+	V4IP string `json:"v4ip,omitempty"`
+}
+
+// VipStatus is the observed state of a reserved address.
+type VipStatus struct {
+	// +optional
+	Conditions []SubnetCondition `json:"conditions,omitempty"`
+	// +optional
+	V4IP string `json:"v4ip,omitempty"`
+}
+
+// Vip holds an address of a subnet for no workload.
+// +kubebuilder:object:root=true
+type Vip struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   VipSpec   `json:"spec,omitempty"`
+	Status VipStatus `json:"status,omitempty"`
+}
+
+// VipList is a list of reserved addresses.
+// +kubebuilder:object:root=true
+type VipList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Vip `json:"items"`
 }
 
 // providerSuffix ends the provider name that ties a subnet to its attachment.

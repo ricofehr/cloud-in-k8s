@@ -191,18 +191,66 @@ func TestComputeStores(t *testing.T) {
 		if err := env.Client.Get(ctx, client.ObjectKey{Namespace: namespaceName, Name: "us-central1.router-a"}, object); err != nil {
 			t.Fatal(err)
 		}
-		object.Status.NATAddress, object.Status.NATSubnetwork = "203.0.113.7", "sub-a"
+		object.Status.NATAddress = "203.0.113.7"
 		if err := env.Client.Status().Update(ctx, object); err != nil {
 			t.Fatal(err)
 		}
 		got, err := routers.Get(ctx, computeProject, "us-central1", "router-a")
 		if err != nil || got.Name != "router-a" || got.BGP != `{"asn":64514}` || len(got.NATs) != 1 || got.NATs[0].Settings != `{"minPortsPerVm":64}` ||
-			got.NATs[0].Subnetworks[0] != "sub-a" || len(got.NATs[0].PrimaryRangeOnly) != 1 || got.NATs[0].PrimaryRangeOnly[0] != "sub-b" || got.NATAddress != "203.0.113.7" || got.NATSubnetwork != "sub-a" {
+			got.NATs[0].Subnetworks[0] != "sub-a" || len(got.NATs[0].PrimaryRangeOnly) != 1 || got.NATs[0].PrimaryRangeOnly[0] != "sub-b" || got.NATAddress != "203.0.113.7" {
 			t.Errorf("get: %+v, %v", got, err)
 		}
 		two := []domain.NAT{{Name: "nat-a", AllSubnetworks: true}, {Name: "nat-b", AllSubnetworks: true}}
 		_, err = routers.Update(ctx, computeProject, "us-central1", "router-a", func(r *domain.Router) error { r.NATs = two; return nil })
 		wantStatus(t, "second NAT refused by the API server", err, apierror.InvalidArgument)
+	})
+
+	t.Run("addresses", func(t *testing.T) {
+		addresses := store.NewAddresses(env.Client)
+		created, err := addresses.Create(ctx, domain.Address{
+			Meta: computeMeta("web", 80), Region: "us-central1", NetworkTier: "PREMIUM", Labels: map[string]string{"env": "dev"},
+		})
+		if err != nil || created.UID == "" || created.Status() != domain.AddressReserving {
+			t.Fatalf("create: %+v, %v", created, err)
+		}
+		object := &v1alpha1.ComputeAddress{}
+		if err := env.Client.Get(ctx, client.ObjectKey{Namespace: namespaceName, Name: "us-central1.web"}, object); err != nil {
+			t.Fatal(err)
+		}
+		object.Status.Address, object.Status.Users = "203.0.113.20", []string{"us-central1-a.vm-1"}
+		if err := env.Client.Status().Update(ctx, object); err != nil {
+			t.Fatal(err)
+		}
+		got, err := addresses.Get(ctx, computeProject, "us-central1", "web")
+		if err != nil || got.Name != "web" || got.Region != "us-central1" || got.IP != "203.0.113.20" || got.Status() != domain.AddressInUse ||
+			got.Labels["env"] != "dev" || got.NetworkTier != "PREMIUM" || got.Description != "described" || got.ID != 80 {
+			t.Errorf("get: %+v, %v", got, err)
+		}
+		object.Status.Address = "203.0.113.21"
+		if err := env.Client.Status().Update(ctx, object); !apierrors.IsInvalid(err) {
+			t.Errorf("an address changed its IP: %v", err)
+		}
+		for field, mutate := range map[string]func(*v1alpha1.ComputeAddress){
+			"id":     func(a *v1alpha1.ComputeAddress) { a.Spec.ID = "81" },
+			"name":   func(a *v1alpha1.ComputeAddress) { a.Spec.Name = "other" },
+			"region": func(a *v1alpha1.ComputeAddress) { a.Spec.Region = "europe-west1" },
+		} {
+			changed := &v1alpha1.ComputeAddress{}
+			if err := env.Client.Get(ctx, client.ObjectKey{Namespace: namespaceName, Name: "us-central1.web"}, changed); err != nil {
+				t.Fatal(err)
+			}
+			mutate(changed)
+			if err := env.Client.Update(ctx, changed); !apierrors.IsInvalid(err) {
+				t.Errorf("change of %s accepted: %v", field, err)
+			}
+		}
+		relabelled, err := addresses.Update(ctx, computeProject, "us-central1", "web", func(a *domain.Address) error {
+			a.Labels = map[string]string{"env": "prod"}
+			return nil
+		})
+		if err != nil || relabelled.Labels["env"] != "prod" || relabelled.IP != "203.0.113.20" {
+			t.Errorf("labels: %+v, %v", relabelled, err)
+		}
 	})
 
 	t.Run("disks", func(t *testing.T) {

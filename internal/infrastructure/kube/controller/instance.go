@@ -56,6 +56,9 @@ type InstanceReconciler struct {
 	// RightsGrace is how long after its creation an instance that is refused its Secret waits
 	// for the rights of the controller in its project namespace to be in force.
 	RightsGrace time.Duration
+	// ExternalSubnet names the cluster network external addresses come from; empty when there
+	// is none, and access configurations then give no address.
+	ExternalSubnet string
 }
 
 // SetupWithManager registers the reconciler.
@@ -66,6 +69,14 @@ func (r *InstanceReconciler) SetupWithManager(manager ctrl.Manager) error {
 		Watches(&kubevirt.VirtualMachine{}, owned).
 		Watches(&kubevirt.VirtualMachineInstance{}, owned).
 		Watches(&corev1.Pod{}, owned).
+		Watches(&kubeovn.IptablesEIP{}, owned).
+		Watches(&kubeovn.IptablesFIPRule{}, owned).
+		Watches(&v1alpha1.ComputeAddress{}, handler.EnqueueRequestsFromMapFunc(r.instancesUsing(
+			func(instance *v1alpha1.ComputeInstance, object client.Object) bool {
+				address := object.(*v1alpha1.ComputeAddress)
+				config := accessConfigOf(instance)
+				return config != nil && config.NatIP != "" && config.NatIP == address.Status.Address || usesAddress(address, instance)
+			}))).
 		Watches(&v1alpha1.ComputeDisk{}, handler.EnqueueRequestsFromMapFunc(r.instancesUsing(
 			func(instance *v1alpha1.ComputeInstance, disk client.Object) bool {
 				zone, name := compute.SplitObjectKey(disk.GetName())
@@ -508,7 +519,11 @@ func (r *InstanceReconciler) provision(ctx context.Context, instance *v1alpha1.C
 			return "", err
 		}
 	}
-	return "", r.releaseDisks(ctx, instance, false)
+	// Detached disks are let go first: an external address still awaited must not hold them.
+	if err := r.releaseDisks(ctx, instance, false); err != nil {
+		return "", err
+	}
+	return r.reconcileExternalAccess(ctx, instance)
 }
 
 // resetCarriedOut reads, from the cluster itself, whether the reset the instance asks for was
@@ -629,8 +644,8 @@ func (r *InstanceReconciler) joinSecurityGroups(ctx context.Context, pod *corev1
 	return r.Client.Patch(ctx, pod, client.MergeFrom(before))
 }
 
-// finalize removes the machine of an instance, then what the instance held: its configuration,
-// the disks it was to take with it, and its place among the users of the others.
+// finalize removes the machine of an instance, then what the instance held: its external
+// address, its configuration, the disks it was to take with it, and its place among the users of the others.
 func (r *InstanceReconciler) finalize(ctx context.Context, instance *v1alpha1.ComputeInstance) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(instance, computeFinalizer) {
 		return ctrl.Result{}, nil
@@ -649,6 +664,15 @@ func (r *InstanceReconciler) finalize(ctx context.Context, instance *v1alpha1.Co
 	}
 	if !machineGone || running != nil || pod != nil {
 		return ctrl.Result{RequeueAfter: backendRecheck}, nil
+	}
+	if r.ExternalSubnet != "" {
+		waitingFor, err := r.releaseExternalAccess(ctx, instance, "")
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if waitingFor != "" {
+			return ctrl.Result{RequeueAfter: backendRecheck}, nil
+		}
 	}
 	if err := r.removeUserData(ctx, instance); err != nil {
 		return ctrl.Result{}, err

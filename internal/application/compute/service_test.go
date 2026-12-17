@@ -47,6 +47,7 @@ type fixture struct {
 	routers     *apptest.ComputeStore[domain.Router]
 	disks       *apptest.ComputeStore[domain.Disk]
 	instances   *apptest.ComputeStore[domain.Instance]
+	addresses   *apptest.ComputeStore[domain.Address]
 	images      apptest.ImageStatuses
 	serial      apptest.SerialOutputs
 }
@@ -68,7 +69,7 @@ func newFixture() *fixture {
 		networks: apptest.NewNetworkStore(), subnetworks: apptest.NewSubnetworkStore(),
 		firewalls: apptest.NewFirewallStore(), routers: apptest.NewRouterStore(),
 		disks: apptest.NewDiskStore(), images: apptest.ImageStatuses{},
-		instances: apptest.NewInstanceStore(), serial: apptest.SerialOutputs{},
+		instances: apptest.NewInstanceStore(), serial: apptest.SerialOutputs{}, addresses: apptest.NewAddressStore(),
 	}
 	nextID := uint64(1000)
 	f.Service = &compute.Service{
@@ -82,7 +83,7 @@ func newFixture() *fixture {
 			Catalog:        testCatalog(),
 		},
 		Networks: f.networks, Subnetworks: f.subnetworks, Firewalls: f.firewalls, Routers: f.routers,
-		Disks: f.disks, Images: f.images, Instances: f.instances, Serial: f.serial,
+		Disks: f.disks, Images: f.images, Instances: f.instances, Serial: f.serial, Addresses: f.addresses,
 		Authorizer: &iam.Authorizer{Policies: memory.Policies},
 		NewID:      func() (uint64, error) { nextID++; return nextID, nil },
 	}
@@ -354,7 +355,7 @@ func TestDeletionIsRefusedWhileInUse(t *testing.T) {
 		_, err := f.DeleteSubnetwork(ctx, owner, project, "us-central1", "sub-a")
 		inUse(t, "subnetwork", err, "nat-a")
 	})
-	t.Run("subnetwork hosting the NAT gateway", func(t *testing.T) {
+	t.Run("subnetwork hosting the external gateway", func(t *testing.T) {
 		f := newFixture()
 		f.network(t, "net-a", false)
 		f.subnetwork(t, "sub-a", "net-a", "10.10.0.0/24")
@@ -362,9 +363,9 @@ func TestDeletionIsRefusedWhileInUse(t *testing.T) {
 		must(f.InsertRouter(ctx, owner, domain.Router{
 			Meta: meta("router-a"), Region: "us-central1", Network: "net-a", NATs: []domain.NAT{{Name: "nat-a", AllSubnetworks: true}},
 		}))
-		f.routers.Reconcile(project, "us-central1", "router-a", func(r *domain.Router) { r.NATSubnetwork = "sub-a" })
+		f.networks.Reconcile(project, "", "net-a", func(n *domain.Network) { n.GatewaySubnetwork = "us-central1.sub-a" })
 		_, err := f.DeleteSubnetwork(ctx, owner, project, "us-central1", "sub-a")
-		inUse(t, "subnetwork", err, "router-a")
+		inUse(t, "subnetwork", err, "external gateway")
 		must(f.DeleteSubnetwork(ctx, owner, project, "us-central1", "sub-b"))
 	})
 	t.Run("subnetwork with attached workloads", func(t *testing.T) {

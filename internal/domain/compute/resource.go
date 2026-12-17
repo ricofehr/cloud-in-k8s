@@ -45,6 +45,7 @@ const (
 	Disks       Collection = "disks"
 	Images      Collection = "images"
 	Instances   Collection = "instances"
+	Addresses   Collection = "addresses"
 )
 
 // Scopes of a collection, as they appear in Compute paths.
@@ -55,7 +56,7 @@ const (
 )
 
 // Regional reports whether resources of the collection live in a region.
-func (c Collection) Regional() bool { return c == Subnetworks || c == Routers }
+func (c Collection) Regional() bool { return c == Subnetworks || c == Routers || c == Addresses }
 
 // Zonal reports whether resources of the collection live in a zone.
 func (c Collection) Zonal() bool { return c == Disks || c == Instances }

@@ -26,13 +26,15 @@ the same name on the project, such as `compute.instances.start`.
 | | `start`, `stop`, `reset` | `/zones/{zone}/instances/{instance}/{method}` |
 | | `setMetadata`, `setLabels`, `setTags` | `/zones/{zone}/instances/{instance}/{method}` |
 | | `attachDisk`, `detachDisk` | `/zones/{zone}/instances/{instance}/{method}` |
+| | `addAccessConfig`, `deleteAccessConfig` | `/zones/{zone}/instances/{instance}/{method}` |
 | | `getSerialPortOutput` | `/zones/{zone}/instances/{instance}/serialPort` |
 | Project | `get` | the project path itself: `gcloud` reads it before it creates an instance |
 | Operations | `get`, `wait` | `/zones/{zone}/operations` |
 
 Creating an instance needs more than `compute.instances.create`: `compute.subnetworks.use` on
 its subnetwork, `compute.disks.create` for a new boot disk and `compute.disks.use` for an
-existing disk. Attaching a disk needs `compute.disks.use` too.
+existing disk. Attaching a disk needs `compute.disks.use` too. An external address needs
+`compute.subnetworks.useExternalIp`, and a static one `compute.addresses.use` as well.
 
 Two roles of the [role catalogue](iam.md#predefined-roles) are made for instances:
 `roles/compute.instanceAdmin.v1` (everything on instances and disks, the use of subnetworks, and
@@ -61,6 +63,47 @@ gcloud compute instances create demo-vm --project=demo-project --zone=us-central
   finished booting. Until then the instance is `PROVISIONING` or `STAGING`. If the cluster
   cannot start the machine, the operation ends with the reason and the instance can be deleted.
 
+## External addresses
+
+An access configuration (`ONE_TO_ONE_NAT`, the default of `gcloud compute instances create`)
+gives the instance an address of the installation's external network, mapped to its internal
+address: what the firewall rules of its network let in reaches the instance on that address,
+and its own connections leave from it, whether or not a Cloud NAT covers its subnetwork.
+
+```sh
+# No external address.
+gcloud compute instances create demo-vm ... --no-address
+# A static address, reserved first (see networking).
+gcloud compute addresses create demo-ip --project=demo-project --region=us-central1
+gcloud compute instances create demo-vm ... --address=demo-ip
+# Given and taken away on an existing instance, running or not.
+gcloud compute instances delete-access-config demo-vm --project=demo-project --zone=us-central1-a
+gcloud compute instances add-access-config demo-vm --project=demo-project --zone=us-central1-a
+```
+
+```hcl
+resource "google_compute_address" "demo" {
+  name   = "demo-ip"
+  region = "us-central1"
+}
+
+resource "google_compute_instance" "demo" {
+  # ...
+  network_interface {
+    subnetwork = google_compute_subnetwork.demo.id
+    access_config {
+      nat_ip = google_compute_address.demo.address
+    }
+  }
+}
+```
+
+The address is reported as `natIP` once the platform holds it, which comes after the operation
+that asked for it. An **ephemeral** address (no `natIP` in the request) is held while the
+instance runs, and let go when it stops or loses its access configuration. A **static** address
+is kept by its project until it is deleted; an instance using it lists it, and the address names
+the instance in `users`. An address serves one instance at a time.
+
 ## Lifecycle
 
 ```sh
@@ -70,8 +113,8 @@ gcloud compute instances reset demo-vm --project=demo-project --zone=us-central1
 gcloud compute instances get-serial-port-output demo-vm --project=demo-project --zone=us-central1-a
 ```
 
-A stopped instance is `TERMINATED`: it keeps its disks, its address, its tags and its metadata,
-and takes nothing from the cluster but its disks. `reset` powers a running instance off and on
+A stopped instance is `TERMINATED`: it keeps its disks, its internal address, a static external
+address, its tags and its metadata, and takes nothing from the cluster but its disks. `reset` powers a running instance off and on
 again on the same disks. The serial port output is what the guest wrote to its first serial
 port since it last booted; it is empty while the instance is stopped.
 
@@ -101,8 +144,8 @@ gcloud compute instances add-tags demo-vm --project=demo-project --zone=us-centr
 ```
 
 A change of tags reaches a running instance without a restart, and so does a rule that starts
-or stops naming one of its tags. An instance reaches outside addresses when a
-[Cloud NAT](compute-networking.md) covers its subnetwork.
+or stops naming one of its tags. An instance reaches outside addresses from its external
+address, or when a [Cloud NAT](compute-networking.md) covers its subnetwork.
 
 ## Guest configuration
 
@@ -136,6 +179,7 @@ An instance has no metadata server. Three metadata keys are handed to the guest 
 | Boot and data disks | the claims of its [disks](compute-disks.md#how-it-maps-to-the-cluster); data disks are hot-pluggable volumes |
 | Interface | an interface of the virtual machine on the attachment of its subnetwork, in the security group of its network and in those of its tags |
 | Serial port | the log of the `guest-console-log` container of the pod that runs the machine |
+| External address | an `IptablesEIP` on the gateway of its network (its own when ephemeral, that of the static address otherwise) and an `IptablesFIPRule` mapping it to the internal address |
 
 The virtual machine and the Secret are named `cloud-<12 hex digits>` after the unique id of the
 instance, never after its name, and are labelled `cloudk8s.dev/project-id` and
@@ -149,12 +193,15 @@ kubectl -n cloud-<project> get virtualmachines,virtualmachineinstances
 
 ## Differences from Google Cloud
 
-- **No external address yet.** An access configuration is accepted, stored and returned without
-  `natIP`, so that the default `gcloud compute instances create` works; the instance has no
-  address outside its network. Asking for a given `natIP` answers `501`, and so do
-  `addAccessConfig` and `deleteAccessConfig`. Reach an instance from its network, and let it
-  reach outside through Cloud NAT. `gcloud compute ssh` therefore does not work from outside
-  the network.
+- **External addresses come from the installation's external network**, not from the
+  internet: an instance is reachable from wherever that network is. An ephemeral address is let
+  go when the instance stops and a new one, possibly different, is taken when it starts again.
+  `updateAccessConfig`, `setPublicPtr` and the network tier change nothing or answer `501`, and
+  an ephemeral address cannot be promoted to a static one. Where the installation has no
+  external network, an access configuration is stored and gives no address.
+- **A project holds at most 8 external addresses in use** by default (`compute.quotas.inUseAddresses`),
+  ephemeral addresses of stopped instances excluded. Past it, the operation that needs one ends
+  with the quota as its error and the instance runs without an external address.
 - **No metadata server**, hence no Google guest agent, no OS Login, no live metadata and no
   credential in the guest: `serviceAccounts` and `scheduling` are stored and returned, and
   change nothing.

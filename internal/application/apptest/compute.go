@@ -57,6 +57,13 @@ func NewDiskStore() *ComputeStore[compute.Disk] {
 	}
 }
 
+// NewAddressStore returns an empty store of static addresses.
+func NewAddressStore() *ComputeStore[compute.Address] {
+	return &ComputeStore[compute.Address]{
+		Meta: func(n *compute.Address) *compute.Meta { return &n.Meta }, Region: func(n compute.Address) string { return n.Region }, Label: "address",
+	}
+}
+
 // NewInstanceStore returns an empty store of instances.
 func NewInstanceStore() *ComputeStore[compute.Instance] {
 	return &ComputeStore[compute.Instance]{

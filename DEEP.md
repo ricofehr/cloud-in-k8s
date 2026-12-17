@@ -40,7 +40,7 @@ Status of the Google services the platform aims at:
 | Compute Engine: VPC networks, subnetworks, firewall rules, Cloud Router and Cloud NAT | implemented, optional | Kube-OVN in non-primary mode, Multus |
 | Compute Engine: images, machine types, disk types, disks | implemented, optional | CDI (Containerized Data Importer) |
 | Compute Engine: instances | implemented, optional | KubeVirt, on top of the two backends above |
-| Compute Engine: external addresses of instances | planned | Kube-OVN floating addresses |
+| Compute Engine: external addresses of instances, ephemeral and static | implemented, optional | Kube-OVN floating addresses on the external network |
 | Cloud SQL | planned | CloudNativePG |
 | Cloud Run | planned | Deployment, Service and HTTPRoute |
 | Pub/Sub | planned | NATS JetStream |
@@ -222,12 +222,17 @@ unless a rule decides otherwise. The rules of a network are compiled into Kube-O
 Creating, changing or deleting a rule requires both permissions listed: a rule is part of the
 policy of its network.
 
-### 1.7 Compute Engine: Cloud Router and Cloud NAT
+### 1.7 Compute Engine: Cloud Router, Cloud NAT and external addresses
 
 A router holds the NAT configuration of a network. A NAT gives the subnetworks it covers
 outbound access through an address the platform allocates from the cluster's external network.
-It becomes a Kube-OVN `VpcNatGateway` pod with an `IptablesEIP`, one `IptablesSnatRule` per
-covered range, and the default route of the VPC. A network has at most one NAT.
+It becomes an `IptablesEIP` and one `IptablesSnatRule` per covered range on the external gateway
+of its network. A network has at most one NAT.
+
+The external gateway belongs to the network: one Kube-OVN `VpcNatGateway` pod per network that
+needs one (a NAT, or an instance with an external address), in a ready subnetwork of the
+network, with the default route of the VPC. When some subnetworks are neither under a NAT nor
+hold an instance with an external address, VPC policy routes drop their traffic to the outside.
 
 | Method | Path | What it does | Requires |
 |---|---|---|---|
@@ -238,6 +243,23 @@ covered range, and the default route of the VPC. A network has at most one NAT.
 | `PUT` | `/compute/v1/projects/{project}/regions/{region}/routers/{router}` | Replace a router; returns an operation | compute.routers.update |
 | `DELETE` | `/compute/v1/projects/{project}/regions/{region}/routers/{router}` | Delete a router and its NAT; returns an operation | compute.routers.delete |
 | `GET` | `/compute/v1/projects/{project}/regions/{region}/routers/{router}/getRouterStatus` | Get the status of a router, with the address of its NAT | compute.routers.get |
+
+External addresses are regional and `EXTERNAL` only. A static address is reserved with
+`addresses.insert` and held as a Kube-OVN `Vip` on the external network while no instance uses
+it; an instance using it moves it to an `IptablesEIP` on the gateway of its network. An
+access configuration without `natIP` takes an ephemeral address, kept while the instance runs and
+released when it stops. Either way, an `IptablesFIPRule` maps the address to the instance.
+Internal and global addresses, the promotion of an ephemeral address and changing an access
+configuration in place are answered `UNIMPLEMENTED`.
+
+| Method | Path | What it does | Requires |
+|---|---|---|---|
+| `POST` | `/compute/v1/projects/{project}/regions/{region}/addresses` | Reserve a static external address; returns an operation | compute.addresses.create |
+| `GET` | `/compute/v1/projects/{project}/regions/{region}/addresses` | List the addresses of a region | compute.addresses.list |
+| `GET` | `/compute/v1/projects/{project}/regions/{region}/addresses/{address}` | Get an address, with the instance using it | compute.addresses.get |
+| `DELETE` | `/compute/v1/projects/{project}/regions/{region}/addresses/{address}` | Release a static address no instance uses; returns an operation | compute.addresses.delete |
+| `POST` | `/compute/v1/projects/{project}/regions/{region}/addresses/{address}/setLabels` | Replace the labels of an address; returns an operation | compute.addresses.setLabels |
+| `GET` | `/compute/v1/projects/{project}/aggregated/addresses` | List the addresses of a project per region | compute.addresses.list |
 
 ### 1.8 Compute Engine: images
 
@@ -300,7 +322,9 @@ address it keeps for life. It is started, stopped and reset; its metadata, label
 tags are replaced with the fingerprint last read; disks are attached and detached while it
 runs. Its network tags bind the firewall rules that name them. Three metadata keys, `ssh-keys`,
 `startup-script` and `user-data`, are handed to the guest by cloud-init at boot. An access
-configuration is stored and gives no external address yet. A project has a quota of instances
+configuration gives it an external address, ephemeral or static (section 1.7), mapped to its
+internal address on the gateway of its network; an installation without an external network
+stores it and gives no address. A project has a quota of instances
 and of vCPUs. Instances need both backends: with one only, these methods answer
 `UNIMPLEMENTED` and name the missing one.
 
@@ -317,6 +341,8 @@ and of vCPUs. Instances need both backends: with one only, these methods answer
 | `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/setLabels` | Replace the labels of an instance; returns an operation | compute.instances.setLabels |
 | `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/setTags` | Replace the network tags of an instance; returns an operation | compute.instances.setTags |
 | `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/attachDisk` | Attach a disk to an instance, running or not; returns an operation | compute.instances.attachDisk, compute.disks.use |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/addAccessConfig` | Give an instance an external address, ephemeral or static; returns an operation | `compute.instances.addAccessConfig`, `compute.subnetworks.useExternalIp` and `compute.addresses.use` for a static address |
+| `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/deleteAccessConfig` | Take the external address of an instance away; returns an operation | compute.instances.deleteAccessConfig |
 | `POST` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/detachDisk` | Detach a disk from an instance by its device name; returns an operation | compute.instances.detachDisk |
 | `GET` | `/compute/v1/projects/{project}/zones/{zone}/instances/{instance}/serialPort` | Read what an instance wrote to its first serial port | compute.instances.getSerialPortOutput |
 | `GET` | `/compute/v1/projects/{project}/aggregated/instances` | List the instances of a project per zone | compute.instances.list |
@@ -397,7 +423,8 @@ project (`Project` itself is cluster-scoped):
 | `IAMServiceAccount`, `IAMServiceAccountKey` | an account and its unique id; the public half of a key |
 | `IAMPolicy` | the bindings of a project, and the unique id each member was granted to (an account's, or a workforce pool's) |
 | `IAMWorkforcePool`, `IAMWorkforcePoolProvider` | cluster-scoped: a workforce pool of the organization, and an OpenID Connect provider owned by its pool; whether the installation declares them |
-| `ComputeNetwork`, `ComputeSubnetwork`, `ComputeFirewall`, `ComputeRouter` | the desired state as the API received it; status: what the backend made of it |
+| `ComputeNetwork`, `ComputeSubnetwork`, `ComputeFirewall`, `ComputeRouter` | the desired state as the API received it; status: what the backend made of it, the external gateway of a network included |
+| `ComputeAddress` | a static external address; status: the IP held, the instance using it |
 | `ComputeDisk` | size, type, source image and labels of a disk; status: the claim that holds its content |
 
 Images, machine types and disk types are not stored: they are the installation's
@@ -524,7 +551,23 @@ and gives additional interfaces through Multus. Three consequences shaped the de
   a merge patch of the fields that differ, never replaced.
 - **Next to another CNI, Kube-OVN attaches nothing by itself.** A pod gets an interface on a
   subnetwork only through the attachment it names. That holds for the NAT gateway pod too: the
-  router reconciler names the attachment of the gateway's subnetwork on the `VpcNatGateway`.
+  network reconciler names the attachment of the gateway's subnetwork on the `VpcNatGateway`.
+- **One gateway per network.** Cloud NAT and the external addresses of instances leave through
+  the same `VpcNatGateway`, owned by the network, made while it has a NAT or an instance with an
+  external address, in one of its ready subnetworks, and kept there while that subnetwork lasts.
+  The network owns the default route of the VPC and, when some subnetworks are covered by
+  neither, the policy routes that keep them in: traffic to the network itself passes, traffic
+  from an instance holding an external address passes, the rest of what is uncovered is dropped.
+  A floating IP rule translates before the shared SNAT rules, so an instance with an external
+  address leaves from it, NAT or not.
+- **Removing an external address can take the others with it.** Kube-OVN puts every
+  `IptablesEIP` of a gateway on one interface of its pod, in one subnet, and the kernel removes
+  the secondary addresses with the primary one. The network records on its gateway the addresses
+  it carries; once one of them is gone, it marks the others not ready with a new `redo` token,
+  which has Kube-OVN add them back, as it does after a gateway restart.
+- **A static address moves.** While reserved it is a `Vip` on the external network, which holds
+  the IP without a gateway; once an instance uses it, it becomes an `IptablesEIP` with that IP on
+  the gateway of the instance's network, and back again when the instance lets it go.
 - **A security group does not say which version of its rules it applied.** A firewall rule is
   reported in force only when the group reports success with a result that differs from the one
   before the write and has stayed unchanged for a few seconds.
@@ -606,7 +649,13 @@ security groups of its network.
 
 - **Quotas are checked twice.** Calls made at the same moment all pass the check of the API, so
   the reconciler gives no machine to an instance that takes its project past a quota, counting
-  those that have one and those created before it.
+  those that have one and those created before it. The same holds for external addresses in
+  use: past that quota, the instance runs without one.
+- **External addresses follow the power state.** An ephemeral address is an `IptablesEIP` owned
+  by the instance, held while it runs and let go when it stops; a static address is claimed in
+  the status of the `ComputeAddress`, the first instance to claim it has it. Either way an
+  `IptablesFIPRule` maps it to the internal address, and the instance publishes `natIP` once
+  that rule is ready.
 
 Instances are served when both backends are enabled, and then KubeVirt is required like any
 other kind of a backend. Only then does the platform hold rights on virtual machines and on
@@ -619,7 +668,8 @@ an admission policy keeps it from binding anything else, anywhere else.
 
 Projects share one controller, one API server and one external network. What one project can
 take from the others is bounded: firewall rules have size limits checked before they are stored,
-a project has quotas of networks, subnetworks, rules, routers, disks and total disk size, a disk
+a project has quotas of networks, subnetworks, rules, routers, static addresses, external
+addresses in use, disks and total disk size, a disk
 has a maximum size, `wait` spaces its looks at the
 API server and holds a bounded number of calls per caller, and a subnetwork range cannot overlap
 the ranges the cluster uses itself. Limits the API checks before writing are checked again by
@@ -656,6 +706,7 @@ internal/domain/
   resourcemanager/              projects
   compute/                      names and references, topology and quotas, ranges,
                                 firewall rules and their compilation, routers and NAT,
+                                static addresses and access configurations,
                                 the catalogue (images, machine and disk types), disks,
                                 instances and what cloud-init reads in their guest
 internal/application/
@@ -810,22 +861,27 @@ the backend) is recorded on it and ends its operation with an error; any other e
 retried.
 
 - `NetworkReconciler` creates the `Vpc`, compiles every firewall rule of the network into its
-  security groups in one pass, decides when they are in force, reports that on each rule, and
-  creates the subnetworks of an auto mode network.
+  security groups in one pass, decides when they are in force, reports that on each rule,
+  creates the subnetworks of an auto mode network, and keeps the external gateway of the network
+  and the routes of the VPC.
 - `SubnetworkReconciler` creates the attachment and the `Subnet`, which serves DHCP.
-- `RouterReconciler` creates the NAT gateway, its address and rules, and owns the routes of the
-  VPC.
+- `RouterReconciler` creates the address and the SNAT rules of a NAT on the gateway of its
+  network.
+- `AddressReconciler` holds the IP of a static address, as a `Vip` while it is reserved and as
+  an `IptablesEIP` on the gateway of its instance's network while it is in use.
 - `DiskReconciler` creates the `DataVolume` of a disk, grows its claim, and waits for the claim
   to be gone before it lets a deleted disk go.
 - `InstanceReconciler` records the instance on its disks, keeps the Secret of its guest
   configuration, creates the `VirtualMachine` and follows it and its pod: power state, address,
-  plugged volumes, security groups. It reads the Secret and the running instance of a machine
+  plugged volumes, security groups. It also takes and lets go of its external address and the
+  floating IP rule that maps it. It reads the Secret and the running instance of a machine
   from the cluster itself rather than from the cache: Secrets are not cached at all, and a
   reset must not be reported done from a read that predates it.
 - `ImageImporter` is not a reconciler but a loop the manager runs once it leads: the catalogue
   is configuration, not a resource to watch.
 
-Deletion is ordered by finalizers: a network waits for its subnetworks, routers and rules; each
+Deletion is ordered by finalizers: a network waits for its subnetworks, routers and rules, and
+removes its gateway before its VPC; each
 of them removes its backend objects before letting go. Deleting a project deletes everything in
 its namespace at once, and the finalizers sort out the order.
 

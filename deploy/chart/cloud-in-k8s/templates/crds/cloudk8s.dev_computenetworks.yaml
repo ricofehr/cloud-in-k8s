@@ -133,6 +133,22 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              gateway:
+                description: |-
+                  Gateway names the backend NAT gateway the network's Cloud NAT and external addresses go
+                  through, while the network needs one.
+                type: string
+              gatewayAddress:
+                type: string
+              gatewayReady:
+                description: GatewayReady tells that the gateway serves traffic.
+                type: boolean
+              gatewaySubnetwork:
+                description: |-
+                  GatewaySubnetwork names the ComputeSubnetwork object ("<region>.<name>") hosting the
+                  gateway, and GatewayAddress the address of the gateway in it, which the default route of
+                  the network points at.
+                type: string
               observedGeneration:
                 description: ObservedGeneration is the newest generation the controller
                   has acted on.

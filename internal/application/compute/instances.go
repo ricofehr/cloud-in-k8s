@@ -170,6 +170,7 @@ func (s *Service) InsertInstance(ctx context.Context, caller auth.Principal, ins
 	if len(existing) > 0 {
 		permissions = append(permissions, iam.PermDisksUse)
 	}
+	permissions = append(permissions, externalPermissions(instance.Interface.AccessConfigs)...)
 	if err := s.instanceAccess(ctx, caller, instance.ProjectID, instance.Zone, permissions...); err != nil {
 		return operation.Ref{}, err
 	}
@@ -209,6 +210,10 @@ func (s *Service) InsertInstance(ctx context.Context, caller auth.Principal, ins
 	if err := s.Topology.Catalog.CheckInstanceQuotas(s.Topology.EffectiveQuotas(), held, machineType); err != nil {
 		return operation.Ref{}, err
 	}
+	instance.Running = true
+	if err := s.checkExternalAccess(ctx, instance, held); err != nil {
+		return operation.Ref{}, err
+	}
 	for _, attached := range existing {
 		if err := s.attachable(ctx, instance.ProjectID, instance.Zone, attached.Disk, held); err != nil {
 			return operation.Ref{}, err
@@ -217,7 +222,7 @@ func (s *Service) InsertInstance(ctx context.Context, caller auth.Principal, ins
 	if instance.ID, err = s.NewID(); err != nil {
 		return operation.Ref{}, err
 	}
-	instance.Running, instance.ResetCount, instance.Phase, instance.NetworkIP = true, 0, "", ""
+	instance.ResetCount, instance.Phase, instance.NetworkIP, instance.ExternalIP = 0, "", "", ""
 	if boot == nil {
 		return s.createInstance(ctx, instance)
 	}
@@ -320,9 +325,79 @@ func (s *Service) setPower(ctx context.Context, caller auth.Principal, projectID
 	if instance.Running == running {
 		return operationRef(operation.VerbUpdate, KindInstance, instance.Meta, zone), nil
 	}
+	var held []domain.Instance
+	if running {
+		if held, err = s.Instances.List(ctx, projectID); err != nil {
+			return operation.Ref{}, err
+		}
+	}
 	return s.changeInstance(ctx, projectID, zone, name, func(stored *domain.Instance) error {
 		stored.Running = running
+		if running {
+			return s.checkExternalAccess(ctx, *stored, held)
+		}
 		return nil
+	})
+}
+
+// externalPermissions returns what asking for the external addresses of access
+// configurations needs beyond the call itself.
+func externalPermissions(configs []domain.AccessConfig) []string {
+	if len(configs) == 0 {
+		return nil
+	}
+	if configs[0].NatIP != "" {
+		return []string{iam.PermSubnetworksUseExternalIP, iam.PermAddressesUse}
+	}
+	return []string{iam.PermSubnetworksUseExternalIP}
+}
+
+// checkExternalAccess checks that an instance may hold the external address its access
+// configuration asks for, among the instances of its project: the static address it names
+// must be free for it, and the project must stay within its quota of addresses in use.
+func (s *Service) checkExternalAccess(ctx context.Context, instance domain.Instance, held []domain.Instance) error {
+	if !instance.HoldsExternalAddress() {
+		return nil
+	}
+	others := slices.DeleteFunc(slices.Clone(held), func(other domain.Instance) bool {
+		return other.Zone == instance.Zone && other.Name == instance.Name
+	})
+	if ip := instance.Interface.AccessConfigs[0].NatIP; ip != "" {
+		zone, _ := s.Topology.Zone(instance.Zone)
+		if err := s.staticAddress(ctx, instance.ProjectID, zone.Region, ip, others, domain.ObjectKey(instance.Zone, instance.Name)); err != nil {
+			return err
+		}
+	}
+	return domain.CheckInUseAddressQuota(s.Topology.EffectiveQuotas(), others)
+}
+
+// AddAccessConfig starts giving the interface of an instance, running or not, an access
+// configuration and the external address it asks for.
+func (s *Service) AddAccessConfig(ctx context.Context, caller auth.Principal, projectID, zone, name string, config domain.AccessConfig) (operation.Ref, error) {
+	permissions := append([]string{iam.PermInstancesAddAccessConfig}, externalPermissions([]domain.AccessConfig{config})...)
+	if err := s.instanceAccess(ctx, caller, projectID, zone, permissions...); err != nil {
+		return operation.Ref{}, err
+	}
+	held, err := s.Instances.List(ctx, projectID)
+	if err != nil {
+		return operation.Ref{}, err
+	}
+	return s.changeInstance(ctx, projectID, zone, name, func(instance *domain.Instance) error {
+		if err := instance.AddAccessConfig(config); err != nil {
+			return err
+		}
+		return s.checkExternalAccess(ctx, *instance, held)
+	})
+}
+
+// DeleteAccessConfig starts removing the access configuration of an interface, which lets go
+// of its external address.
+func (s *Service) DeleteAccessConfig(ctx context.Context, caller auth.Principal, projectID, zone, name, configName string) (operation.Ref, error) {
+	if err := s.instanceAccess(ctx, caller, projectID, zone, iam.PermInstancesDeleteAccessConfig); err != nil {
+		return operation.Ref{}, err
+	}
+	return s.changeInstance(ctx, projectID, zone, name, func(instance *domain.Instance) error {
+		return instance.DeleteAccessConfig(configName)
 	})
 }
 

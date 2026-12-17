@@ -12,7 +12,7 @@ chart: on a real cluster the kinds come with the operators.
 | `cdi.kubevirt.io_datavolumes.yaml` | the `datavolume` entry of `pkg/operator/resources/crds_generated.go` of [kubevirt/containerized-data-importer](https://github.com/kubevirt/containerized-data-importer) | `v1.67.0` |
 | `kubevirt/kubevirt.io_virtualmachines.yaml`, `kubevirt/kubevirt.io_virtualmachineinstances.yaml` | the `virtualmachine` and `virtualmachineinstance` entries of `pkg/virt-operator/resource/generate/components/validations_generated.go` of [kubevirt/kubevirt](https://github.com/kubevirt/kubevirt) | `v1.10.0` |
 
-The Kube-OVN file holds every CRD of the project; only the six the platform drives are kept, one
+The Kube-OVN file holds every CRD of the project; only the eight the platform drives are kept, one
 per file, unmodified. `v1.17.2` is also the version the `network` CI job installs, and the one the
 Go mirrors under `internal/infrastructure/kube/apis/kubeovn` were written against. To move to
 another version, replace the files from the same paths at the new tag, set the version in

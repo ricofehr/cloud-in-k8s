@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
@@ -449,14 +450,14 @@ func TestRouterReconciler(t *testing.T) {
 	plain := router("router-plain")
 	b.create(plain)
 	b.ready(plain)
-	if b.get(&kubeovn.VpcNatGateway{ObjectMeta: metav1.ObjectMeta{Name: backendName(plain)}}) {
+	if b.get(&kubeovn.VpcNatGateway{ObjectMeta: metav1.ObjectMeta{Name: backendName(network)}}) {
 		t.Error("a router without NAT needs no gateway")
 	}
 
 	natted := router("router-a", v1alpha1.RouterNAT{Name: "nat-a", AllSubnetworks: true})
 	b.create(natted)
 	b.ready(natted)
-	gateway := &kubeovn.VpcNatGateway{ObjectMeta: metav1.ObjectMeta{Name: backendName(natted)}}
+	gateway := &kubeovn.VpcNatGateway{ObjectMeta: metav1.ObjectMeta{Name: backendName(network)}}
 	address := &kubeovn.IptablesEIP{ObjectMeta: metav1.ObjectMeta{Name: backendName(natted)}}
 	if !b.get(gateway) || gateway.Spec.Vpc != vpc.Name || gateway.Spec.Subnet != first.Status.Attachment || gateway.Spec.LanIP != "10.10.0.254" ||
 		len(gateway.Spec.ExternalSubnets) != 1 || gateway.Spec.ExternalSubnets[0] != kubetest.ExternalSubnet || !gateway.Spec.NoDefaultEIP {
@@ -469,8 +470,12 @@ func TestRouterReconciler(t *testing.T) {
 	if !b.get(address) || address.Spec.NatGwDp != gateway.Name || address.Spec.ExternalSubnet != kubetest.ExternalSubnet {
 		t.Errorf("address: %+v", address.Spec)
 	}
-	if natted.Status.NATAddress != address.Status.IP || natted.Status.NATAddress == "" || natted.Status.NATSubnetwork != "sub-a" {
+	if natted.Status.NATAddress != address.Status.IP || natted.Status.NATAddress == "" {
 		t.Errorf("published NAT state: %+v", natted.Status)
+	}
+	if !b.get(network) || network.Status.Gateway != gateway.Name || network.Status.GatewaySubnetwork != first.Name ||
+		network.Status.GatewayAddress != "10.10.0.254" || !network.Status.GatewayReady {
+		t.Errorf("published gateway of the network: %+v", network.Status)
 	}
 	rules := func() []kubeovn.IptablesSnatRule {
 		list := &kubeovn.IptablesSnatRuleList{}
@@ -495,11 +500,14 @@ func TestRouterReconciler(t *testing.T) {
 	})
 
 	t.Run("listed subnetworks only", func(t *testing.T) {
-		if !b.get(natted) {
-			t.Fatal("router vanished")
-		}
-		natted.Spec.NATs = []v1alpha1.RouterNAT{{Name: "nat-a", Subnetworks: []string{"sub-a"}}}
-		if err := b.env.Client.Update(ctx, natted); err != nil {
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if !b.get(natted) {
+				t.Fatal("router vanished")
+			}
+			natted.Spec.NATs = []v1alpha1.RouterNAT{{Name: "nat-a", Subnetworks: []string{"sub-a"}}}
+			return b.env.Client.Update(ctx, natted)
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
 		b.ready(natted)
@@ -526,8 +534,8 @@ func TestRouterReconciler(t *testing.T) {
 		if message := b.failed(rival, v1alpha1.ReasonBackendFailed); !strings.Contains(message, "router-a") {
 			t.Errorf("failure message: %s", message)
 		}
-		if b.get(&kubeovn.VpcNatGateway{ObjectMeta: metav1.ObjectMeta{Name: backendName(rival)}}) {
-			t.Error("the second NAT must get no gateway")
+		if b.get(&kubeovn.IptablesEIP{ObjectMeta: metav1.ObjectMeta{Name: backendName(rival)}}) {
+			t.Error("the second NAT must get no address")
 		}
 		if !b.get(vpc) || len(vpc.Spec.StaticRoutes) != 1 || vpc.Spec.StaticRoutes[0].NextHopIP != "10.10.0.254" {
 			t.Errorf("the route of the first NAT must stand: %+v", vpc.Spec.StaticRoutes)
@@ -568,6 +576,35 @@ func TestRouterReconciler(t *testing.T) {
 		}
 	})
 
+	t.Run("a gateway the router made before networks owned theirs", func(t *testing.T) {
+		// The previous version gave each NAT a gateway of its own, with the address on it.
+		legacy := &kubeovn.VpcNatGateway{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "cloud-legacy-gw",
+				Labels: map[string]string{
+					ownerUID: string(natted.UID), "cloudk8s.dev/owner-kind": "ComputeRouter", v1alpha1.ProjectIDLabel: netProject,
+				},
+				Annotations: map[string]string{"cloudk8s.dev/owner-namespace": netNamespace, "cloudk8s.dev/owner-name": natted.Name},
+			},
+			Spec: kubeovn.VpcNatGatewaySpec{Vpc: vpc.Name, Subnet: first.Status.Attachment, LanIP: "10.10.0.253", NoDefaultEIP: true},
+		}
+		if err := b.env.Client.Create(ctx, legacy); err != nil {
+			t.Fatal(err)
+		}
+		if !b.get(address) {
+			t.Fatal("NAT address missing")
+		}
+		address.Spec.NatGwDp = legacy.Name
+		if err := b.env.Client.Update(ctx, address); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "the router's own gateway to go and the address to come back on the network's", func() bool {
+			return b.gone(legacy) && b.get(address) && address.Spec.NatGwDp == gateway.Name && address.Status.Ready &&
+				b.get(natted) && natted.Status.NATAddress == address.Status.IP && len(rules()) == 1
+		})
+		b.ready(natted)
+	})
+
 	t.Run("removing the NAT removes the gateway and the route", func(t *testing.T) {
 		if !b.get(natted) {
 			t.Fatal("router vanished")
@@ -580,7 +617,7 @@ func TestRouterReconciler(t *testing.T) {
 		eventually(t, "the NAT objects and the default route to go", func() bool {
 			return b.gone(gateway) && b.gone(address) && len(rules()) == 0 && b.get(vpc) && len(vpc.Spec.StaticRoutes) == 0 &&
 				len(vpc.Spec.PolicyRoutes) == 0 &&
-				b.get(natted) && natted.Status.NATAddress == "" && natted.Status.NATSubnetwork == ""
+				b.get(natted) && natted.Status.NATAddress == "" && b.get(network) && network.Status.Gateway == "" && network.Status.GatewaySubnetwork == ""
 		})
 	})
 
@@ -588,12 +625,15 @@ func TestRouterReconciler(t *testing.T) {
 		doomed := router("router-b", v1alpha1.RouterNAT{Name: "nat-b", AllSubnetworks: true})
 		b.create(doomed)
 		b.ready(doomed)
-		doomedGateway := &kubeovn.VpcNatGateway{ObjectMeta: metav1.ObjectMeta{Name: backendName(doomed)}}
+		doomedAddress := &kubeovn.IptablesEIP{ObjectMeta: metav1.ObjectMeta{Name: backendName(doomed)}}
+		if !b.get(doomedAddress) || !b.get(gateway) {
+			t.Fatal("the NAT got no address or the network no gateway")
+		}
 		if err := b.env.Client.Delete(ctx, doomed); err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, "the router, its gateway and the route to go", func() bool {
-			return b.gone(doomed) && b.gone(doomedGateway) && b.get(vpc) && len(vpc.Spec.StaticRoutes) == 0
+		eventually(t, "the router, its address, the gateway and the route to go", func() bool {
+			return b.gone(doomed) && b.gone(doomedAddress) && b.gone(gateway) && b.get(vpc) && len(vpc.Spec.StaticRoutes) == 0
 		})
 	})
 
@@ -618,14 +658,14 @@ func TestNATWithoutExternalNetwork(t *testing.T) {
 	topology := kubetest.Topology(true)
 	topology.ExternalSubnet = ""
 	b := startBackend(t, topology)
-	b.network("net-a", false)
+	network := b.network("net-a", false)
 	b.ready(b.subnetwork("sub-a", "net-a", "10.10.0.0/24"))
 	natted := router("router-a", v1alpha1.RouterNAT{Name: "nat-a", AllSubnetworks: true})
 	b.create(natted)
 	if message := b.failed(natted, v1alpha1.ReasonBackendFailed); !strings.Contains(message, "no external network") {
 		t.Errorf("failure message: %s", message)
 	}
-	if b.get(&kubeovn.VpcNatGateway{ObjectMeta: metav1.ObjectMeta{Name: backendName(natted)}}) {
+	if b.get(&kubeovn.VpcNatGateway{ObjectMeta: metav1.ObjectMeta{Name: backendName(network)}}) {
 		t.Error("no gateway may be created without an external network")
 	}
 }

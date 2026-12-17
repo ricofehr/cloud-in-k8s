@@ -1,5 +1,5 @@
 // Package compute holds the Compute Engine use cases: locations, VPC networks, subnetworks,
-// firewall rules, routers, disks, instances, the catalogues of images, machine types and disk
+// firewall rules, routers, static addresses, disks, instances, the catalogues of images, machine types and disk
 // types, and the operations that track changes.
 package compute
 
@@ -50,6 +50,7 @@ type Service struct {
 	Routers     Store[domain.Router]
 	Disks       Store[domain.Disk]
 	Instances   Store[domain.Instance]
+	Addresses   Store[domain.Address]
 	// Images reports the state of the import of the catalogue's images.
 	Images ImageStatus
 	// Serial reads the serial port of instances.
@@ -178,6 +179,8 @@ var operationTargets = map[string]operationTarget{
 		metaOf(func(s *Service) Store[domain.Disk] { return s.Disks }, func(n domain.Disk) domain.Meta { return n.Meta })},
 	KindInstance: {domain.Instances, iam.PermInstancesGet,
 		metaOf(func(s *Service) Store[domain.Instance] { return s.Instances }, func(n domain.Instance) domain.Meta { return n.Meta })},
+	KindAddress: {domain.Addresses, iam.PermAddressesGet,
+		metaOf(func(s *Service) Store[domain.Address] { return s.Addresses }, func(n domain.Address) domain.Meta { return n.Meta })},
 }
 
 // CollectionOf returns the collection of the resources an operation of the given kind targets.

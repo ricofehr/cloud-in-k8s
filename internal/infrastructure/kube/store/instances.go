@@ -24,7 +24,7 @@ func writeInstance(instance domain.Instance, object *v1alpha1.ComputeInstance) {
 	}
 	for _, config := range instance.Interface.AccessConfigs {
 		spec.NetworkInterface.AccessConfigs = append(spec.NetworkInterface.AccessConfigs, v1alpha1.InstanceAccessConfig{
-			Name: config.Name, Type: config.Type, NetworkTier: config.NetworkTier,
+			Name: config.Name, Type: config.Type, NetworkTier: config.NetworkTier, NatIP: config.NatIP,
 		})
 	}
 	for _, disk := range instance.Disks {
@@ -47,7 +47,7 @@ func InstanceFromObject(object *v1alpha1.ComputeInstance) domain.Instance {
 		ServiceAccounts: spec.ServiceAccounts, Scheduling: spec.Scheduling,
 		Running: spec.Running, ResetCount: spec.ResetCount,
 		Interface: domain.NetworkInterface{Network: spec.NetworkInterface.Network, Subnetwork: spec.NetworkInterface.Subnetwork},
-		Phase:     object.Status.Phase, NetworkIP: object.Status.NetworkIP,
+		Phase:     object.Status.Phase, NetworkIP: object.Status.NetworkIP, ExternalIP: object.Status.ExternalIP,
 	}
 	// The address was validated before it was stored; one that does not parse stays unset.
 	if requested, err := netip.ParseAddr(spec.NetworkInterface.NetworkIP); err == nil {
@@ -55,7 +55,7 @@ func InstanceFromObject(object *v1alpha1.ComputeInstance) domain.Instance {
 	}
 	for _, config := range spec.NetworkInterface.AccessConfigs {
 		instance.Interface.AccessConfigs = append(instance.Interface.AccessConfigs, domain.AccessConfig{
-			Name: config.Name, Type: config.Type, NetworkTier: config.NetworkTier,
+			Name: config.Name, Type: config.Type, NetworkTier: config.NetworkTier, NatIP: config.NatIP,
 		})
 	}
 	for _, disk := range spec.Disks {

@@ -95,7 +95,7 @@ func TestChartConfigurationIsReadable(t *testing.T) {
 		catalog.EffectiveMaxDiskSizeGB() != 100 || quotas.Disks != 100 || quotas.DiskSizeGB != 500 {
 		t.Errorf("catalogue read from the chart: %+v, quotas %+v", catalog, quotas)
 	}
-	if quotas.Instances != 20 || quotas.CPUs != 24 || len(topology.DNSServers) != 2 || topology.DNSServers[0].String() != "1.1.1.1" {
+	if quotas.Instances != 20 || quotas.CPUs != 24 || quotas.StaticAddresses != 8 || quotas.InUseAddresses != 8 || len(topology.DNSServers) != 2 || topology.DNSServers[0].String() != "1.1.1.1" {
 		t.Errorf("instance configuration read from the chart: quotas %+v, DNS servers %v", quotas, topology.DNSServers)
 	}
 	if members := catalog.Family("debian-cloud", "debian-12"); len(members) != 1 || members[0].SizeGB != 3 || !strings.HasPrefix(members[0].Checksum, "sha512:") {
@@ -121,11 +121,13 @@ func TestComputeWithoutNetworkBackend(t *testing.T) {
 		t.Errorf("zone: %d %v", zone.status, zone.body)
 	}
 	for name, attempt := range map[string]response{
-		"insert a network": p.call(admin, http.MethodPost, projectAPI+"/global/networks", map[string]any{"name": "net-a"}),
-		"list networks":    p.call(admin, http.MethodGet, projectAPI+"/global/networks", nil),
-		"list subnetworks": p.call(admin, http.MethodGet, projectAPI+"/regions/"+kubetest.Region+"/subnetworks", nil),
-		"list firewalls":   p.call(admin, http.MethodGet, projectAPI+"/global/firewalls", nil),
-		"list routers":     p.call(admin, http.MethodGet, projectAPI+"/regions/"+kubetest.Region+"/routers", nil),
+		"insert a network":   p.call(admin, http.MethodPost, projectAPI+"/global/networks", map[string]any{"name": "net-a"}),
+		"list networks":      p.call(admin, http.MethodGet, projectAPI+"/global/networks", nil),
+		"list subnetworks":   p.call(admin, http.MethodGet, projectAPI+"/regions/"+kubetest.Region+"/subnetworks", nil),
+		"list firewalls":     p.call(admin, http.MethodGet, projectAPI+"/global/firewalls", nil),
+		"list routers":       p.call(admin, http.MethodGet, projectAPI+"/regions/"+kubetest.Region+"/routers", nil),
+		"list addresses":     p.call(admin, http.MethodGet, projectAPI+"/regions/"+kubetest.Region+"/addresses", nil),
+		"reserve an address": p.call(admin, http.MethodPost, projectAPI+"/regions/"+kubetest.Region+"/addresses", map[string]any{"name": "ip-1"}),
 	} {
 		p.want(name, attempt, http.StatusNotImplemented, "UNIMPLEMENTED")
 		detail, _ := attempt.body["error"].(map[string]any)
@@ -383,6 +385,13 @@ func TestComputeNetworking(t *testing.T) {
 	if len(natStatus) != 1 || natStatus[0].(map[string]any)["autoAllocatedNatIps"] == nil {
 		t.Errorf("the status of the router must report the address of its NAT: %v", status.body)
 	}
+
+	p.finished(admin, p.call(admin, http.MethodPost, regionAPI+"/addresses", map[string]any{"name": "ip-a"}))
+	address := p.call(admin, http.MethodGet, regionAPI+"/addresses/ip-a", nil)
+	if address.body["status"] != "RESERVED" || address.body["address"] == nil {
+		t.Errorf("a static address must hold an IP of the external network once reserved: %v", address.body)
+	}
+	p.finished(admin, p.call(admin, http.MethodDelete, regionAPI+"/addresses/ip-a", nil))
 
 	inUse := p.call(admin, http.MethodDelete, projectAPI+"/global/networks/net-a", nil)
 	p.want("network in use", inUse, http.StatusBadRequest, "FAILED_PRECONDITION")

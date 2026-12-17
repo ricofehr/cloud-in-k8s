@@ -1,12 +1,13 @@
 # Compute Engine: networking
 
 The gateway serves a subset of the Google **Compute Engine v1** REST API under `/compute/`:
-regions and zones, VPC networks, subnetworks, firewall rules, and Cloud Routers with Cloud NAT.
+regions and zones, VPC networks, subnetworks, firewall rules, Cloud Routers with Cloud NAT, and
+static external addresses.
 Images, machine types and disks are described in [compute-disks.md](compute-disks.md), and
 instances in [compute-instances.md](compute-instances.md).
 
-Regions and zones are served by every installation. Networks, subnetworks, firewall rules and
-routers need the **network backend** (Kube-OVN and Multus, see [install.md](../install.md));
+Regions and zones are served by every installation. Networks, subnetworks, firewall rules,
+routers and addresses need the **network backend** (Kube-OVN and Multus, see [install.md](../install.md));
 without it those calls answer `501 UNIMPLEMENTED`.
 
 ## Client configuration
@@ -22,7 +23,8 @@ provider "google" {
 ```
 
 Supported Terraform resources: `google_compute_network`, `google_compute_subnetwork`,
-`google_compute_firewall`, `google_compute_router`, `google_compute_router_nat`.
+`google_compute_firewall`, `google_compute_router`, `google_compute_router_nat`,
+`google_compute_address`.
 
 ## Supported methods
 
@@ -38,6 +40,7 @@ permission.
 | Subnetworks | `insert`, `list`, `get`, `delete`, `aggregatedList` | `/regions/{region}/subnetworks`, `/aggregated/subnetworks` |
 | Firewall rules | `insert`, `list`, `get`, `patch`, `update`, `delete` | `/global/firewalls` |
 | Routers | `insert`, `list`, `get`, `patch`, `update`, `delete`, `getRouterStatus` | `/regions/{region}/routers` |
+| Addresses | `insert`, `list`, `get`, `delete`, `setLabels`, `aggregatedList` | `/regions/{region}/addresses`, `/aggregated/addresses` |
 | Operations | `get`, `wait` | `/global/operations`, `/regions/{region}/operations` |
 
 Creating, changing or deleting a firewall rule also needs `compute.networks.updatePolicy`. An
@@ -53,7 +56,9 @@ The roles `roles/compute.networkAdmin`, `roles/compute.securityAdmin` and
 | Network | a Kube-OVN `Vpc`, and the `SecurityGroup`s that carry its firewall rules |
 | Subnetwork | a Kube-OVN `Subnet` in that VPC, serving DHCP, and a `NetworkAttachmentDefinition` in the project namespace |
 | Firewall rule | rules inside the security groups of its network |
-| Router with a NAT | a `VpcNatGateway` pod, an `IptablesEIP`, one `IptablesSnatRule` per covered range, and the default route of the VPC |
+| External gateway of a network | a `VpcNatGateway` pod in one of its subnetworks, and the default route of the VPC; made while the network has a NAT or an instance with an external address |
+| Router with a NAT | an `IptablesEIP` and one `IptablesSnatRule` per covered range, on the gateway of its network |
+| Static address | a Kube-OVN `Vip` on the external network while it is reserved; the `IptablesEIP` of the instance using it, on the gateway of that instance's network, while it is in use |
 
 Backend objects are named `cloud-<12 hex digits>` after the unique id of the resource they were
 made for, never after its name, and are labelled `cloudk8s.dev/project-id` and
@@ -119,8 +124,8 @@ needs none of it, Kube-OVN configures its interface directly; a virtual machine 
 - No VPC peering, Shared VPC or cross-project references, routes, VPN or Interconnect.
 - Deletion is refused, with reason `resourceInUseByAnotherResource`, while something depends on
   the resource: a network that still has firewall rules, routers or subnetworks (those an auto
-  mode network made for itself go with it); a subnetwork that hosts a NAT gateway, is named by a
-  NAT, or has addresses in use.
+  mode network made for itself go with it); a subnetwork that hosts the external gateway of its
+  network, is named by a NAT, or has addresses in use; a static address an instance uses.
 
 **Firewall rules**
 
@@ -151,14 +156,34 @@ needs none of it, Kube-OVN configures its interface directly; a virtual machine 
   `501`.
 - On an installation without an external network, the operation that adds a NAT ends with a
   `FAILED_PRECONDITION` error.
+- The NAT and the external addresses of a network's instances share one gateway pod, in one
+  subnetwork of the network. Connections of an instance holding an external address leave from
+  that address, not from the NAT's.
+
+**Addresses**
+
+```sh
+gcloud compute addresses create demo-ip --project=demo-project --region=us-central1
+gcloud compute addresses describe demo-ip --project=demo-project --region=us-central1 --format='value(address)'
+```
+
+- **Regional and `EXTERNAL` only.** The IP is taken from the installation's external network,
+  `RESERVING` until then and `RESERVED` after; `IN_USE` while an [instance](compute-instances.md#external-addresses)
+  uses it. Internal and global addresses, choosing the IP, promoting an ephemeral address,
+  address ranges, purposes, IPv6 and `move` answer `501`.
+- The network tier is stored and returned; it changes nothing.
+- Deleting an address in use is refused with reason `resourceInUseByAnotherResource`.
+- Without an external network, or when it has no free IP left, the operation that reserves the
+  address ends with a `FAILED_PRECONDITION` error naming it.
 
 **Quotas**
 
-- A project holds at most 15 networks, 100 subnetworks, 200 firewall rules and 10 routers,
-  unless the installation sets other values (`compute.quotas`). Past a quota the API answers
-  `429` with reason `quotaExceeded`. Every network is a router in the cluster's shared network
-  and every NAT takes an address from its external network: quotas keep one project from
-  taking them all.
+- A project holds at most 15 networks, 100 subnetworks, 200 firewall rules, 10 routers and 8
+  static addresses, and its instances hold at most 8 external addresses at a time, unless the
+  installation sets other values (`compute.quotas`). Past a quota the API answers `429` with
+  reason `quotaExceeded`. Every network is a router in the cluster's shared network, and every
+  NAT, gateway and external address takes an address from its external network: quotas keep one
+  project from taking them all.
 
 **API conventions**
 

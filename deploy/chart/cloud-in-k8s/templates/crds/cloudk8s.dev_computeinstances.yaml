@@ -129,10 +129,13 @@ spec:
                 properties:
                   accessConfigs:
                     items:
-                      description: InstanceAccessConfig asks for an external address;
-                        it is stored and not yet served.
+                      description: InstanceAccessConfig asks for an external address.
                       properties:
                         name:
+                          type: string
+                        natIP:
+                          description: NatIP is the IP of the static address the instance
+                            uses; empty for an ephemeral address.
                           type: string
                         networkTier:
                           type: string
@@ -266,6 +269,10 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              externalIP:
+                description: ExternalIP is the external address the instance holds,
+                  empty while it holds none.
+                type: string
               networkIP:
                 description: NetworkIP is the internal address of the instance, kept
                   for its whole life.

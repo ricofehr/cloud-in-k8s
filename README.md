@@ -6,10 +6,10 @@ unmodified; behind the API, resources become Kubernetes objects.
 
 **Status: foundation, networking, disks, instances and workforce identity federation.**
 Projects, IAM, authentication of service accounts and of people federated from an OpenID Connect
-identity provider, VPC networks, firewall rules, Cloud NAT, public images, persistent disks and
-virtual machine instances are implemented. Browser sign-in for people
-(`gcloud auth login --login-config`) is next. External addresses for instances, Cloud SQL, Cloud Run, Pub/Sub, load
-balancers and Certificate Manager are on the [roadmap](#roadmap).
+identity provider, VPC networks, firewall rules, Cloud NAT, external addresses, public images,
+persistent disks and virtual machine instances are implemented. Browser sign-in for people
+(`gcloud auth login --login-config`) is next. Cloud SQL, Cloud Run, Pub/Sub, load balancers and
+Certificate Manager are on the [roadmap](#roadmap).
 
 Not affiliated with or endorsed by Google. Google Cloud, GCP and Compute Engine are trademarks
 of Google LLC; they are named here only to say which API the platform is compatible with.
@@ -224,6 +224,16 @@ gcloud compute routers nats update demo-nat --project=demo-project --region=us-c
 gcloud compute routers get-status demo-router --project=demo-project --region=us-central1
 ```
 
+### Static external addresses (Compute Engine)
+
+Addresses come from the installation's external network, the one Cloud NAT uses.
+
+```sh
+gcloud compute addresses create demo-ip --project=demo-project --region=us-central1
+gcloud compute addresses describe demo-ip --project=demo-project --region=us-central1 --format='value(address,status)'
+gcloud compute addresses list --project=demo-project
+```
+
 ### Images, machine types and disks (Compute Engine)
 
 These need the compute backend (`computeBackend.enabled=true` and CDI on the cluster, see
@@ -272,14 +282,20 @@ gcloud compute instances add-metadata demo-vm --project=demo-project --zone=us-c
 gcloud compute instances attach-disk demo-vm --project=demo-project --zone=us-central1-a --disk=demo-data
 gcloud compute instances detach-disk demo-vm --project=demo-project --zone=us-central1-a --disk=demo-data
 
-# A stopped instance keeps its disks and its address.
+# A stopped instance keeps its disks and its internal address; an ephemeral external one is
+# let go, and another taken at the next start.
 gcloud compute instances stop demo-vm --project=demo-project --zone=us-central1-a
 gcloud compute instances start demo-vm --project=demo-project --zone=us-central1-a
 gcloud compute instances reset demo-vm --project=demo-project --zone=us-central1-a
+
+# The external address: ephemeral by default, static instead, or none with --no-address.
+gcloud compute instances delete-access-config demo-vm --project=demo-project --zone=us-central1-a
+gcloud compute instances add-access-config demo-vm --project=demo-project --zone=us-central1-a \
+  --address="$(gcloud compute addresses describe demo-ip --project=demo-project --region=us-central1 --format='value(address)')"
 ```
 
-An instance has an internal address only for now: it is reached from its network, and reaches
-outside through Cloud NAT. See [docs/services/compute-instances.md](docs/services/compute-instances.md).
+What the firewall rules of its network let in reaches an instance on its external address, and
+its connections leave from it. See [docs/services/compute-instances.md](docs/services/compute-instances.md).
 
 ### Clean up
 
@@ -290,6 +306,7 @@ Resources are deleted before what they depend on. A command may name several res
 # Deleting an instance deletes the boot disk created with it.
 gcloud compute instances delete demo-vm --project=demo-project --zone=us-central1-a
 gcloud compute disks delete demo-data demo-boot --project=demo-project --zone=us-central1-a
+gcloud compute addresses delete demo-ip --project=demo-project --region=us-central1
 gcloud compute routers nats delete demo-nat --project=demo-project --region=us-central1 --router=demo-router
 gcloud compute routers delete demo-router --project=demo-project --region=us-central1
 gcloud compute firewall-rules delete allow-ssh deny-web --project=demo-project
@@ -382,7 +399,16 @@ resource "google_compute_instance" "vm" {
 
   network_interface {
     subnetwork = google_compute_subnetwork.main.id
+
+    access_config {
+      nat_ip = google_compute_address.vm.address
+    }
   }
+}
+
+resource "google_compute_address" "vm" {
+  name   = "tf-vm-ip"
+  region = "us-central1"
 }
 ```
 
@@ -456,7 +482,6 @@ Start a task with `/new-task <what you want>` (Claude Code) or by asking the age
 
 | Service | Backing |
 |---|---|
-| External addresses for instances | Kube-OVN floating addresses on the external network Cloud NAT already uses |
 | Cloud SQL | CloudNativePG, PostgreSQL only |
 | Cloud Run | Deployment, Service and HTTPRoute |
 | Pub/Sub | NATS JetStream |

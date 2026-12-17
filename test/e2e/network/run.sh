@@ -212,6 +212,11 @@ check_nat() {
   [[ "${seen%%:*}" == "${nat_address}" ]] ||
     fail "connections leave from ${seen%%:*}, the router reports ${nat_address}"
   echo "source:  connections leave from the address the router reports, ${nat_address}"
+  local gateway
+  gateway="$(status_of computenetwork e2e-net-a gateway)"
+  if [[ -z "${gateway}" ]] || ! kubectl get vpc-nat-gateways.kubeovn.io "${gateway}" >/dev/null; then
+    fail "the network does not name the gateway its NAT goes through"
+  fi
   if [[ -n "${OUTSIDE_CONNECT}" ]]; then
     local outside_connect
     read -r -a outside_connect <<<"${OUTSIDE_CONNECT}"
@@ -239,6 +244,14 @@ check_nat() {
   step "Cloud NAT: removed"
   gcloud compute routers nats delete e2e-nat --project="${PROJECT}" --region="${REGION}" --router=e2e-router
   expect_closed "without its NAT the network reaches no outside address" client-a "${outside}"
+  local attempt
+  for ((attempt = 0; attempt < SETTLE_ATTEMPTS; attempt++)); do
+    [[ -n "$(status_of computenetwork e2e-net-a gateway)" ]] || break
+    sleep 2
+  done
+  [[ -z "$(status_of computenetwork e2e-net-a gateway)" ]] ||
+    fail "a network with neither NAT nor external address kept its gateway"
+  echo "removed: the gateway of a network with neither NAT nor external address"
   gcloud compute routers delete e2e-router --project="${PROJECT}" --region="${REGION}"
 }
 
@@ -352,7 +365,7 @@ main() {
   gcloud projects delete "${PROJECT}"
   local attempt remaining
   for ((attempt = 0; attempt < 60; attempt++)); do
-    remaining="$(kubectl get vpcs.kubeovn.io,subnets.kubeovn.io,security-groups.kubeovn.io,vpc-nat-gateways.kubeovn.io,iptables-eips.kubeovn.io,iptables-snat-rules.kubeovn.io,network-attachment-definitions.k8s.cni.cncf.io \
+    remaining="$(kubectl get vpcs.kubeovn.io,subnets.kubeovn.io,security-groups.kubeovn.io,vpc-nat-gateways.kubeovn.io,iptables-eips.kubeovn.io,iptables-snat-rules.kubeovn.io,iptables-fip-rules.kubeovn.io,vips.kubeovn.io,network-attachment-definitions.k8s.cni.cncf.io \
       --all-namespaces --selector "cloudk8s.dev/project-id=${PROJECT}" --output name)"
     if [[ -z "${remaining}" ]] && ! kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1; then
       echo
