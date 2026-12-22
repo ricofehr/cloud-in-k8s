@@ -20,6 +20,15 @@ updates:
       gomod-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    # A Kubernetes minor (k8s.io v0.N) only builds with the controller-runtime
+    # release made for it: k8s.io 0.38 broke controller-runtime 0.25's fake
+    # client. Those modules move together, by hand, when controller-runtime
+    # supports the new minor. Their patch releases still come in the group.
+    ignore:
+      - dependency-name: "k8s.io/*"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "sigs.k8s.io/controller-runtime"
+        update-types: ["version-update:semver-minor"]
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
