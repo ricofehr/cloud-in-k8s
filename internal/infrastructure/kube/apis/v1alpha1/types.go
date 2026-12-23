@@ -19,6 +19,11 @@ type ProjectSpec struct {
 	// pool of that person.
 	// +optional
 	CreatorUniqueID string `json:"creatorUniqueId,omitempty"`
+	// Parent is "organizations/<id>" or "folders/<id>"; a project without one sits directly
+	// under the organization.
+	// +kubebuilder:validation:Pattern=`^(organizations|folders)/[0-9]{1,19}$`
+	// +optional
+	Parent string `json:"parent,omitempty"`
 }
 
 // ProjectStatus is the observed state of a project.

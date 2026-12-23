@@ -38,7 +38,7 @@ func newFixture(t *testing.T) *fixture {
 	policy.Bindings = append(policy.Bindings, domain.Binding{Role: "roles/iam.workforcePoolViewer", Members: []string{viewer.Member()}})
 	policy.MemberIDs[viewer.Member()] = viewer.UniqueID
 	memory.SetAdminPolicy(policy)
-	authorizer := &iam.Authorizer{Policies: memory.Policies}
+	authorizer := &iam.Authorizer{Policies: memory.Policies, Hierarchy: memory.Hierarchy}
 	return &fixture{t: t, memory: memory, handler: &iamv1.Handler{
 		IAM: &iam.Service{Policies: memory.Policies, Pools: memory.Pools, Authorizer: authorizer},
 		Workforce: &iam.Workforce{

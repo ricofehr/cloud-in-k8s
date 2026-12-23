@@ -360,3 +360,40 @@ if ! grep --quiet -- '--config=/etc/cloud-in-k8s/config.json' <<<"${job}" || ! g
   exit 1
 fi
 echo "chart validation: the bootstrap reads the declared pools and administrators"
+
+# The organization's display name reaches the configuration file, and an unknown key under
+# organization is still refused (checked above with organization.Id).
+named="$(helm template check "${chart}" --namespace cloud-in-k8s --set gateway.externalURL=https://cloud.example.test \
+  --set organization.displayName="Example Corp" --show-only templates/config.yaml)"
+if [[ "${named}" != *'\"organization\":{\"displayName\":\"Example Corp\",\"id\":\"0\"}'* ]]; then
+  echo "chart validation: the organization's display name does not reach the configuration file:" >&2
+  echo "${named}" >&2
+  exit 1
+fi
+echo "chart validation: the organization's display name reaches the configuration file"
+
+# The gateway keeps the cluster-scoped folders, the folder policies of the platform namespace,
+# and the lease that serializes changes to the hierarchy, in that namespace only.
+gateway_cluster_role="$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-gateway$/,/^---$/p')"
+gateway_role="$(sed -n '/^kind: Role$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-gateway$/,/^---$/p')"
+expect_grant() {
+  local what="$1" role="$2" resources="$3" verbs="$4" granted
+  granted="$(grep --after-context=1 --fixed-strings "resources: ${resources}" <<<"${role}" || true)"
+  if ! grep --quiet --fixed-strings "verbs: ${verbs}" <<<"${granted}"; then
+    echo "chart validation: ${what}: expected ${resources} with ${verbs}" >&2
+    exit 1
+  fi
+}
+expect_grant "the gateway keeps folders" "${gateway_cluster_role}" '["folders"]' '["get", "list", "create", "update", "delete"]'
+expect_grant "the gateway keeps folder policies" "${gateway_role}" '["iampolicies"]' '["list", "create", "delete"]'
+expect_grant "the gateway creates the hierarchy lease" "${gateway_role}" '["leases"]' '["create"]'
+hierarchy_lease="$(grep --after-context=1 --fixed-strings 'resourceNames: ["hierarchy"]' <<<"${gateway_role}" || true)"
+if ! grep --quiet --fixed-strings 'verbs: ["get", "update", "delete"]' <<<"${hierarchy_lease}"; then
+  echo "chart validation: the gateway must hold the hierarchy lease, and only it, by name" >&2
+  exit 1
+fi
+if grep --quiet '"leases"' <<<"${gateway_cluster_role}"; then
+  echo "chart validation: the gateway holds leases outside the platform namespace" >&2
+  exit 1
+fi
+echo "chart validation: the gateway keeps folders, their policies and the hierarchy lease"

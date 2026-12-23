@@ -304,14 +304,16 @@ func (s *Service) SetPolicy(ctx context.Context, caller auth.Principal, projectI
 	return s.Policies.Set(ctx, projectID, policy)
 }
 
-// SetFederatedAdministrators makes the federated members of the platform-wide administrator
-// policy exactly the given ones, each bound to the AdministratorRoles and pinned to its pool,
-// and leaves its other members as they are. A member whose pool is not declared when it is read
-// is left out, neither bound nor pinned: the policy is written with the others, and the error
+// SetFederatedAdministrators binds the administrator service account, pinned to its unique id,
+// and the declared federated members, each pinned to its pool, to the AdministratorRoles in the
+// organization policy, and takes those roles away from the members it declared the previous
+// time and no longer declares. Every other binding is left as it is, those made through the API
+// included, and a member that keeps one keeps its pin. A member whose pool is not declared when it is read is
+// left out, neither bound nor pinned: the policy is written with the others, and the error
 // names each member left out. It has no permission check: it serves the platform bootstrap,
 // which declares the administrators of the installation.
-func (s *Service) SetFederatedAdministrators(ctx context.Context, members []string) (domain.Policy, error) {
-	current, err := s.Policies.GetAdmin(ctx)
+func (s *Service) SetFederatedAdministrators(ctx context.Context, admin domain.Identity, members []string) (domain.Policy, error) {
+	current, err := s.Policies.GetDeclared(ctx)
 	if err != nil {
 		return domain.Policy{}, err
 	}
@@ -321,18 +323,16 @@ func (s *Service) SetFederatedAdministrators(ctx context.Context, members []stri
 				"administrator %q is not a principal:// or principalSet:// workforce member", member)
 		}
 	}
+	previous := current.Declared
+	if !current.Recorded {
+		previous = federatedAdministrators(current.Policy)
+	}
 	// Declared administrators follow their declared pools: each is pinned to its pool as it
 	// exists now, even one created again since the last run, and only to a pool that is declared
 	// when it is read. Only the bootstrap creates a declared pool, and the API deletes no
 	// declared pool and deletes any pool only by the UID it read, so the UID pinned here is that
 	// of a pool the installation created. Other members keep their pin.
-	held := domain.Policy{MemberIDs: map[string]string{}}
-	for member, uniqueID := range current.MemberIDs {
-		if !isFederatedMember(member) {
-			held.MemberIDs[member] = uniqueID
-		}
-	}
-	granted, leftOut := make([]string, 0, len(members)), []error(nil)
+	granted, leftOut, held := []string{admin.Member()}, []error(nil), map[string]string{admin.Member(): admin.UniqueID}
 	for _, member := range members {
 		poolUID, refusal, err := s.pinDeclared(ctx, member)
 		switch {
@@ -341,42 +341,67 @@ func (s *Service) SetFederatedAdministrators(ctx context.Context, members []stri
 		case refusal != nil:
 			leftOut = append(leftOut, refusal)
 		default:
-			held.MemberIDs[member] = poolUID
+			held[member] = poolUID
 			granted = append(granted, member)
 		}
 	}
-	submitted := withFederatedAdministrators(current, granted)
+	revoked := slices.DeleteFunc(slices.Concat(previous, members), func(member string) bool { return slices.Contains(granted, member) })
+	submitted := withAdministrators(current.Policy, granted, revoked)
+	for member, uniqueID := range current.Policy.MemberIDs {
+		if _, pinned := held[member]; !pinned {
+			held[member] = uniqueID
+		}
+	}
 	if err := submitted.Validate(); err != nil {
 		return domain.Policy{}, err
 	}
-	if submitted.MemberIDs, err = s.resolveMembers(ctx, submitted, held); err != nil {
+	if submitted.MemberIDs, err = s.resolveMembers(ctx, submitted, domain.Policy{MemberIDs: held}); err != nil {
 		return domain.Policy{}, err
 	}
-	written, err := s.Policies.SetAdmin(ctx, submitted)
+	written, err := s.Policies.SetDeclared(ctx, DeclaredPolicy{Policy: submitted, Declared: slices.Clone(members), Recorded: true})
 	if err != nil {
 		return domain.Policy{}, err
 	}
 	return written, errors.Join(leftOut...)
 }
 
-// withFederatedAdministrators returns the bindings of the administrator policy with its
-// federated members replaced by members, bound to the AdministratorRoles.
-func withFederatedAdministrators(current domain.Policy, members []string) domain.Policy {
-	submitted := domain.Policy{Etag: current.Etag}
-	granted := map[string]bool{}
-	for _, binding := range current.Bindings {
-		binding.Members = slices.DeleteFunc(slices.Clone(binding.Members), isFederatedMember)
+// federatedAdministrators returns the federated members bound to an administrator role, which
+// is what the bootstrap declared on an installation that did not record it: before it did,
+// those bindings were the declared administrators exactly.
+func federatedAdministrators(policy domain.Policy) []string {
+	var members []string
+	for _, binding := range policy.Bindings {
 		if slices.Contains(AdministratorRoles, binding.Role) {
-			binding.Members = append(binding.Members, members...)
-			granted[binding.Role] = true
+			for _, member := range binding.Members {
+				if isFederatedMember(member) && !slices.Contains(members, member) {
+					members = append(members, member)
+				}
+			}
+		}
+	}
+	return members
+}
+
+// withAdministrators returns the bindings of the organization policy with revoked taken out of
+// the AdministratorRoles and granted bound to them.
+func withAdministrators(current domain.Policy, granted, revoked []string) domain.Policy {
+	submitted := domain.Policy{Etag: current.Etag}
+	bound := map[string]bool{}
+	for _, binding := range current.Bindings {
+		if slices.Contains(AdministratorRoles, binding.Role) {
+			binding.Members = slices.DeleteFunc(slices.Clone(binding.Members), func(member string) bool {
+				return slices.Contains(revoked, member) || slices.Contains(granted, member)
+			})
+			binding.Members = append(binding.Members, granted...)
+			bound[binding.Role] = true
 		}
 		if len(binding.Members) > 0 {
 			submitted.Bindings = append(submitted.Bindings, binding)
 		}
 	}
 	for _, role := range AdministratorRoles {
-		if !granted[role] && len(members) > 0 {
-			submitted.Bindings = append(submitted.Bindings, domain.Binding{Role: role, Members: slices.Clone(members)})
+		if !bound[role] && len(granted) > 0 {
+			submitted.Bindings = append(submitted.Bindings, domain.Binding{Role: role, Members: slices.Clone(granted)})
 		}
 	}
 	return submitted

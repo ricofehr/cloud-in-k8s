@@ -18,6 +18,17 @@ variable "credentials_file" {
   type        = string
 }
 
+variable "admin_credentials_file" {
+  description = "Key file of a platform administrator, who manages the folders and the organization policy."
+  type        = string
+}
+
+variable "organization" {
+  description = "Organization id of the installation."
+  type        = string
+  default     = "0"
+}
+
 variable "project" {
   description = "Project to create the resources in."
   type        = string
@@ -108,6 +119,16 @@ provider "google" {
   compute_custom_endpoint          = "${var.gateway_url}/compute/v1/"
 }
 
+# The folders and the organization policy belong to the platform administrator, not to the owner
+# of the project. Folders are served by Resource Manager v3.
+provider "google" {
+  alias       = "admin"
+  credentials = file(var.admin_credentials_file)
+
+  resource_manager_custom_endpoint    = "${var.gateway_url}/cloudresourcemanager/v1/"
+  resource_manager_v3_custom_endpoint = "${var.gateway_url}/cloudresourcemanager/v3/"
+}
+
 resource "google_service_account" "viewer" {
   account_id   = "tf-viewer"
   display_name = "Created by Terraform"
@@ -128,6 +149,38 @@ resource "google_project_iam_binding" "key_admins" {
   project = var.project
   role    = "roles/iam.serviceAccountKeyAdmin"
   members = [google_service_account.viewer.member]
+}
+
+resource "google_folder" "parent" {
+  provider            = google.admin
+  display_name        = "tf-parent-${var.project}"
+  parent              = "organizations/${var.organization}"
+  deletion_protection = false
+}
+
+resource "google_folder" "child" {
+  provider            = google.admin
+  display_name        = "tf-child"
+  parent              = google_folder.parent.name
+  deletion_protection = false
+}
+
+resource "google_folder_iam_member" "viewer" {
+  provider = google.admin
+  folder   = google_folder.child.name
+  role     = "roles/resourcemanager.folderViewer"
+  member   = google_service_account.viewer.member
+}
+
+resource "google_organization_iam_member" "viewer" {
+  provider = google.admin
+  org_id   = var.organization
+  role     = "roles/resourcemanager.organizationViewer"
+  member   = google_service_account.viewer.member
+}
+
+output "child_folder" {
+  value = google_folder.child.name
 }
 
 output "viewer_email" {

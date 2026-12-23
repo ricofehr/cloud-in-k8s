@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -113,7 +114,7 @@ func TestWithRealClients(t *testing.T) {
 	suite.Env = append(os.Environ(), "GATEWAY_LOG_CMD=cat "+logPath, "E2E_REGION="+kubetest.Region,
 		"E2E_NETWORK_BACKEND="+strconv.FormatBool(networkBackend), "E2E_COMPUTE_BACKEND="+strconv.FormatBool(computeBackend),
 		"E2E_IMAGE_PROJECT=debian-cloud", "E2E_IMAGE_FAMILY=debian-12", "E2E_EXPANDABLE_DISK_TYPE=pd-ssd",
-		"E2E_ISSUER_KEY="+issuerKeyPath, "E2E_ISSUER_URI="+issuerURI)
+		"E2E_ISSUER_KEY="+issuerKeyPath, "E2E_ISSUER_URI="+issuerURI, "E2E_ORGANIZATION_DISPLAY_NAME="+organizationDisplayName)
 	suite.Stdout, suite.Stderr = os.Stdout, os.Stderr
 	if err := suite.Run(); err != nil {
 		gatewayLog, _ := os.ReadFile(logPath)
@@ -122,7 +123,37 @@ func TestWithRealClients(t *testing.T) {
 	for _, call := range undescribedCalls(t, logPath) {
 		t.Errorf("the clients made a call the gateway served and the API description does not list: %s", call)
 	}
+	checkAdministratorRemoved(ctx, t, env, config)
 }
+
+// checkAdministratorRemoved upgrades the installation without its declared administrator: the
+// bootstrap takes the administrator roles back, and leaves the binding run.sh made on the
+// organization through the API.
+func checkAdministratorRemoved(ctx context.Context, t *testing.T, env *kubetest.Env, config wiring.Config) {
+	t.Helper()
+	config.Federation.Administrators = nil
+	if err := wiring.NewBootstrapper(env.Client, config, time.Minute).Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := (&store.Policies{Client: env.Client, PlatformNamespace: kubetest.PlatformNamespace}).GetOrganization(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, bound := iam.WorkforceGroupMember("people", "admins"), iam.WorkforceSubjectMember("people", "dave")
+	kept := false
+	for _, binding := range policy.Bindings {
+		if slices.Contains(binding.Members, removed) {
+			t.Errorf("the removed administrator %s still holds %s", removed, binding.Role)
+		}
+		kept = kept || (binding.Role == "roles/resourcemanager.organizationViewer" && slices.Contains(binding.Members, bound))
+	}
+	if !kept {
+		t.Errorf("the bootstrap removed the binding of %s made through the API: %v", bound, policy.Bindings)
+	}
+}
+
+// organizationDisplayName is the display name the installation gives its organization.
+const organizationDisplayName = "Example Corp"
 
 // issuerURI names the test identity provider. The gateway never calls it: the declared provider
 // carries its keys inline.
@@ -150,7 +181,7 @@ func declaredFederation(t *testing.T, workDir string) (string, iam.Federation) {
 		t.Fatal(err)
 	}
 	return keyPath, iam.Federation{
-		OrganizationID: iam.DefaultOrganizationID,
+		OrganizationID: iam.DefaultOrganizationID, OrganizationDisplayName: organizationDisplayName,
 		Pools: []iam.DeclaredWorkforcePool{{
 			Pool: iam.WorkforcePool{ID: "people", DisplayName: "People"},
 			Providers: []iam.WorkforcePoolProvider{{

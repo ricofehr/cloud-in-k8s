@@ -55,7 +55,7 @@ func (i installation) run(declared []domain.DeclaredWorkforcePool, administrator
 	federation := i.workforce.Federation
 	federation.Pools, federation.Administrators = declared, administrators
 	b := &bootstrap.Bootstrapper{IAM: i.service, Workforce: i.workforce, Federation: federation}
-	return b.ReconcileFederation(ctx)
+	return b.ReconcileFederation(ctx, platformAdmin)
 }
 
 // raceFixture is an installation whose pool store lets the test act between its calls, with the
@@ -75,7 +75,7 @@ func newRaceFixture(t *testing.T) *raceFixture {
 	memory.SetAdminPolicy(domain.Grant(poolAdmin.Identity(), "roles/iam.workforcePoolAdmin"))
 	federation := domain.Federation{OrganizationID: "0", AllowedIssuers: []string{allowedIssuer}}
 	api := &iam.Workforce{
-		Pools: memory.Pools, Providers: memory.Providers, Authorizer: &iam.Authorizer{Policies: memory.Policies}, Federation: federation,
+		Pools: memory.Pools, Providers: memory.Providers, Authorizer: &iam.Authorizer{Policies: memory.Policies, Hierarchy: memory.Hierarchy}, Federation: federation,
 	}
 	pools := &racingPools{WorkforcePoolStore: memory.Pools}
 	bootstrap := &iam.Workforce{Pools: pools, Providers: memory.Providers, Federation: federation}
@@ -140,7 +140,7 @@ func (f *raceFixture) wantNothingBoundToTheForeignPool(t *testing.T, name, poolI
 // policy nor pinned there.
 func (f *raceFixture) wantNotAdministrator(t *testing.T, name, member string) {
 	t.Helper()
-	admin, _ := f.memory.Policies.GetAdmin(ctx)
+	admin, _ := f.memory.Policies.GetOrganization(ctx)
 	if pinned, held := admin.MemberIDs[member]; held {
 		t.Errorf("%s: %s is pinned to %q", name, member, pinned)
 	}
@@ -221,7 +221,7 @@ func (f *raceFixture) wantDeclared(t *testing.T, name, poolID, clientID string) 
 // wantAdministrator checks that a member is a platform administrator pinned to pool.
 func (f *raceFixture) wantAdministrator(t *testing.T, name, member string, pool domain.WorkforcePool) {
 	t.Helper()
-	admin, _ := f.memory.Policies.GetAdmin(ctx)
+	admin, _ := f.memory.Policies.GetOrganization(ctx)
 	if admin.MemberIDs[member] != pool.UID {
 		t.Errorf("%s: %s is pinned to %q, want the declared pool %s, %q", name, member, admin.MemberIDs[member], pool.ID, pool.UID)
 	}
@@ -302,7 +302,7 @@ func TestAStaleDeleteDoesNotRemoveTheDeclaredPool(t *testing.T) {
 	if provider, err := f.memory.Providers.Get(ctx, "people", "corp-idp"); err != nil || !provider.BelongsTo(declared) {
 		t.Errorf("the declared provider after a stale delete: %+v, %v", provider, err)
 	}
-	if admin, _ := f.memory.Policies.GetAdmin(ctx); admin.MemberIDs[f.admins] != declared.UID {
+	if admin, _ := f.memory.Policies.GetOrganization(ctx); admin.MemberIDs[f.admins] != declared.UID {
 		t.Errorf("the administrators after a stale delete are pinned to %q, want %q", admin.MemberIDs[f.admins], declared.UID)
 	}
 	_, err = f.api.DeletePool(ctx, poolAdmin, "people")

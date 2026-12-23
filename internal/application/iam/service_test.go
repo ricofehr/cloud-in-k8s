@@ -57,7 +57,7 @@ func newService(t *testing.T) (*iam.Service, *apptest.Memory) {
 	}
 	service := &iam.Service{
 		Accounts: memory.Accounts, Keys: memory.Keys, Policies: memory.Policies, Pools: memory.Pools,
-		Authorizer: &iam.Authorizer{Policies: memory.Policies},
+		Authorizer: &iam.Authorizer{Policies: memory.Policies, Hierarchy: memory.Hierarchy},
 		Generator:  &stubGenerator{}, TokenURL: tokenURL, Now: time.Now,
 	}
 	policy, err := service.GetPolicy(ctx, ownerA, projectA)

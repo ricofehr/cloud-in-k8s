@@ -75,10 +75,11 @@ deletes the namespace and that workload with it.
 | `exposure.ingress.tls.clusterIssuer` | `""` | cert-manager ClusterIssuer that issues the certificate. |
 | `exposure.httpRoute.parentRefs` | `[]` | Gateways the HTTPRoute attaches to. |
 | `bootstrap.enabled` | `true` | Create the platform administrator after install, and keep the declared workforce pools and administrators below at every upgrade. |
-| `organization.id` | `"0"` | The one organization of the installation, 1 to 19 digits: every workforce pool belongs to it. Set it once. |
+| `organization.id` | `"0"` | The one organization of the installation, 1 to 19 digits: every workforce pool, folder and project belongs to it. Set it once. |
+| `organization.displayName` | `""` | Display name of the organization, as `gcloud organizations describe` reports it. Empty: the id. |
 | `federation.allowedIssuers` | `[]` | HTTPS issuers the gateway may fetch signing keys from, besides those of declared providers. See [Workforce identity federation](#workforce-identity-federation). |
 | `federation.workforcePools` | `[]` | Workforce pools and their OIDC providers, created by the bootstrap and kept as declared. |
-| `federation.administrators` | `[]` | `principal://` and `principalSet://` members of declared pools that hold the platform-wide administrator roles. |
+| `federation.administrators` | `[]` | `principal://` and `principalSet://` members of declared pools that hold the administrator roles on the organization. |
 | `compute.regions` | `us-central1` with zone `us-central1-a` and `autoSubnetCidr` `10.128.0.0/20` | Regions and zones the Compute API exposes. They are names: every zone is this cluster. A zone is named `<region>-<suffix>`; `autoSubnetCidr` is the range an auto mode network gets in the region. |
 | `compute.reservedRanges` | `[]` | Ranges no subnetwork may overlap. Required with the network backend. |
 | `compute.quotas` | 15 networks, 100 subnetworks, 200 firewall rules, 10 routers, 100 disks, 500 GB of disks in total, 20 instances, 24 vCPUs, 8 static addresses, 8 external addresses in use | How many resources of each kind one project may hold. |
@@ -112,8 +113,8 @@ An example Argo CD Application is in [`deploy/argocd/application.yaml`](../deplo
 ## The administrator key
 
 The bootstrap Job creates the system project `platform-system`, the service account
-`platform-admin@platform-system.iam.gserviceaccount.com` with platform-wide owner and project
-creator rights, and one key, delivered once as a Secret:
+`platform-admin@platform-system.iam.gserviceaccount.com` with owner and project creator rights
+on the organization, and one key, delivered once as a Secret:
 
 ```sh
 kubectl -n cloud-in-k8s get secret cloud-in-k8s-admin-key \
@@ -136,8 +137,8 @@ groups. How it works for callers is in [authentication](authentication.md#people
 
 ### Declaring a pool and the first administrators
 
-A pool, its providers and the members that get platform-wide rights are best declared in the
-values, so that the installation stays the source of truth:
+A pool, its providers and the members that get the administrator roles on the organization are
+best declared in the values, so that the installation stays the source of truth:
 
 ```yaml
 organization:
@@ -173,11 +174,17 @@ The bootstrap Job, at install and at every upgrade:
 - deletes every provider of a declared pool that the values do not list, the pools it declared
   before that the values no longer list, and never touches pools created through the API under
   other ids;
-- makes the `administrators` the federated members of the platform administrator policy,
-  exactly: a member removed from the list loses its rights at that upgrade. The members are
-  pinned to the declared pools as they exist, and only to a declared pool, so a pool deleted and
-  created again by someone else does not inherit them. The administrator service account keeps
-  its own rights.
+- binds the administrator roles (`roles/owner`, `roles/resourcemanager.projectCreator`) on the
+  organization to the `administrators`, and takes them back from the members it declared before
+  that the values no longer list. It records the members it declared in the organization policy
+  (annotation `cloudk8s.dev/declared-administrators`) and leaves every other binding as it is,
+  those made through the API included. The members are pinned to the declared pools as they
+  exist, and only to a declared pool, so a pool deleted and created again by someone else does
+  not inherit them. It also binds the administrator service account to those roles again,
+  should a write through the API have removed it. **A member that
+  leaves the list loses the administrator roles even if someone also bound it to them by hand**:
+  the bootstrap cannot tell who made a binding. Bind such a member again after the upgrade, or to
+  another role.
 
 The bootstrap holds on to the pool it created: it writes the declared providers into that pool,
 by its UID, and the API deletes a pool or a provider only by the UID it read, so a delete aimed
@@ -204,14 +211,14 @@ defaults, an empty section included. The chart refuses unknown keys under `organ
 the render, naming the key, rather than empty the declarations.
 
 That is how the **first person gets rights**: a member of `admins` exchanges an ID token and
-holds `roles/owner` and `roles/resourcemanager.projectCreator` platform-wide, so they can create
-projects and manage workforce pools without any service account key. The project they create
+holds `roles/owner` and `roles/resourcemanager.projectCreator` on the organization, so they can
+create folders and projects, grant roles on the organization (`gcloud organizations
+add-iam-policy-binding`) and manage workforce pools without any service account key. The project they create
 binds their own principal to `roles/owner`, as a project created by a service account does.
 
 Pools can also be created through the API by a platform administrator, with
 `gcloud iam workforce-pools` (see [IAM](services/iam.md#workforce-pools-and-providers)); such a
-pool can be bound in policies but its members get platform-wide rights only from the
-administrators the values declare.
+pool can be bound in policies, the organization policy included.
 
 ### Where signing keys come from, and egress
 
@@ -240,9 +247,9 @@ image is used to verify the issuer's certificate.
 
 ### Setting it once
 
-- `organization.id` is the parent every pool reports, and the one `gcloud` must name with
-  `--organization`. Changing it later leaves the existing pools under the old id, where the API
-  no longer lists them.
+- `organization.id` is the parent every pool and top-level folder reports, and the one `gcloud`
+  must name with `--organization`. Changing it later leaves the existing pools and folders under
+  the old id, where the API no longer finds them. The display name can change at any upgrade.
 - A person's access token lasts the pool's `sessionDuration` (15 minutes to 12 hours). Removing a
   person or a group membership at the identity provider takes effect at their next exchange;
   disabling the provider or the pool (`disabled: true`) cuts off every token at once.
@@ -467,6 +474,20 @@ backend you disable serves.
 What the API does and how it differs from Google Cloud is in
 [services/compute-instances.md](services/compute-instances.md).
 
+## Folders: upgrading and rolling back
+
+An installation upgraded to a release with folders keeps its projects where they were: a project
+without a parent is a child of the organization, and the platform policy becomes the
+organization policy as it is. The upgrade adds the `Folder` CustomResourceDefinition and the
+gateway's rights on folders, on folder policies and on the `hierarchy` Lease of the platform
+namespace; the first bootstrap run records the declared administrators.
+
+After a rollback to a release without folders, the gateway ignores folders and the parent of
+projects: a project inside a folder keeps its own bindings and those of the organization, and
+loses those of its folders. If no upgrade follows, delete the folders by hand
+(`kubectl delete folders.cloudk8s.dev --all`, which takes their policies with them). The older
+bootstrap ignores the annotation the newer one wrote.
+
 ## Using it
 
 See the [README](../README.md#provision-services-with-gcloud) for the client configuration and
@@ -477,9 +498,9 @@ and renders them at `/swagger`; [DEEP.md](../DEEP.md) explains how the platform 
 
 | Component | Cluster access |
 |---|---|
-| gateway | reads and writes the platform's custom resources in every namespace (the networking ones only with the network backend, disks only with the compute backend, instances only with both); creates and reads its signing-key Secret. With the compute backend: reads the DataVolumes of the platform namespace, to tell whether each image is imported. With both backends: **in project namespaces only**, reads the log of pods, which is where the serial port of an instance is read |
+| gateway | reads and writes the platform's custom resources in every namespace (the networking ones only with the network backend, disks only with the compute backend, instances only with both); creates and reads its signing-key Secret. With the compute backend: reads the DataVolumes of the platform namespace, to tell whether each image is imported. With both backends: **in project namespaces only**, reads the log of pods, which is where the serial port of an instance is read. Reads and writes the cluster-scoped Folders; in the platform namespace, creates, lists and deletes the policies of folders and holds the Lease `hierarchy` that serializes changes to the folder tree |
 | controller | reads Projects; creates and deletes namespaces (it only deletes a namespace it owns); creates each project's initial IAM policy. With the network backend: reads the networking resources and the instances, and creates, updates and deletes Kube-OVN objects and Multus attachments (it only changes those it made). With the compute backend: reads disks; creates, patches and deletes CDI DataVolumes (only those it made) in the platform namespace and in project namespaces; reads and patches claims, to grow a disk; may use the volumes of the platform namespace as the source of a copy. With both backends: updates instances and deletes the disks an instance takes with it; creates, patches and deletes KubeVirt virtual machines (only those it made) and deletes their running instance, to reset one; lists and watches pods, of which it only follows those that run an instance; **in project namespaces only**, patches pods and reads, creates, patches and deletes Secrets by name |
-| bootstrap | creates the system project, the administrator account, its key and the admin Secret; creates, updates and deletes workforce pools and providers (only those it declared); reads and updates the platform administrator policy, and no other |
+| bootstrap | creates the system project, the administrator account, its key and the admin Secret; creates, updates and deletes workforce pools and providers (only those it declared); reads and updates the organization policy (the `platform` IAMPolicy), and no other |
 
 All pods of the platform run as non-root with a read-only root filesystem and satisfy the
 `restricted` Pod Security Standard.
@@ -519,7 +540,8 @@ release or the Application does not delete them. To remove everything:
 
 ```sh
 kubectl delete projects.cloudk8s.dev --all        # removes every cloud-* namespace
-kubectl delete crd projects.cloudk8s.dev iamserviceaccounts.cloudk8s.dev \
+kubectl delete folders.cloudk8s.dev --all         # and the policies of the folders
+kubectl delete crd projects.cloudk8s.dev folders.cloudk8s.dev iamserviceaccounts.cloudk8s.dev \
   iamserviceaccountkeys.cloudk8s.dev iampolicies.cloudk8s.dev computenetworks.cloudk8s.dev \
   computesubnetworks.cloudk8s.dev computefirewalls.cloudk8s.dev computerouters.cloudk8s.dev \
   computeaddresses.cloudk8s.dev computedisks.cloudk8s.dev computeinstances.cloudk8s.dev

@@ -157,21 +157,26 @@ func TestSetPolicyPinsFederatedMembersToTheirPool(t *testing.T) {
 	wantStatus(t, "group of the pool created again", err, apierror.PermissionDenied)
 }
 
+// adminAccount is the administrator service account of the bootstrap.
+var (
+	adminAccount  = auth.Principal{Email: "platform-admin@platform-system.iam.gserviceaccount.com", UniqueID: "100000000000000000009"}
+	platformAdmin = adminAccount.Identity()
+)
+
 func TestSetFederatedAdministrators(t *testing.T) {
 	service, memory := newService(t)
-	adminAccount := auth.Principal{Email: "platform-admin@platform-system.iam.gserviceaccount.com", UniqueID: "100000000000000000009"}
 	memory.SetAdminPolicy(domain.Grant(adminAccount.Identity(), iam.AdministratorRoles...))
 	admins, bob := domain.WorkforceGroupMember("people", "admins"), domain.WorkforceSubjectMember("people", "bob")
 
-	_, err := service.SetFederatedAdministrators(ctx, []string{admins})
+	_, err := service.SetFederatedAdministrators(ctx, platformAdmin, []string{admins})
 	wantStatus(t, "administrator of a pool that does not exist", err, apierror.InvalidArgument)
-	_, err = service.SetFederatedAdministrators(ctx, []string{"user:alice@example.com"})
+	_, err = service.SetFederatedAdministrators(ctx, platformAdmin, []string{"user:alice@example.com"})
 	wantStatus(t, "administrator that is not federated", err, apierror.InvalidArgument)
 
 	apiPool := createPeoplePool(t, memory)
-	_, err = service.SetFederatedAdministrators(ctx, []string{admins})
+	_, err = service.SetFederatedAdministrators(ctx, platformAdmin, []string{admins})
 	wantStatus(t, "administrator of a pool created through the API", err, apierror.FailedPrecondition)
-	if refused, _ := memory.Policies.GetAdmin(ctx); refused.MemberIDs[admins] != "" || len(refused.Bindings) != len(iam.AdministratorRoles) {
+	if refused, _ := memory.Policies.GetOrganization(ctx); refused.MemberIDs[admins] != "" || len(refused.Bindings) != len(iam.AdministratorRoles) {
 		t.Errorf("a refused administrator was bound: %+v", refused)
 	}
 	if err := memory.Pools.Delete(ctx, "people", apiPool.UID); err != nil {
@@ -182,15 +187,15 @@ func TestSetFederatedAdministrators(t *testing.T) {
 	// An administrator of a pool that is not declared is left out; the others are bound.
 	createPool(t, memory, domain.WorkforcePool{ID: "partners", Parent: "organizations/0"})
 	partnersAdmins := domain.WorkforceGroupMember("partners", "admins")
-	_, err = service.SetFederatedAdministrators(ctx, []string{partnersAdmins, admins})
+	_, err = service.SetFederatedAdministrators(ctx, platformAdmin, []string{partnersAdmins, admins})
 	wantStatus(t, "an administrator of a pool created through the API, beside a declared one", err, apierror.FailedPrecondition)
 	if err == nil || !strings.Contains(err.Error(), partnersAdmins) {
 		t.Errorf("the error does not name the administrator left out: %v", err)
 	}
-	if partial, _ := memory.Policies.GetAdmin(ctx); partial.MemberIDs[admins] != people.UID || partial.MemberIDs[partnersAdmins] != "" {
+	if partial, _ := memory.Policies.GetOrganization(ctx); partial.MemberIDs[admins] != people.UID || partial.MemberIDs[partnersAdmins] != "" {
 		t.Errorf("administrators beside one left out: %+v", partial.MemberIDs)
 	}
-	if _, err := service.SetFederatedAdministrators(ctx, []string{admins, bob}); err != nil {
+	if _, err := service.SetFederatedAdministrators(ctx, platformAdmin, []string{admins, bob}); err != nil {
 		t.Fatal(err)
 	}
 	alice := federatedCaller("people", people.UID, "alice", "admins")
@@ -209,7 +214,7 @@ func TestSetFederatedAdministrators(t *testing.T) {
 		t.Fatal(err)
 	}
 	recreated := createDeclaredPeoplePool(t, memory)
-	policy, err := service.SetFederatedAdministrators(ctx, []string{admins})
+	policy, err := service.SetFederatedAdministrators(ctx, platformAdmin, []string{admins})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,12 +230,126 @@ func TestSetFederatedAdministrators(t *testing.T) {
 		t.Errorf("a declared administrator of the pool created again is denied: %v", err)
 	}
 
-	if _, err := service.SetFederatedAdministrators(ctx, nil); err != nil {
+	if _, err := service.SetFederatedAdministrators(ctx, platformAdmin, nil); err != nil {
 		t.Fatal(err)
 	}
 	_, err = service.ListServiceAccounts(ctx, federatedCaller("people", recreated.UID, "alice", "admins"), projectB)
 	wantStatus(t, "an administrator no longer declared", err, apierror.PermissionDenied)
 	if _, err := service.ListServiceAccounts(ctx, adminAccount, projectB); err != nil {
 		t.Errorf("the administrator account lost its rights: %v", err)
+	}
+}
+
+func hasBinding(policy domain.Policy, role, member string) bool {
+	return slices.ContainsFunc(policy.Bindings, func(binding domain.Binding) bool {
+		return binding.Role == role && slices.Contains(binding.Members, member)
+	})
+}
+
+// TestDeclaredAdministratorsLeaveOtherBindings covers "Bindings the installation declares" and
+// the modified platform-delivery requirement: the bootstrap only takes away what it declared.
+func TestDeclaredAdministratorsLeaveOtherBindings(t *testing.T) {
+	service, memory := newService(t)
+	people := createDeclaredPeoplePool(t, memory)
+	admins, bob, carol := domain.WorkforceGroupMember("people", "admins"), domain.WorkforceSubjectMember("people", "bob"),
+		domain.WorkforceSubjectMember("people", "carol")
+	owner := iam.AdministratorRoles[0]
+
+	// An installation upgraded from a version that did not record the declared administrators:
+	// bob was declared then, carol was bound by hand to roles/viewer.
+	memory.SetAdminPolicy(domain.Policy{
+		Bindings:  []domain.Binding{{Role: owner, Members: []string{bob}}, {Role: "roles/viewer", Members: []string{carol}}},
+		MemberIDs: map[string]string{bob: people.UID, carol: people.UID},
+	})
+	policy, err := service.SetFederatedAdministrators(ctx, platformAdmin, []string{admins})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasBinding(policy, owner, bob) || !hasBinding(policy, owner, admins) || !hasBinding(policy, "roles/viewer", carol) ||
+		policy.MemberIDs[carol] != people.UID || policy.MemberIDs[bob] != "" {
+		t.Errorf("first run after the upgrade: %+v", policy)
+	}
+
+	// Bindings made through the API: dave bound by hand to an administrator role, admins also
+	// bound to roles/viewer, and the declared admins removed from roles/owner.
+	dave := domain.WorkforceSubjectMember("people", "dave")
+	current, _ := memory.Policies.GetOrganization(ctx)
+	edited := domain.Policy{Etag: current.Etag, MemberIDs: current.MemberIDs}
+	for _, binding := range current.Bindings {
+		if binding.Role == owner {
+			binding.Members = []string{dave}
+		}
+		edited.Bindings = append(edited.Bindings, binding)
+	}
+	edited.Bindings = append(edited.Bindings, domain.Binding{Role: "roles/viewer", Members: []string{admins}})
+	edited.MemberIDs[dave] = people.UID
+	if _, err := memory.Policies.SetOrganization(ctx, edited); err != nil {
+		t.Fatal(err)
+	}
+	policy, err = service.SetFederatedAdministrators(ctx, platformAdmin, []string{admins})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasBinding(policy, owner, admins) {
+		t.Error("a declared administrator removed through the API is not bound again")
+	}
+	if !hasBinding(policy, owner, platformAdmin.Member()) || policy.MemberIDs[platformAdmin.Member()] != platformAdmin.UniqueID {
+		t.Errorf("the administrator service account removed through the API is not bound again: %+v", policy)
+	}
+	if !hasBinding(policy, owner, dave) || policy.MemberIDs[dave] != people.UID {
+		t.Error("an administrator bound by hand, never declared, lost its binding")
+	}
+	if !hasBinding(policy, "roles/viewer", carol) {
+		t.Error("a binding made through the API was removed")
+	}
+
+	// The declared admins leave the declaration: they lose the administrator roles, and keep
+	// what they hold otherwise.
+	policy, err = service.SetFederatedAdministrators(ctx, platformAdmin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range iam.AdministratorRoles {
+		if hasBinding(policy, role, admins) {
+			t.Errorf("a member no longer declared still holds %s", role)
+		}
+	}
+	if !hasBinding(policy, "roles/viewer", admins) || policy.MemberIDs[admins] != people.UID {
+		t.Errorf("a member no longer declared lost its roles/viewer binding: %+v", policy)
+	}
+	if !hasBinding(policy, owner, dave) {
+		t.Error("an administrator bound by hand lost its binding when the declaration emptied")
+	}
+}
+
+// TestRevokedAdministratorKeepsItsPin: a member the bootstrap no longer declares keeps, on the
+// bindings it still holds, the pool it was pinned to, even once that pool is gone or created again.
+func TestRevokedAdministratorKeepsItsPin(t *testing.T) {
+	service, memory := newService(t)
+	people := createDeclaredPeoplePool(t, memory)
+	admins := domain.WorkforceGroupMember("people", "admins")
+	memory.SetAdminPolicy(domain.Policy{
+		Bindings:  []domain.Binding{{Role: "roles/viewer", Members: []string{admins}}},
+		MemberIDs: map[string]string{admins: people.UID},
+	})
+	if _, err := service.SetFederatedAdministrators(ctx, platformAdmin, []string{admins}); err != nil {
+		t.Fatal(err)
+	}
+	if err := memory.Pools.DeleteCurrent(ctx, "people"); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := service.SetFederatedAdministrators(ctx, platformAdmin, nil)
+	if err != nil {
+		t.Fatalf("the pool of a member no longer declared is gone: %v", err)
+	}
+	if !hasBinding(policy, "roles/viewer", admins) || policy.MemberIDs[admins] != people.UID {
+		t.Errorf("a member no longer declared lost its pin: %+v", policy)
+	}
+	recreated := createDeclaredPeoplePool(t, memory)
+	if policy, err = service.SetFederatedAdministrators(ctx, platformAdmin, nil); err != nil {
+		t.Fatal(err)
+	}
+	if policy.MemberIDs[admins] != people.UID || policy.MemberIDs[admins] == recreated.UID {
+		t.Errorf("a member no longer declared was pinned to the pool created again: %+v", policy)
 	}
 }

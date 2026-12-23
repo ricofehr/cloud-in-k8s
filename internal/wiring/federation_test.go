@@ -284,7 +284,8 @@ func TestFederatedPersonThroughTheGateway(t *testing.T) {
 	}
 	policies := &store.Policies{Client: p.env.Client, PlatformNamespace: kubetest.PlatformNamespace}
 	administrators := &appiam.Service{Accounts: &store.Accounts{Client: p.env.Client}, Policies: policies, Pools: pools}
-	if _, err := administrators.SetFederatedAdministrators(ctx, []string{iam.WorkforceGroupMember("people", "admins")}); err != nil {
+	platformAdmin := iam.Identity{Email: "platform-admin@platform-system.iam.gserviceaccount.com", UniqueID: "100000000000000000009"}
+	if _, err := administrators.SetFederatedAdministrators(ctx, platformAdmin, []string{iam.WorkforceGroupMember("people", "admins")}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -299,7 +300,7 @@ func TestFederatedPersonThroughTheGateway(t *testing.T) {
 	if len(bindings) != 1 || owner["role"] != "roles/owner" || owner["members"].([]any)[0] != bobMember {
 		t.Fatalf("policy of the project a federated person created: %v", policy.body)
 	}
-	if _, err := administrators.SetFederatedAdministrators(ctx, nil); err != nil {
+	if _, err := administrators.SetFederatedAdministrators(ctx, platformAdmin, nil); err != nil {
 		t.Fatal(err)
 	}
 	listed := p.call(bob, http.MethodGet, crmAPI+"/projects", nil)

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # End-to-end check of a cloud-in-k8s gateway with the real Google tooling: gcloud and Terraform
-# create a project, service accounts, keys and IAM bindings, then networks, subnetworks,
+# create a project, service accounts, keys and IAM bindings, nested folders with projects in
+# them and roles inherited from the organization and from folders, then networks, subnetworks,
 # firewall rules, a router with Cloud NAT and a static external address, then disks from the
 # public images, then instances on those networks and disks, with external addresses; denied
 # calls are asserted, and everything is torn down.
@@ -33,6 +34,8 @@
 #                        and make the group "admins" of that pool a platform administrator.
 #   E2E_ISSUER_URI       Issuer of that provider (default: https://idp.example.com/realms/cloud).
 #   E2E_ORGANIZATION     Organization id of the installation (default: 0).
+#   E2E_ORGANIZATION_DISPLAY_NAME
+#                        Display name of that organization (default: its id).
 #
 # Instances need both backends: with both, the suite creates, changes, stops, starts and deletes
 # instances; with one only, it checks that instance calls name the backend that is missing.
@@ -50,6 +53,7 @@ readonly MACHINE_TYPE="${E2E_MACHINE_TYPE:-e2-micro}"
 readonly ISSUER_KEY="${E2E_ISSUER_KEY:-}"
 readonly ISSUER_URI="${E2E_ISSUER_URI:-https://idp.example.com/realms/cloud}"
 readonly ORGANIZATION="${E2E_ORGANIZATION:-0}"
+readonly ORGANIZATION_DISPLAY_NAME="${E2E_ORGANIZATION_DISPLAY_NAME:-${ORGANIZATION}}"
 readonly POOLS_PATH="iam.googleapis.com/locations/global/workforcePools"
 readonly CLIENT_ID="cloud-portal"
 readonly MAPPING="google.subject=assertion.sub,google.groups=assertion.groups"
@@ -309,6 +313,15 @@ instance_field() {
 }
 
 #######################################
+# Waits until a deleted project is gone for good.
+wait_project_gone() {
+  local project="$1" deadline=$((SECONDS + 180))
+  while gcloud projects describe "${project}" >/dev/null 2>&1; do
+    ((SECONDS < deadline)) || fail "project ${project} is still there after its deletion"
+    sleep 2
+  done
+}
+
 # Waits until a field of an instance reads as expected: external addresses are taken and let go
 # by the controller after the operation that asked for them.
 # Globals:
@@ -701,7 +714,16 @@ check_workforce_federation() {
   grep -qx "${project}" <<<"$(gcloud projects list --format='value(projectId)')" ||
     fail "the federated creator does not list the project"
 
+  step "gcloud: a federated member is bound on the organization through the API"
+  activate "${admin_key}"
+  gcloud organizations add-iam-policy-binding "${ORGANIZATION}" --member="principal://${POOLS_PATH}/people/subject/dave" \
+    --role=roles/resourcemanager.organizationViewer --condition=None >/dev/null
+  federated_login "${gateway_url}" people dave ""
+  gcloud organizations describe "${ORGANIZATION}" >/dev/null ||
+    fail "a person bound on the organization cannot read it"
+
   step "gcloud: a group of another pool is bound in the project and used"
+  gcloud config set account "principal://${POOLS_PATH}/people/subject/alice"
   gcloud projects add-iam-policy-binding "${project}" --member="principalSet://${POOLS_PATH}/partners/group/dev" \
     --role=roles/viewer --condition=None >/dev/null
   federated_login "${gateway_url}" partners bob dev
@@ -736,6 +758,134 @@ check_workforce_federation() {
   fi
   grep -qi 'not.found' <<<"${output}" || fail "expected the deleted pool to be answered as not found, got: ${output}"
   gcloud projects delete "${project}"
+}
+
+#######################################
+# Prints the id of the folder of a display name directly under a parent.
+# Arguments:
+#   gcloud parent flag (--organization=<id> or --folder=<id>), display name.
+#######################################
+folder_id() {
+  local parent_flag="$1" name="$2"
+  gcloud resource-manager folders list "${parent_flag}" --format='value(name,displayName)' |
+    awk -F'\t' -v name="${name}" '$2 == name { sub("folders/", "", $1); print $1 }'
+}
+
+#######################################
+# Moves a project to a folder as gcloud beta projects move does, reading the project and writing
+# it back with its new parent: the move command is not in gcloud's GA track.
+# Arguments:
+#   Gateway URL, project, folder id.
+#######################################
+move_project() {
+  local gateway_url="$1" project="$2" folder="$3" token body
+  token="$(gcloud auth print-access-token)"
+  body="$(curl --silent --show-error --fail -H "Authorization: Bearer ${token}" \
+    "${gateway_url}/cloudresourcemanager/v1/projects/${project}" |
+    jq --arg folder "${folder}" '.parent = {type: "folder", id: $folder}')"
+  curl --silent --show-error --fail -X PUT -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' \
+    --data "${body}" "${gateway_url}/cloudresourcemanager/v1/projects/${project}" >/dev/null
+}
+
+#######################################
+# The resource hierarchy with gcloud: the organization, nested folders, projects created in and
+# moved between folders, and roles inherited from the organization and from folders.
+# Globals:
+#   WORK_DIR, ORGANIZATION, ORGANIZATION_DISPLAY_NAME
+# Arguments:
+#   Gateway URL, administrator key file.
+#######################################
+check_hierarchy() {
+  local gateway_url="$1" admin_key="$2" suffix output
+  suffix="$(date +%s)"
+  local nested="e2e-nested-${suffix}" sibling="e2e-sibling-${suffix}"
+  local reader="e2e-reader@${sibling}.iam.gserviceaccount.com" reader_key="${WORK_DIR}/reader.json"
+  activate "${admin_key}"
+
+  step "gcloud: list and describe the organization"
+  # gcloud prints the name of an organization as its id.
+  output="$(gcloud organizations list --format='value(name)' 2>&1)"
+  grep -qxE "(organizations/)?${ORGANIZATION}" <<<"${output}" ||
+    fail "the organization is missing from the list: ${output}"
+  [[ "$(gcloud organizations describe "${ORGANIZATION}" --format='value(displayName)')" == "${ORGANIZATION_DISPLAY_NAME}" ]] ||
+    fail "the organization does not show its display name ${ORGANIZATION_DISPLAY_NAME}"
+
+  step "gcloud: create, list, describe and rename nested folders"
+  gcloud resource-manager folders create --display-name="e2e-eng-${suffix}" --organization="${ORGANIZATION}" >/dev/null
+  gcloud resource-manager folders create --display-name="e2e-ops-${suffix}" --organization="${ORGANIZATION}" >/dev/null
+  local eng ops team
+  eng="$(folder_id --organization="${ORGANIZATION}" "e2e-eng-${suffix}")"
+  ops="$(folder_id --organization="${ORGANIZATION}" "e2e-ops-${suffix}")"
+  [[ -n "${eng}" && -n "${ops}" ]] || fail "the folders are missing from the list of the organization"
+  gcloud resource-manager folders create --display-name="e2e-team-${suffix}" --folder="${eng}" >/dev/null
+  team="$(folder_id --folder="${eng}" "e2e-team-${suffix}")"
+  [[ "$(gcloud resource-manager folders describe "${team}" --format='value(parent,lifecycleState)')" == \
+    "folders/${eng}"$'\t'"ACTIVE" ]] || fail "the nested folder does not show its parent and state ACTIVE"
+  gcloud resource-manager folders update "${team}" --display-name="e2e-core-${suffix}" >/dev/null
+  [[ "$(gcloud resource-manager folders describe "${team}" --format='value(displayName)')" == "e2e-core-${suffix}" ]] ||
+    fail "the folder was not renamed"
+
+  step "gcloud: create projects in folders and read their ancestry"
+  gcloud projects create "${nested}" --folder="${team}" --no-enable-cloud-apis
+  gcloud projects create "${sibling}" --folder="${ops}" --no-enable-cloud-apis
+  [[ "$(gcloud projects describe "${nested}" --format='value(parent.type,parent.id)')" == "folder"$'\t'"${team}" ]] ||
+    fail "the project does not show its folder as parent"
+  [[ "$(gcloud projects get-ancestors "${nested}" --format='value(id)' | paste -sd ' ' -)" == \
+    "${nested} ${team} ${eng} ${ORGANIZATION}" ]] || fail "the ancestry of the project is not project, folders, organization"
+  if output="$(gcloud resource-manager folders delete "${team}" 2>&1)"; then
+    fail "a folder holding a project was deleted"
+  fi
+  grep -q 'FAILED_PRECONDITION\|not empty\|holds' <<<"${output}" ||
+    fail "expected a folder holding a project to be refused, got: ${output}"
+
+  step "gcloud: a role bound on a folder holds in the projects below it, not beside it"
+  gcloud iam service-accounts create e2e-reader --project="${sibling}"
+  gcloud iam service-accounts keys create "${reader_key}" --iam-account="${reader}"
+  gcloud resource-manager folders add-iam-policy-binding "${eng}" --member="serviceAccount:${reader}" \
+    --role=roles/viewer --condition=None >/dev/null
+  activate "${reader_key}"
+  gcloud projects describe "${nested}" >/dev/null || fail "a viewer of a folder cannot read a project two levels below it"
+  expect_denied "a viewer of a folder reading a project of a sibling folder" gcloud projects describe "${sibling}"
+  expect_denied "a viewer of a folder reading the organization" gcloud organizations describe "${ORGANIZATION}"
+
+  step "gcloud: a role bound on the organization holds everywhere"
+  activate "${admin_key}"
+  gcloud organizations add-iam-policy-binding "${ORGANIZATION}" --member="serviceAccount:${reader}" \
+    --role=roles/resourcemanager.organizationViewer --condition=None >/dev/null
+  activate "${reader_key}"
+  gcloud organizations describe "${ORGANIZATION}" >/dev/null || fail "an organization viewer cannot read the organization"
+  activate "${admin_key}"
+  gcloud organizations remove-iam-policy-binding "${ORGANIZATION}" --member="serviceAccount:${reader}" \
+    --role=roles/resourcemanager.organizationViewer >/dev/null
+
+  step "gcloud: a project and a folder moved lose what they inherited"
+  move_project "${gateway_url}" "${nested}" "${ops}"
+  [[ "$(gcloud projects describe "${nested}" --format='value(parent.id)')" == "${ops}" ]] || fail "the project was not moved"
+  activate "${reader_key}"
+  expect_denied "a viewer of a folder reading a project moved out of it" gcloud projects describe "${nested}"
+  activate "${admin_key}"
+  gcloud resource-manager folders move "${team}" --organization="${ORGANIZATION}" >/dev/null
+  [[ "$(gcloud resource-manager folders describe "${team}" --format='value(parent)')" == "organizations/${ORGANIZATION}" ]] ||
+    fail "the folder was not moved"
+  if output="$(gcloud resource-manager folders move "${eng}" --folder="${eng}" 2>&1)"; then
+    fail "a folder was moved under itself"
+  fi
+  grep -q 'FAILED_PRECONDITION\|cycle\|under itself' <<<"${output}" ||
+    fail "expected a move under itself to be refused, got: ${output}"
+
+  step "gcloud: delete the projects and the folders"
+  gcloud projects delete "${nested}"
+  gcloud projects delete "${sibling}"
+  # A project being deleted still holds its folder until the controller has removed it.
+  wait_project_gone "${nested}"
+  wait_project_gone "${sibling}"
+  local folder
+  for folder in "${team}" "${eng}" "${ops}"; do
+    gcloud resource-manager folders delete "${folder}" >/dev/null
+  done
+  if gcloud resource-manager folders describe "${eng}" >/dev/null 2>&1; then
+    fail "a deleted folder is still found"
+  fi
 }
 
 main() {
@@ -808,6 +958,8 @@ main() {
   step "terraform: create a viewer account, its key and its bindings as the owner"
   export TF_VAR_gateway_url="${gateway_url}"
   export TF_VAR_credentials_file="${owner_key}"
+  export TF_VAR_admin_credentials_file="${admin_key}"
+  export TF_VAR_organization="${ORGANIZATION}"
   export TF_VAR_project="${project}"
   export TF_VAR_region="${REGION}"
   export TF_VAR_network_backend="${NETWORK_BACKEND}"
@@ -862,6 +1014,12 @@ main() {
     fail "the viewer cannot list service accounts"
   expect_denied "a viewer creating a service account" \
     gcloud iam service-accounts create intruder --project="${project}"
+  local child_folder
+  child_folder="$(tf output -raw child_folder)"
+  [[ "$(gcloud resource-manager folders describe "${child_folder#folders/}" --format='value(displayName)')" == "tf-child" ]] ||
+    fail "the viewer bound on terraform's folder cannot read it"
+  gcloud organizations describe "${ORGANIZATION}" >/dev/null ||
+    fail "the viewer bound on the organization by terraform cannot read it"
   if [[ "${NETWORK_BACKEND}" == "true" ]]; then
     grep -qx e2e-net <<<"$(gcloud compute networks list --project="${project}" --format='value(name)')" ||
       fail "the viewer cannot list networks"
@@ -915,6 +1073,8 @@ main() {
   step "gcloud: delete the project"
   activate "${admin_key}"
   gcloud projects delete "${project}"
+
+  check_hierarchy "${gateway_url}" "${admin_key}"
 
   if [[ -n "${ISSUER_KEY}" ]]; then
     check_workforce_federation "${gateway_url}" "${admin_key}"

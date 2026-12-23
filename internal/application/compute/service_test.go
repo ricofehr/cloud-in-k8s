@@ -84,7 +84,7 @@ func newFixture() *fixture {
 		},
 		Networks: f.networks, Subnetworks: f.subnetworks, Firewalls: f.firewalls, Routers: f.routers,
 		Disks: f.disks, Images: f.images, Instances: f.instances, Serial: f.serial, Addresses: f.addresses,
-		Authorizer: &iam.Authorizer{Policies: memory.Policies},
+		Authorizer: &iam.Authorizer{Policies: memory.Policies, Hierarchy: memory.Hierarchy},
 		NewID:      func() (uint64, error) { nextID++; return nextID, nil },
 	}
 	return f

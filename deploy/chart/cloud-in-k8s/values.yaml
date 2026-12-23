@@ -148,6 +148,8 @@ organization:
   # names it with --organization. 1 to 19 digits. Set it once: pools created under one id are
   # not found under another.
   id: "0"
+  # Display name gcloud organizations describe reports. Empty: the id.
+  displayName: ""
 
 federation:
   # Issuers the gateway may fetch signing keys from, besides those of the declared providers

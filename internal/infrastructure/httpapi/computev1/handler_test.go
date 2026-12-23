@@ -75,7 +75,7 @@ func newHarness(t *testing.T) *harness {
 			},
 			Networks: h.networks, Subnetworks: h.subnetworks, Firewalls: h.firewalls, Routers: h.routers, Addresses: h.addresses,
 			Disks: h.disks, Images: h.images, Instances: h.instances, Serial: h.serial,
-			Authorizer: &iam.Authorizer{Policies: memory.Policies},
+			Authorizer: &iam.Authorizer{Policies: memory.Policies, Hierarchy: memory.Hierarchy},
 			NewID:      func() (uint64, error) { nextID++; return nextID, nil },
 		},
 	}

@@ -30,7 +30,7 @@ func newService() (*resourcemanager.Service, *apptest.Memory) {
 	policy.MemberIDs[domainiam.ServiceAccountMember(admin.Email)] = admin.UniqueID
 	memory.SetAdminPolicy(policy)
 	return &resourcemanager.Service{
-		Projects: memory.Projects, Authorizer: &iam.Authorizer{Policies: memory.Policies},
+		Projects: memory.Projects, Lock: memory.Lock, Authorizer: &iam.Authorizer{Policies: memory.Policies, Hierarchy: memory.Hierarchy},
 		ReservedIDs: []string{"reserved-id"}, ProtectedIDs: []string{"platform-system"},
 	}, memory
 }
@@ -87,7 +87,7 @@ func TestFederatedCreator(t *testing.T) {
 	sameSubjectElsewhere := alice
 	sameSubjectElsewhere.UniqueID, sameSubjectElsewhere.Groups = "8f1c2a4e-0000-4000-8000-000000000099", nil
 	admins := domainiam.WorkforceGroupMember("people", "admins")
-	policy, _ := memory.Policies.GetAdmin(ctx)
+	policy, _ := memory.Policies.GetOrganization(ctx)
 	policy.Bindings = append(policy.Bindings, domainiam.Binding{Role: "roles/resourcemanager.projectCreator", Members: []string{admins}})
 	policy.MemberIDs[admins] = poolUID
 	memory.SetAdminPolicy(policy)

@@ -385,8 +385,8 @@ func TestGateway(t *testing.T) {
 		}
 		p.want("duplicate", p.call(admin, http.MethodPost, crmAPI+"/projects", map[string]any{"projectId": "project-a"}), http.StatusConflict, "ALREADY_EXISTS")
 		p.want("invalid id", p.call(admin, http.MethodPost, crmAPI+"/projects", map[string]any{"projectId": "Bad"}), http.StatusBadRequest, "INVALID_ARGUMENT")
-		p.want("parent", p.call(admin, http.MethodPost, crmAPI+"/projects", map[string]any{"projectId": "project-c", "parent": map[string]any{"type": "folder", "id": "1"}}),
-			http.StatusNotImplemented, "UNIMPLEMENTED")
+		p.want("missing folder", p.call(admin, http.MethodPost, crmAPI+"/projects", map[string]any{"projectId": "project-c", "parent": map[string]any{"type": "folder", "id": "1"}}),
+			http.StatusForbidden, "PERMISSION_DENIED")
 		p.want("foreign operation", p.call(admin, http.MethodGet, crmAPI+"/operations/cp.123", nil), http.StatusNotFound, "NOT_FOUND")
 		p.want("id shadowing the platform namespace", p.call(admin, http.MethodPost, crmAPI+"/projects", map[string]any{"projectId": "in-k8s"}),
 			http.StatusBadRequest, "INVALID_ARGUMENT")
@@ -423,7 +423,25 @@ func TestGateway(t *testing.T) {
 		if projects, _ := filtered.body["projects"].([]any); len(projects) != 1 {
 			t.Errorf("filtered list: %v", filtered.body)
 		}
-		p.want("unsupported filter", p.call(admin, http.MethodGet, crmAPI+"/projects?filter=parent.id:1", nil), http.StatusBadRequest, "INVALID_ARGUMENT")
+		p.want("unsupported filter", p.call(admin, http.MethodGet, crmAPI+"/projects?filter=createTime:2026", nil), http.StatusBadRequest, "INVALID_ARGUMENT")
+	})
+
+	t.Run("folders", func(t *testing.T) {
+		created := p.call(admin, http.MethodPost, "/cloudresourcemanager/v3/folders", map[string]any{"displayName": "Team", "parent": "organizations/0"})
+		response, _ := created.body["response"].(map[string]any)
+		name, _ := response["name"].(string)
+		if created.status != http.StatusOK || !strings.HasPrefix(name, "folders/") {
+			t.Fatalf("create a folder: %d %v", created.status, created.body)
+		}
+		inFolder := p.call(admin, http.MethodPost, crmAPI+"/projects",
+			map[string]any{"projectId": "project-f", "parent": map[string]any{"type": "folder", "id": strings.TrimPrefix(name, "folders/")}})
+		p.want("a project in the folder", inFolder, http.StatusOK, "")
+		p.want("a non-empty folder", p.call(admin, http.MethodDelete, "/cloudresourcemanager/v3/"+name, nil), http.StatusBadRequest, "FAILED_PRECONDITION")
+		p.want("delete the project", p.call(admin, http.MethodDelete, crmAPI+"/projects/project-f", nil), http.StatusOK, "")
+		listed := p.call(admin, http.MethodPost, crmAPI+"/organizations:search", map[string]any{"pageSize": 100})
+		if organizations, _ := listed.body["organizations"].([]any); len(organizations) != 1 {
+			t.Errorf("the administrator lists the organization: %d %v", listed.status, listed.body)
+		}
 	})
 
 	ownerA := p.newAccountKey(admin, "project-a", "owner-a")

@@ -1,0 +1,73 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: folders.cloudk8s.dev
+spec:
+  group: cloudk8s.dev
+  names:
+    kind: Folder
+    listKind: FolderList
+    plural: folders
+    singular: folder
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.displayName
+      name: Display name
+      type: string
+    - jsonPath: .spec.parent
+      name: Parent
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Folder groups projects and other folders under the organization. The API writes it
+          synchronously and deletes it at once, so a stored folder is always active; no controller
+          reconciles it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: FolderSpec is the desired state of a folder. The folder id
+              is the object name.
+            properties:
+              displayName:
+                maxLength: 30
+                minLength: 1
+                type: string
+              parent:
+                description: Parent is "organizations/<id>" or "folders/<id>".
+                pattern: ^(organizations|folders)/[0-9]{1,19}$
+                type: string
+            required:
+            - displayName
+            - parent
+            type: object
+        type: object
+        x-kubernetes-validations:
+        - message: a folder name is its numeric id
+          rule: self.metadata.name.matches('^[0-9]{1,19}$')
+    served: true
+    storage: true
+    subresources: {}
