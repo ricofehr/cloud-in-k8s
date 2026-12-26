@@ -601,4 +601,13 @@ jobs:
         run: |
           helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin <<<"${REGISTRY_TOKEN}"
           make chart-package COMMIT="${GITHUB_SHA}"
-          helm push "bin/cloud-in-k8s-0.0.0-g${GITHUB_SHA}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+          # ghcr sometimes answers "not found" when helm tags the manifest it has just
+          # uploaded. Pushing the same file again is idempotent, so retry a few times.
+          for attempt in 1 2 3; do
+            if helm push "bin/cloud-in-k8s-0.0.0-g${GITHUB_SHA}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"; then
+              exit 0
+            fi
+            echo "::warning::helm push failed (attempt ${attempt} of 3)"
+            if [ "${attempt}" -lt 3 ]; then sleep $((attempt * 20)); fi
+          done
+          exit 1
