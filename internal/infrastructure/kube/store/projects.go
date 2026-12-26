@@ -57,6 +57,20 @@ func (s *Projects) List(ctx context.Context) ([]domain.Project, error) {
 	return projects, nil
 }
 
+// ByNumber returns the project holding a number, deleted projects included while they exist.
+func (s *Projects) ByNumber(ctx context.Context, number int64) (domain.Project, error) {
+	projects, err := s.List(ctx)
+	if err != nil {
+		return domain.Project{}, err
+	}
+	for _, project := range projects {
+		if project.Number == number {
+			return project, nil
+		}
+	}
+	return domain.Project{}, notFound(fmt.Sprintf("project number %d", number))
+}
+
 func (s *Projects) Update(ctx context.Context, project domain.Project) (domain.Project, error) {
 	if !validNames(project.ID) {
 		return domain.Project{}, notFound(projectLabel(project.ID))

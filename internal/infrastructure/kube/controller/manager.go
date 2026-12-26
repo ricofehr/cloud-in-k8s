@@ -224,5 +224,21 @@ func addNetworkReconcilers(manager ctrl.Manager, options Options) error {
 		return err
 	}
 	addresses := &AddressReconciler{Client: kubeClient, APIReader: manager.GetAPIReader(), Topology: topology, ExternalSubnet: topology.ExternalSubnet}
-	return addresses.SetupWithManager(manager)
+	if err := addresses.SetupWithManager(manager); err != nil {
+		return err
+	}
+	return addPrivateServicesAccess(manager, topology)
+}
+
+// addPrivateServicesAccess registers the reconcilers of global addresses, Service Networking
+// connections and producer subnetworks.
+func addPrivateServicesAccess(manager ctrl.Manager, topology compute.Topology) error {
+	kubeClient, apiReader := manager.GetClient(), manager.GetAPIReader()
+	if err := (&GlobalAddressReconciler{Client: kubeClient, APIReader: apiReader, Topology: topology}).SetupWithManager(manager); err != nil {
+		return err
+	}
+	if err := (&ConnectionReconciler{Client: kubeClient, APIReader: apiReader, Topology: topology}).SetupWithManager(manager); err != nil {
+		return err
+	}
+	return (&ProducerSubnetworkReconciler{Client: kubeClient, APIReader: apiReader}).SetupWithManager(manager)
 }

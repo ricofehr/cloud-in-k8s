@@ -67,7 +67,7 @@ rules:
     verbs: ["get", "list", "create", "update", "delete"]
   {{- if .Values.networkBackend.enabled }}
   - apiGroups: ["cloudk8s.dev"]
-    resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters", "computeaddresses"]
+    resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters", "computeaddresses", "computeglobaladdresses", "servicenetworkingconnections", "producersubnetworks"]
     verbs: ["get", "list", "create", "update", "delete"]
   {{- end }}
   {{- if .Values.computeBackend.enabled }}
@@ -144,25 +144,29 @@ rules:
     resources: ["namespaces"]
     verbs: ["get", "list", "watch", "create", "delete"]
   {{- if .Values.networkBackend.enabled }}
-  # With a network backend it also turns networks, subnetworks, firewall rules, routers and
-  # addresses into Kube-OVN objects and Multus attachments, and only ever changes those it made
-  # itself.
+  # With a network backend it also turns networks, subnetworks, firewall rules, routers,
+  # addresses, Service Networking connections and producer subnetworks into Kube-OVN objects and
+  # Multus attachments, and only ever changes those it made itself.
   - apiGroups: ["cloudk8s.dev"]
-    resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters", "computeaddresses"]
+    resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters", "computeaddresses", "computeglobaladdresses", "servicenetworkingconnections", "producersubnetworks"]
     verbs: ["get", "list", "watch", "update"]
   - apiGroups: ["cloudk8s.dev"]
     resources: ["computesubnetworks"]
     verbs: ["create", "delete"]
+  # A connection being deleted removes the producer subnetworks that never got a block.
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["producersubnetworks"]
+    verbs: ["delete"]
   # Instances due an external IP decide whether a network needs its gateway and which sources
   # its routes let out; without the compute backend there are none to find.
   - apiGroups: ["cloudk8s.dev"]
     resources: ["computeinstances"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["cloudk8s.dev"]
-    resources: ["computenetworks/status", "computesubnetworks/status", "computefirewalls/status", "computerouters/status", "computeaddresses/status"]
+    resources: ["computenetworks/status", "computesubnetworks/status", "computefirewalls/status", "computerouters/status", "computeaddresses/status", "computeglobaladdresses/status", "servicenetworkingconnections/status", "producersubnetworks/status"]
     verbs: ["update"]
   - apiGroups: ["cloudk8s.dev"]
-    resources: ["computenetworks/finalizers", "computesubnetworks/finalizers", "computefirewalls/finalizers", "computerouters/finalizers", "computeaddresses/finalizers"]
+    resources: ["computenetworks/finalizers", "computesubnetworks/finalizers", "computefirewalls/finalizers", "computerouters/finalizers", "computeaddresses/finalizers", "servicenetworkingconnections/finalizers", "producersubnetworks/finalizers"]
     verbs: ["update"]
   # Backend objects are changed by patch, never replaced: Kube-OVN writes fields of its own
   # into them.

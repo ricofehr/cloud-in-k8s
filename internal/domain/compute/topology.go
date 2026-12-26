@@ -42,11 +42,13 @@ type Quotas struct {
 	// external addresses its instances hold: both come from the cluster's external network.
 	StaticAddresses int
 	InUseAddresses  int
+	// GlobalInternalAddresses bounds the internal ranges a project reserves for VPC peering.
+	GlobalInternalAddresses int
 }
 
 // DefaultQuotas are the quotas of an installation that sets none.
 var DefaultQuotas = Quotas{Networks: 15, Subnetworks: 100, Firewalls: 200, Routers: 10, Disks: 100, DiskSizeGB: 500, Instances: 20, CPUs: 24,
-	StaticAddresses: 8, InUseAddresses: 8,
+	StaticAddresses: 8, InUseAddresses: 8, GlobalInternalAddresses: 10,
 }
 
 // orDefaults replaces the quotas left at zero by their defaults.
@@ -62,8 +64,9 @@ func (q Quotas) orDefaults() Quotas {
 		Firewalls: pick(q.Firewalls, DefaultQuotas.Firewalls), Routers: pick(q.Routers, DefaultQuotas.Routers),
 		Disks: pick(q.Disks, DefaultQuotas.Disks), DiskSizeGB: pick(q.DiskSizeGB, DefaultQuotas.DiskSizeGB),
 		Instances: pick(q.Instances, DefaultQuotas.Instances), CPUs: pick(q.CPUs, DefaultQuotas.CPUs),
-		StaticAddresses: pick(q.StaticAddresses, DefaultQuotas.StaticAddresses),
-		InUseAddresses:  pick(q.InUseAddresses, DefaultQuotas.InUseAddresses),
+		StaticAddresses:         pick(q.StaticAddresses, DefaultQuotas.StaticAddresses),
+		InUseAddresses:          pick(q.InUseAddresses, DefaultQuotas.InUseAddresses),
+		GlobalInternalAddresses: pick(q.GlobalInternalAddresses, DefaultQuotas.GlobalInternalAddresses),
 	}
 }
 
@@ -86,6 +89,9 @@ type Topology struct {
 	// ExternalSubnet names the cluster network NAT and external addresses come from; empty when
 	// there is none.
 	ExternalSubnet string
+	// PeeringEndpointRange is the link-local block the peerings of private services access take
+	// their /30 endpoints from; read it through EffectivePeeringEndpointRange.
+	PeeringEndpointRange netip.Prefix
 	// Quotas are the per-project quotas as configured; read them through EffectiveQuotas.
 	Quotas Quotas
 	// Catalog holds the machine types, disk types and images, and the compute backend switch.
@@ -110,6 +116,23 @@ func (t Topology) EffectiveDNSServers() []netip.Addr {
 // the compute backend and an interface from the network backend.
 func (t Topology) InstancesServed() bool { return t.Catalog.Enabled && t.NetworkBackend }
 
+// DefaultPeeringEndpointRange is the peering endpoint block of an installation that sets none.
+var DefaultPeeringEndpointRange = netip.MustParsePrefix("169.254.128.0/17")
+
+// linkLocal holds every peering endpoint block.
+var linkLocal = netip.MustParsePrefix("169.254.0.0/16")
+
+// maxPeeringEndpointBits is the smallest peering endpoint block, as a prefix length.
+const maxPeeringEndpointBits = 24
+
+// EffectivePeeringEndpointRange returns the peering endpoint block, default applied.
+func (t Topology) EffectivePeeringEndpointRange() netip.Prefix {
+	if !t.PeeringEndpointRange.IsValid() {
+		return DefaultPeeringEndpointRange
+	}
+	return t.PeeringEndpointRange
+}
+
 // EffectiveQuotas returns the per-project quotas, defaults applied.
 func (t Topology) EffectiveQuotas() Quotas { return t.Quotas.orDefaults() }
 
@@ -121,8 +144,9 @@ type topologyFile struct {
 	} `json:"regions"`
 	ReservedRanges []string `json:"reservedRanges"`
 	NetworkBackend struct {
-		Enabled        bool   `json:"enabled"`
-		ExternalSubnet string `json:"externalSubnet"`
+		Enabled              bool   `json:"enabled"`
+		ExternalSubnet       string `json:"externalSubnet"`
+		PeeringEndpointRange string `json:"peeringEndpointRange"`
 	} `json:"networkBackend"`
 	Quotas struct {
 		Networks    int `json:"networks"`
@@ -135,6 +159,7 @@ type topologyFile struct {
 		CPUs        int `json:"cpus"`
 		Static      int `json:"staticAddresses"`
 		InUse       int `json:"inUseAddresses"`
+		GlobalInt   int `json:"globalInternalAddresses"`
 	} `json:"quotas"`
 	Compute struct {
 		DNSServers []string `json:"dnsServers"`
@@ -207,8 +232,16 @@ func ParseTopology(raw []byte) (Topology, error) {
 			Disks: file.Quotas.Disks, DiskSizeGB: file.Quotas.DiskSizeGB,
 			Instances: file.Quotas.Instances, CPUs: file.Quotas.CPUs,
 			StaticAddresses: file.Quotas.Static, InUseAddresses: file.Quotas.InUse,
+			GlobalInternalAddresses: file.Quotas.GlobalInt,
 		},
 		Catalog: file.catalog(),
+	}
+	if raw := file.NetworkBackend.PeeringEndpointRange; raw != "" {
+		endpoints, err := parseConfiguredRange(raw)
+		if err != nil {
+			return Topology{}, fmt.Errorf("networkBackend.peeringEndpointRange: %w", err)
+		}
+		topology.PeeringEndpointRange = endpoints
 	}
 	for _, raw := range file.Compute.DNSServers {
 		server, err := netip.ParseAddr(raw)
@@ -251,8 +284,12 @@ func (t Topology) Validate() error {
 		return errors.New("with the network backend enabled, reservedRanges must name the ranges of the cluster (pods, services, external network)")
 	}
 	if min(t.Quotas.Networks, t.Quotas.Subnetworks, t.Quotas.Firewalls, t.Quotas.Routers, t.Quotas.Disks, t.Quotas.DiskSizeGB,
-		t.Quotas.Instances, t.Quotas.CPUs) < 0 {
+		t.Quotas.Instances, t.Quotas.CPUs, t.Quotas.StaticAddresses, t.Quotas.InUseAddresses, t.Quotas.GlobalInternalAddresses) < 0 {
 		return errors.New("a quota cannot be negative")
+	}
+	if endpoints := t.EffectivePeeringEndpointRange(); !linkLocal.Contains(endpoints.Addr()) || endpoints.Bits() < linkLocal.Bits() ||
+		endpoints.Bits() > maxPeeringEndpointBits {
+		return fmt.Errorf("networkBackend.peeringEndpointRange %s must be a block of %s, /%d or larger", endpoints, linkLocal, maxPeeringEndpointBits)
 	}
 	if err := t.Catalog.Validate(); err != nil {
 		return err

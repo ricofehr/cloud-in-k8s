@@ -37,6 +37,9 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&ComputeDisk{}, &ComputeDiskList{},
 		&ComputeAddress{}, &ComputeAddressList{},
 		&ComputeInstance{}, &ComputeInstanceList{},
+		&ComputeGlobalAddress{}, &ComputeGlobalAddressList{},
+		&ServiceNetworkingConnection{}, &ServiceNetworkingConnectionList{},
+		&ProducerSubnetwork{}, &ProducerSubnetworkList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

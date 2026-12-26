@@ -18,15 +18,18 @@ import (
 	appcompute "github.com/ricofehr/cloud-in-k8s/internal/application/compute"
 	appiam "github.com/ricofehr/cloud-in-k8s/internal/application/iam"
 	"github.com/ricofehr/cloud-in-k8s/internal/application/resourcemanager"
+	appservicenetworking "github.com/ricofehr/cloud-in-k8s/internal/application/servicenetworking"
 	"github.com/ricofehr/cloud-in-k8s/internal/application/sts"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
 	rmdomain "github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/servicenetworking"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/computev1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/crmfolders"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/crmv1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/iamv1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/servicenetworkingv1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/stsv1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
@@ -120,18 +123,22 @@ func newCompute(kubeClient client.Client, config Config, authorizer appcompute.A
 	service := &appcompute.Service{
 		Instances: store.Unavailable[compute.Instance]{Reason: instancesMissing(topology)},
 		Topology:  topology, Authorizer: authorizer, NewID: appcompute.RandomID,
-		Networks:    store.Unavailable[compute.Network]{Reason: networkBackendMissing},
-		Subnetworks: store.Unavailable[compute.Subnetwork]{Reason: networkBackendMissing},
-		Firewalls:   store.Unavailable[compute.Firewall]{Reason: networkBackendMissing},
-		Routers:     store.Unavailable[compute.Router]{Reason: networkBackendMissing},
-		Addresses:   store.Unavailable[compute.Address]{Reason: networkBackendMissing},
-		Disks:       store.Unavailable[compute.Disk]{Reason: computeBackendMissing},
-		Images:      &store.Images{Client: kubeClient, Namespace: config.Namespace},
+		Networks:            store.Unavailable[compute.Network]{Reason: networkBackendMissing},
+		Subnetworks:         store.Unavailable[compute.Subnetwork]{Reason: networkBackendMissing},
+		Firewalls:           store.Unavailable[compute.Firewall]{Reason: networkBackendMissing},
+		Routers:             store.Unavailable[compute.Router]{Reason: networkBackendMissing},
+		Addresses:           store.Unavailable[compute.Address]{Reason: networkBackendMissing},
+		GlobalAddresses:     store.Unavailable[compute.GlobalAddress]{Reason: networkBackendMissing},
+		Connections:         store.Unavailable[servicenetworking.Connection]{Reason: networkBackendMissing},
+		ProducerSubnetworks: store.Unavailable[servicenetworking.ProducerSubnetwork]{Reason: networkBackendMissing},
+		Disks:               store.Unavailable[compute.Disk]{Reason: computeBackendMissing},
+		Images:              &store.Images{Client: kubeClient, Namespace: config.Namespace},
 	}
 	if topology.NetworkBackend {
 		service.Networks, service.Subnetworks = store.NewNetworks(kubeClient), store.NewSubnetworks(kubeClient)
 		service.Firewalls, service.Routers = store.NewFirewalls(kubeClient), store.NewRouters(kubeClient)
-		service.Addresses = store.NewAddresses(kubeClient)
+		service.Addresses, service.GlobalAddresses = store.NewAddresses(kubeClient), store.NewGlobalAddresses(kubeClient)
+		service.Connections, service.ProducerSubnetworks = store.NewConnections(kubeClient), store.NewProducerSubnetworks(kubeClient)
 	}
 	if topology.Catalog.Enabled {
 		service.Disks = store.NewDisks(kubeClient)
@@ -245,6 +252,9 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 				"v2": &crmfolders.Handler{Folders: projects}, "v3": &crmfolders.Handler{Folders: projects},
 			},
 			computev1.ServiceName: &computev1.Handler{Compute: computeService, ExternalURL: externalURL},
+			servicenetworkingv1.ServiceName: &servicenetworkingv1.Handler{ServiceNetworking: &appservicenetworking.Service{
+				Compute: computeService, Projects: s.projects, Authorizer: iamService.Authorizer,
+			}},
 		},
 		Public:        tokenService.Public(),
 		Authenticator: authentication,
@@ -263,8 +273,9 @@ const (
 func Routes() map[string][]httpapi.Route {
 	return map[string][]httpapi.Route{
 		iamv1.ServiceName: iamv1.Routes(), crmv1.ServiceName: append(crmv1.Routes(), crmfolders.Routes()...),
-		computev1.ServiceName: computev1.Routes(),
-		stsv1.ServiceName:     stsv1.Routes(),
+		computev1.ServiceName:           computev1.Routes(),
+		stsv1.ServiceName:               stsv1.Routes(),
+		servicenetworkingv1.ServiceName: servicenetworkingv1.Routes(),
 	}
 }
 

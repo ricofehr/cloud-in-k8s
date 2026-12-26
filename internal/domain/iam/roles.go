@@ -64,11 +64,14 @@ const (
 	PermZonesGet    = "compute.zones.get"
 	PermZonesList   = "compute.zones.list"
 
-	PermNetworksCreate       = "compute.networks.create"
-	PermNetworksGet          = "compute.networks.get"
-	PermNetworksList         = "compute.networks.list"
-	PermNetworksDelete       = "compute.networks.delete"
-	PermNetworksUpdatePolicy = "compute.networks.updatePolicy"
+	PermNetworksCreate        = "compute.networks.create"
+	PermNetworksGet           = "compute.networks.get"
+	PermNetworksList          = "compute.networks.list"
+	PermNetworksDelete        = "compute.networks.delete"
+	PermNetworksUpdatePolicy  = "compute.networks.updatePolicy"
+	PermNetworksAddPeering    = "compute.networks.addPeering"
+	PermNetworksRemovePeering = "compute.networks.removePeering"
+	PermNetworksUpdatePeering = "compute.networks.updatePeering"
 
 	PermSubnetworksCreate = "compute.subnetworks.create"
 	PermSubnetworksGet    = "compute.subnetworks.get"
@@ -84,6 +87,17 @@ const (
 	PermAddressesDelete    = "compute.addresses.delete"
 	PermAddressesSetLabels = "compute.addresses.setLabels"
 	PermAddressesUse       = "compute.addresses.use"
+
+	PermGlobalAddressesCreate    = "compute.globalAddresses.create"
+	PermGlobalAddressesGet       = "compute.globalAddresses.get"
+	PermGlobalAddressesList      = "compute.globalAddresses.list"
+	PermGlobalAddressesDelete    = "compute.globalAddresses.delete"
+	PermGlobalAddressesSetLabels = "compute.globalAddresses.setLabels"
+	PermGlobalAddressesUse       = "compute.globalAddresses.use"
+
+	PermServiceNetworkingAddPeering       = "servicenetworking.services.addPeering"
+	PermServiceNetworkingGet              = "servicenetworking.services.get"
+	PermServiceNetworkingDeleteConnection = "servicenetworking.services.deleteConnection"
 
 	PermFirewallsCreate = "compute.firewalls.create"
 	PermFirewallsGet    = "compute.firewalls.get"
@@ -136,6 +150,11 @@ var computeLocationRead = []string{PermRegionsGet, PermRegionsList, PermZonesGet
 var computeNetworkRead = []string{
 	PermNetworksGet, PermNetworksList, PermSubnetworksGet, PermSubnetworksList,
 	PermFirewallsGet, PermFirewallsList, PermRoutersGet, PermRoutersList, PermAddressesGet, PermAddressesList,
+	PermGlobalAddressesGet, PermGlobalAddressesList,
+}
+
+var serviceNetworking = []string{
+	PermServiceNetworkingAddPeering, PermServiceNetworkingGet, PermServiceNetworkingDeleteConnection,
 }
 
 var computeAddressUse = []string{
@@ -200,6 +219,10 @@ var allPermissions = []string{
 	PermSubnetworksCreate, PermSubnetworksGet, PermSubnetworksList, PermSubnetworksDelete, PermSubnetworksUse,
 	PermSubnetworksUseExternalIP,
 	PermAddressesCreate, PermAddressesGet, PermAddressesList, PermAddressesDelete, PermAddressesSetLabels, PermAddressesUse,
+	PermNetworksAddPeering, PermNetworksRemovePeering, PermNetworksUpdatePeering,
+	PermGlobalAddressesCreate, PermGlobalAddressesGet, PermGlobalAddressesList, PermGlobalAddressesDelete,
+	PermGlobalAddressesSetLabels, PermGlobalAddressesUse,
+	PermServiceNetworkingAddPeering, PermServiceNetworkingGet, PermServiceNetworkingDeleteConnection,
 	PermFirewallsCreate, PermFirewallsGet, PermFirewallsList, PermFirewallsUpdate, PermFirewallsDelete,
 	PermRoutersCreate, PermRoutersGet, PermRoutersList, PermRoutersUpdate, PermRoutersDelete,
 	PermDisksCreate, PermDisksGet, PermDisksList, PermDisksDelete, PermDisksResize, PermDisksSetLabels, PermDisksUse,
@@ -325,12 +348,14 @@ var roles = []Role{
 	},
 	{
 		Name: "roles/compute.networkAdmin", Title: "Compute Network Admin",
-		Description: "Create and manage networks, subnetworks, routers and addresses; read firewall rules.",
+		Description: "Create and manage networks, subnetworks, routers, addresses and global addresses; remove peerings; read firewall rules.",
 		Permissions: slices.Concat(computeLocationRead, computeNetworkRead, []string{
 			PermProjectsGet, PermNetworksCreate, PermNetworksDelete, PermNetworksUpdatePolicy,
 			PermSubnetworksCreate, PermSubnetworksDelete, PermSubnetworksUse,
 			PermRoutersCreate, PermRoutersUpdate, PermRoutersDelete,
 			PermAddressesCreate, PermAddressesDelete, PermAddressesSetLabels, PermAddressesUse, PermSubnetworksUseExternalIP,
+			PermGlobalAddressesCreate, PermGlobalAddressesDelete, PermGlobalAddressesSetLabels, PermGlobalAddressesUse,
+			PermNetworksAddPeering, PermNetworksRemovePeering, PermNetworksUpdatePeering,
 		}),
 	},
 	{
@@ -343,8 +368,13 @@ var roles = []Role{
 	},
 	{
 		Name: "roles/compute.networkViewer", Title: "Compute Network Viewer",
-		Description: "Read networks, subnetworks, firewall rules, routers and addresses.",
+		Description: "Read networks, subnetworks, firewall rules, routers, addresses and global addresses.",
 		Permissions: slices.Concat(computeLocationRead, computeNetworkRead, []string{PermProjectsGet}),
+	},
+	{
+		Name: "roles/servicenetworking.networksAdmin", Title: "Service Networking Admin",
+		Description: "Connect networks to service producers through private services access, and remove those connections.",
+		Permissions: slices.Concat(serviceNetworking, []string{PermProjectsGet}),
 	},
 	{
 		Name: "roles/compute.storageAdmin", Title: "Compute Storage Admin",

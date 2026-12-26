@@ -51,7 +51,7 @@ const (
 // NetworkReconciler gives each ComputeNetwork its VPC and its security groups, which carry
 // the firewall rules of the network, creates the subnetworks of an auto mode network, and
 // gives the network the NAT gateway its Cloud NAT and external addresses go through, with the
-// routes of its VPC.
+// routes of its VPC, and the consumer side of the peering of its Service Networking connection.
 type NetworkReconciler struct {
 	Client client.Client
 	// APIReader reads a gateway from the cluster itself, for the addresses it last carried.
@@ -86,6 +86,12 @@ func (r *NetworkReconciler) SetupWithManager(manager ctrl.Manager) error {
 		})).
 		Watches(&v1alpha1.ComputeRouter{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []reconcile.Request {
 			return networkOf(object.GetNamespace(), object.(*v1alpha1.ComputeRouter).Spec.Network)
+		})).
+		Watches(&v1alpha1.ServiceNetworkingConnection{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []reconcile.Request {
+			return networkOf(object.GetNamespace(), object.GetName())
+		})).
+		Watches(&v1alpha1.ComputeGlobalAddress{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []reconcile.Request {
+			return networkOf(object.GetNamespace(), object.(*v1alpha1.ComputeGlobalAddress).Spec.Network)
 		})).
 		Watches(&kubeovn.Vpc{}, handler.EnqueueRequestsFromMapFunc(ownerRequest("ComputeNetwork"))).
 		Watches(&kubeovn.SecurityGroup{}, handler.EnqueueRequestsFromMapFunc(ownerRequest("ComputeNetwork"))).
@@ -142,7 +148,11 @@ func (r *NetworkReconciler) provision(ctx context.Context, network *v1alpha1.Com
 	if err := r.ensureAutoSubnetworks(ctx, network); err != nil {
 		return "", err
 	}
-	if err := errors.Join(firewallErr, r.reconcileGateway(ctx, network)); err != nil {
+	peering, err := r.peeringOf(ctx, network)
+	if err != nil {
+		return "", err
+	}
+	if err := errors.Join(firewallErr, r.reconcileGateway(ctx, network, peering.ranges), r.writePeering(ctx, network, peering)); err != nil {
 		return "", err
 	}
 	switch {

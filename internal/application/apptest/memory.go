@@ -108,6 +108,18 @@ func (s *ProjectStore) Create(_ context.Context, project rmdomain.Project) (rmdo
 	return project, nil
 }
 
+// ByNumber returns the project holding a number.
+func (s *ProjectStore) ByNumber(_ context.Context, number int64) (rmdomain.Project, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	for _, project := range s.m.projects {
+		if project.Number == number {
+			return project, nil
+		}
+	}
+	return rmdomain.Project{}, apierror.New(apierror.NotFound, "project number %d not found", number)
+}
+
 func (s *ProjectStore) Get(_ context.Context, projectID string) (rmdomain.Project, error) {
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()

@@ -1,8 +1,10 @@
 # Compute Engine: networking
 
 The gateway serves a subset of the Google **Compute Engine v1** REST API under `/compute/`:
-regions and zones, VPC networks, subnetworks, firewall rules, Cloud Routers with Cloud NAT, and
-static external addresses.
+regions and zones, VPC networks, subnetworks, firewall rules, Cloud Routers with Cloud NAT,
+static external addresses, and the internal ranges of private services access.
+The Service Networking connections that use those ranges are described in
+[service-networking.md](service-networking.md).
 Images, machine types and disks are described in [compute-disks.md](compute-disks.md), and
 instances in [compute-instances.md](compute-instances.md).
 
@@ -24,7 +26,7 @@ provider "google" {
 
 Supported Terraform resources: `google_compute_network`, `google_compute_subnetwork`,
 `google_compute_firewall`, `google_compute_router`, `google_compute_router_nat`,
-`google_compute_address`.
+`google_compute_address`, `google_compute_global_address` (purpose `VPC_PEERING`).
 
 ## Supported methods
 
@@ -36,11 +38,12 @@ permission.
 |---|---|---|
 | Regions | `list`, `get` | `/regions`, `/regions/{region}` |
 | Zones | `list`, `get` | `/zones`, `/zones/{zone}` |
-| Networks | `insert`, `list`, `get`, `delete` | `/global/networks` |
+| Networks | `insert`, `list`, `get`, `delete`, `removePeering` | `/global/networks` |
 | Subnetworks | `insert`, `list`, `get`, `delete`, `aggregatedList` | `/regions/{region}/subnetworks`, `/aggregated/subnetworks` |
 | Firewall rules | `insert`, `list`, `get`, `patch`, `update`, `delete` | `/global/firewalls` |
 | Routers | `insert`, `list`, `get`, `patch`, `update`, `delete`, `getRouterStatus` | `/regions/{region}/routers` |
 | Addresses | `insert`, `list`, `get`, `delete`, `setLabels`, `aggregatedList` | `/regions/{region}/addresses`, `/aggregated/addresses` |
+| Global addresses | `insert`, `list`, `get`, `delete`, `setLabels` | `/global/addresses` |
 | Operations | `get`, `wait` | `/global/operations`, `/regions/{region}/operations` |
 
 Creating, changing or deleting a firewall rule also needs `compute.networks.updatePolicy`. An
@@ -121,10 +124,14 @@ needs none of it, Kube-OVN configures its interface directly; a virtual machine 
   external network, or the special-purpose blocks `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`,
   `224.0.0.0/4` and `240.0.0.0/4`.
 - Nothing can be created in a network whose deletion has started.
-- No VPC peering, Shared VPC or cross-project references, routes, VPN or Interconnect.
+- No VPC peering between tenant networks (`addPeering`, `updatePeering`), Shared VPC or
+  cross-project references, routes, VPN or Interconnect. The only peering a network has is the
+  one of its [Service Networking connection](service-networking.md), which `removePeering`
+  deletes; `peerings[]` lists it.
+- A subnetwork may not overlap a range of its network reserved for private services access.
 - Deletion is refused, with reason `resourceInUseByAnotherResource`, while something depends on
-  the resource: a network that still has firewall rules, routers or subnetworks (those an auto
-  mode network made for itself go with it); a subnetwork that hosts the external gateway of its
+  the resource: a network that still has firewall rules, routers, subnetworks (those an auto
+  mode network made for itself go with it) or a Service Networking connection; a subnetwork that hosts the external gateway of its
   network, is named by a NAT, or has addresses in use; a static address an instance uses.
 
 **Firewall rules**
@@ -169,7 +176,8 @@ gcloud compute addresses describe demo-ip --project=demo-project --region=us-cen
 
 - **Regional and `EXTERNAL` only.** The IP is taken from the installation's external network,
   `RESERVING` until then and `RESERVED` after; `IN_USE` while an [instance](compute-instances.md#external-addresses)
-  uses it. Internal and global addresses, choosing the IP, promoting an ephemeral address,
+  uses it. Regional internal addresses, global addresses other than the ranges of
+  [private services access](service-networking.md), choosing the IP, promoting an ephemeral address,
   address ranges, purposes, IPv6 and `move` answer `501`.
 - The network tier is stored and returned; it changes nothing.
 - Deleting an address in use is refused with reason `resourceInUseByAnotherResource`.
@@ -178,8 +186,8 @@ gcloud compute addresses describe demo-ip --project=demo-project --region=us-cen
 
 **Quotas**
 
-- A project holds at most 15 networks, 100 subnetworks, 200 firewall rules, 10 routers and 8
-  static addresses, and its instances hold at most 8 external addresses at a time, unless the
+- A project holds at most 15 networks, 100 subnetworks, 200 firewall rules, 10 routers, 8
+  static addresses and 10 ranges for private services access, and its instances hold at most 8 external addresses at a time, unless the
   installation sets other values (`compute.quotas`). Past a quota the API answers `429` with
   reason `quotaExceeded`. Every network is a router in the cluster's shared network, and every
   NAT, gateway and external address takes an address from its external network: quotas keep one

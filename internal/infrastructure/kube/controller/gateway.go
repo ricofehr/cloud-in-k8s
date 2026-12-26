@@ -150,7 +150,7 @@ func externalSources(ctx context.Context, reader client.Reader, namespace, netwo
 
 // reconcileGateway gives a network the NAT gateway its Cloud NAT and the external addresses of
 // its instances go through, while it needs one, and writes the routes of its VPC.
-func (r *NetworkReconciler) reconcileGateway(ctx context.Context, network *v1alpha1.ComputeNetwork) error {
+func (r *NetworkReconciler) reconcileGateway(ctx context.Context, network *v1alpha1.ComputeNetwork, peered []string) error {
 	if r.ExternalSubnet == "" {
 		return nil
 	}
@@ -163,6 +163,10 @@ func (r *NetworkReconciler) reconcileGateway(ctx context.Context, network *v1alp
 		return err
 	}
 	scope := scopeOf(subnetworks, router)
+	// Traffic to the ranges of the network's connection stays inside, like that between its
+	// subnetworks: the producer reaches it only through the peering.
+	scope.internal = append(scope.internal, peered...)
+	slices.Sort(scope.internal)
 	sources, instancesNeedIt, err := externalSources(ctx, r.Client, network.Namespace, network.Name)
 	if err != nil {
 		return err
@@ -308,7 +312,8 @@ func withoutDefaultRoute(routes []kubeovn.StaticRoute) []kubeovn.StaticRoute {
 	return slices.DeleteFunc(slices.Clone(routes), func(route kubeovn.StaticRoute) bool { return route.CIDR == defaultRoute })
 }
 
-// patchRoutes applies a change to the routes of a network's VPC, when it changes anything.
+// patchRoutes applies a change to the routes and peerings of a network's VPC, when it changes
+// anything.
 func (r *NetworkReconciler) patchRoutes(ctx context.Context, network *v1alpha1.ComputeNetwork, change func(*kubeovn.Vpc)) error {
 	vpc := &kubeovn.Vpc{}
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: backendName(network)}, vpc); err != nil {
@@ -316,10 +321,13 @@ func (r *NetworkReconciler) patchRoutes(ctx context.Context, network *v1alpha1.C
 	}
 	before := vpc.DeepCopy()
 	change(vpc)
-	if slices.Equal(before.Spec.StaticRoutes, vpc.Spec.StaticRoutes) && slices.Equal(before.Spec.PolicyRoutes, vpc.Spec.PolicyRoutes) {
+	if slices.Equal(before.Spec.StaticRoutes, vpc.Spec.StaticRoutes) && slices.Equal(before.Spec.PolicyRoutes, vpc.Spec.PolicyRoutes) &&
+		slices.Equal(before.Spec.VpcPeerings, vpc.Spec.VpcPeerings) {
 		return nil
 	}
-	return r.Client.Patch(ctx, vpc, client.MergeFrom(before))
+	// Two steps of one reconcile patch the routes, each from the cache: the lock makes a patch
+	// built from a stale copy fail with a conflict, retried, instead of dropping the other's routes.
+	return r.Client.Patch(ctx, vpc, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
 // networkGateway reads the gateway of a network once it serves traffic: empty, with what is

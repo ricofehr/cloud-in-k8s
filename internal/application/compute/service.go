@@ -15,6 +15,7 @@ import (
 	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/operation"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/servicenetworking"
 )
 
 // Target kinds written into Compute operations.
@@ -51,6 +52,12 @@ type Service struct {
 	Disks       Store[domain.Disk]
 	Instances   Store[domain.Instance]
 	Addresses   Store[domain.Address]
+	// GlobalAddresses are the internal ranges reserved for VPC peering, Connections the private
+	// services access connections of networks, and ProducerSubnetworks the blocks producers took
+	// from them.
+	GlobalAddresses     Store[domain.GlobalAddress]
+	Connections         Store[servicenetworking.Connection]
+	ProducerSubnetworks Store[servicenetworking.ProducerSubnetwork]
 	// Images reports the state of the import of the catalogue's images.
 	Images ImageStatus
 	// Serial reads the serial port of instances.
@@ -181,6 +188,11 @@ var operationTargets = map[string]operationTarget{
 		metaOf(func(s *Service) Store[domain.Instance] { return s.Instances }, func(n domain.Instance) domain.Meta { return n.Meta })},
 	KindAddress: {domain.Addresses, iam.PermAddressesGet,
 		metaOf(func(s *Service) Store[domain.Address] { return s.Addresses }, func(n domain.Address) domain.Meta { return n.Meta })},
+	KindGlobalAddress: {domain.GlobalAddresses, iam.PermGlobalAddressesGet,
+		metaOf(func(s *Service) Store[domain.GlobalAddress] { return s.GlobalAddresses }, func(n domain.GlobalAddress) domain.Meta { return n.Meta })},
+	// Removing the peering of a network deletes its connection, which bears the network's name.
+	KindConnection: {domain.Networks, iam.PermNetworksGet,
+		metaOf(func(s *Service) Store[servicenetworking.Connection] { return s.Connections }, func(n servicenetworking.Connection) domain.Meta { return n.Meta })},
 }
 
 // CollectionOf returns the collection of the resources an operation of the given kind targets.

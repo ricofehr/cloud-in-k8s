@@ -72,10 +72,25 @@ func TestStores(t *testing.T) {
 		if err != nil || len(list) != 1 {
 			t.Errorf("list: %+v, %v", list, err)
 		}
+		object := &v1alpha1.Project{}
+		if err := env.Client.Get(ctx, client.ObjectKey{Name: projectID}, object); err != nil {
+			t.Fatal(err)
+		}
+		object.Status.ProjectNumber = 424242
+		if err := env.Client.Status().Update(ctx, object); err != nil {
+			t.Fatal(err)
+		}
+		if byNumber, err := projects.ByNumber(ctx, 424242); err != nil || byNumber.ID != projectID {
+			t.Errorf("by number: %+v, %v", byNumber, err)
+		}
+		_, err = projects.ByNumber(ctx, 7)
+		wantStatus(t, "unknown number", err, apierror.NotFound)
 		if err := projects.Delete(ctx, projectID); err != nil {
 			t.Fatal(err)
 		}
 		wantStatus(t, "delete missing", projects.Delete(ctx, projectID), apierror.NotFound)
+		_, err = projects.ByNumber(ctx, 424242)
+		wantStatus(t, "number of a deleted project", err, apierror.NotFound)
 	})
 
 	t.Run("service accounts", func(t *testing.T) {

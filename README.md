@@ -6,7 +6,8 @@ unmodified; behind the API, resources become Kubernetes objects.
 
 **Status: foundation, resource hierarchy, networking, disks, instances and workforce identity
 federation.** An organization with nested folders, projects, IAM inherited down that tree, authentication of service accounts and of people federated from an OpenID Connect
-identity provider, VPC networks, firewall rules, Cloud NAT, external addresses, public images,
+identity provider, VPC networks, firewall rules, Cloud NAT, external addresses, private services
+access, public images,
 persistent disks and virtual machine instances are implemented. Browser sign-in for people
 (`gcloud auth login --login-config`) is next. Cloud SQL, Cloud Run, Pub/Sub, load balancers and
 Certificate Manager are on the [roadmap](#roadmap).
@@ -25,6 +26,7 @@ of Google LLC; they are named here only to say which API the platform is compati
  |                /iam/v1/...                       |
  |                /cloudresourcemanager/v1/...      |
  |                /compute/v1/...                   |
+ |                /servicenetworking/v1/...         |
  |  authenticate -> authorize (IAM) -> use case     |
  +--------------------------------------------------+
               |  custom resources (the only datastore)
@@ -353,10 +355,11 @@ provider "google" {
   region      = "us-central1"
 
   # Provider 7.x sends service account calls through the "beta" setting: set both.
-  iam_custom_endpoint              = "http://127.0.0.1:8080/iam/v1/"
-  iam_beta_custom_endpoint         = "http://127.0.0.1:8080/iam/v1/"
-  resource_manager_custom_endpoint = "http://127.0.0.1:8080/cloudresourcemanager/v1/"
-  compute_custom_endpoint          = "http://127.0.0.1:8080/compute/v1/"
+  iam_custom_endpoint                = "http://127.0.0.1:8080/iam/v1/"
+  iam_beta_custom_endpoint           = "http://127.0.0.1:8080/iam/v1/"
+  resource_manager_custom_endpoint   = "http://127.0.0.1:8080/cloudresourcemanager/v1/"
+  compute_custom_endpoint            = "http://127.0.0.1:8080/compute/v1/"
+  service_networking_custom_endpoint = "http://127.0.0.1:8080/servicenetworking/v1/"
 }
 
 resource "google_service_account" "app" {
@@ -542,10 +545,11 @@ Start a task with `/new-task <what you want>` (Claude Code) or by asking the age
 
 | Service | Backing |
 |---|---|
-| Cloud SQL | CloudNativePG, PostgreSQL only |
+| Cloud SQL | CloudNativePG, PostgreSQL only, private IP through private services access |
 | Cloud Run | Deployment, Service and HTTPRoute |
 | Pub/Sub | NATS JetStream |
 | Load balancers and Certificate Manager | `LoadBalancer` Services and Gateway API; cert-manager |
+| Private Service Connect | forwarding rules to service attachments, after load balancers |
 
 Changes are specified with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under
 [`openspec/`](openspec/).

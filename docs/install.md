@@ -82,7 +82,7 @@ deletes the namespace and that workload with it.
 | `federation.administrators` | `[]` | `principal://` and `principalSet://` members of declared pools that hold the administrator roles on the organization. |
 | `compute.regions` | `us-central1` with zone `us-central1-a` and `autoSubnetCidr` `10.128.0.0/20` | Regions and zones the Compute API exposes. They are names: every zone is this cluster. A zone is named `<region>-<suffix>`; `autoSubnetCidr` is the range an auto mode network gets in the region. |
 | `compute.reservedRanges` | `[]` | Ranges no subnetwork may overlap. Required with the network backend. |
-| `compute.quotas` | 15 networks, 100 subnetworks, 200 firewall rules, 10 routers, 100 disks, 500 GB of disks in total, 20 instances, 24 vCPUs, 8 static addresses, 8 external addresses in use | How many resources of each kind one project may hold. |
+| `compute.quotas` | 15 networks, 100 subnetworks, 200 firewall rules, 10 routers, 100 disks, 500 GB of disks in total, 20 instances, 24 vCPUs, 8 static addresses, 8 external addresses in use, 10 ranges for private services access (`globalInternalAddresses`) | How many resources of each kind one project may hold. |
 | `compute.dnsServers` | `1.1.1.1`, `8.8.8.8` | DNS servers handed to instances, as IPv4 addresses. Instances sit outside the cluster network and cannot use the cluster's own DNS. |
 | `compute.maxDiskSizeGb` | `100` | Largest size of one disk, in GB. |
 | `compute.machineTypes` | `e2-micro`, `e2-small`, `f1-micro`, `g1-small` | Machine types the Compute API offers: name, vCPUs, memory. |
@@ -91,6 +91,7 @@ deletes the namespace and that workload with it.
 | `computeBackend.enabled` | `false` | Back images and disks with CDI. See [Compute backend](#compute-backend). |
 | `networkBackend.enabled` | `false` | Back networks, subnetworks, firewall rules and Cloud NAT with Kube-OVN and Multus. See [Network backend](#network-backend). |
 | `networkBackend.externalSubnet` | `""` | Kube-OVN Subnet that Cloud NAT and the external addresses of instances take their addresses from. Empty: neither. |
+| `networkBackend.peeringEndpointRange` | `169.254.128.0/17` | Link-local block the peerings of [private services access](services/service-networking.md) take their endpoints from, a `/30` per connection. Inside `169.254.0.0/16`, `/24` or larger. The default holds 8192 links, less the one around the metadata address `169.254.169.254`. Set it before the first connection: a change renumbers the links of existing connections, and fails those beyond a smaller block. |
 
 The chart refuses to render a configuration with no region, a region or zone listed twice, an
 invalid or overlapping range, or the network backend enabled without reserved ranges. It also

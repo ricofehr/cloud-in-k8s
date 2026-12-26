@@ -19,8 +19,8 @@ func TestUndescribedCallsAreFound(t *testing.T) {
 {"msg":"request","method":"DELETE","path":"/compute/v1/projects/demo/global/firewalls/rule-a","status":200}
 {"msg":"request","method":"GET","path":"/compute/v1/projects/demo/global/instances","status":404}
 {"msg":"request","method":"POST","path":"/compute/v1/projects/demo/global/networks/net-a/switchToCustomMode","status":501}
-{"msg":"request","method":"GET","path":"/compute/v1/projects/demo/global/addresses","status":200}
-{"msg":"request","method":"GET","path":"/compute/v1/projects/demo/global/addresses","status":200}
+{"msg":"request","method":"GET","path":"/compute/v1/projects/demo/global/forwardingRules","status":200}
+{"msg":"request","method":"GET","path":"/compute/v1/projects/demo/global/forwardingRules","status":200}
 {"msg":"request","method":"POST","path":"/iam/v1/projects/demo/serviceAccounts/a@demo.iam.gserviceaccount.com:sign","status":403}
 {"msg":"unmatched route","method":"GET","path":"/compute/v1/nothing"}
 not json at all
@@ -30,7 +30,7 @@ not json at all
 		t.Fatal(err)
 	}
 	want := []string{
-		"GET /compute/v1/projects/demo/global/addresses",
+		"GET /compute/v1/projects/demo/global/forwardingRules",
 		"POST /iam/v1/projects/demo/serviceAccounts/a@demo.iam.gserviceaccount.com:sign",
 	}
 	if got := undescribedCalls(t, path); !slices.Equal(got, want) {

@@ -230,6 +230,11 @@ the install instead of crash-looping the workloads; the binary applies the same 
 {{- if and .Values.networkBackend.enabled (not .Values.compute.reservedRanges) -}}
 {{- fail "compute.reservedRanges must name the ranges of the cluster (pods, services, nodes, external network) when networkBackend.enabled is true" -}}
 {{- end -}}
+{{- $endpoints := .Values.networkBackend.peeringEndpointRange | default "" | toString -}}
+{{- $endpointBounds := splitList " " (include "cloud-in-k8s.rangeBounds" (dict "cidr" $endpoints "what" "networkBackend.peeringEndpointRange")) -}}
+{{- if or (lt (index $endpointBounds 0 | atoi) 2851995648) (gt (index $endpointBounds 1 | atoi) 2852061183) (gt (index (splitList "/" $endpoints) 1 | atoi) 24) -}}
+{{- fail (printf "networkBackend.peeringEndpointRange %s must be a block of 169.254.0.0/16, /24 or larger" $endpoints) -}}
+{{- end -}}
 {{- range $kind, $quota := .Values.compute.quotas -}}
 {{- if lt (int $quota) 1 -}}
 {{- fail (printf "compute.quotas.%s must be at least 1" $kind) -}}
@@ -325,7 +330,7 @@ the install instead of crash-looping the workloads; the binary applies the same 
 {{- end -}}
 {{- end -}}
 {{- $federation := include "cloud-in-k8s.federation" . | fromJson -}}
-{{- dict "organization" $federation.organization "federation" $federation.federation "regions" .Values.compute.regions "reservedRanges" (.Values.compute.reservedRanges | default list) "networkBackend" (dict "enabled" .Values.networkBackend.enabled "externalSubnet" .Values.networkBackend.externalSubnet) "quotas" .Values.compute.quotas "computeBackend" (dict "enabled" .Values.computeBackend.enabled) "machineTypes" (.Values.compute.machineTypes | default list) "diskTypes" (.Values.compute.diskTypes | default list) "images" (.Values.compute.images | default list) "maxDiskSizeGb" .Values.compute.maxDiskSizeGb "compute" (dict "dnsServers" .Values.compute.dnsServers) | toJson -}}
+{{- dict "organization" $federation.organization "federation" $federation.federation "regions" .Values.compute.regions "reservedRanges" (.Values.compute.reservedRanges | default list) "networkBackend" (dict "enabled" .Values.networkBackend.enabled "externalSubnet" .Values.networkBackend.externalSubnet "peeringEndpointRange" $endpoints) "quotas" .Values.compute.quotas "computeBackend" (dict "enabled" .Values.computeBackend.enabled) "machineTypes" (.Values.compute.machineTypes | default list) "diskTypes" (.Values.compute.diskTypes | default list) "images" (.Values.compute.images | default list) "maxDiskSizeGb" .Values.compute.maxDiskSizeGb "compute" (dict "dnsServers" .Values.compute.dnsServers) | toJson -}}
 {{- end }}
 
 {{/* Mount of the configuration file, shared by the workloads that read it. */}}

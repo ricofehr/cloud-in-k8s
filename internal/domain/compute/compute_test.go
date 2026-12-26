@@ -124,11 +124,37 @@ func TestQuotas(t *testing.T) {
 	if limited, err := ParseTopology([]byte(withAddresses)); err != nil || limited.EffectiveQuotas().StaticAddresses != 2 || limited.EffectiveQuotas().InUseAddresses != 3 {
 		t.Errorf("address quotas: %+v, %v", limited.EffectiveQuotas(), err)
 	}
+	if DefaultQuotas.GlobalInternalAddresses != 10 {
+		t.Errorf("default global internal address quota: %+v", DefaultQuotas)
+	}
+	withRanges := strings.Replace(validTopology, `"reservedRanges"`, `"quotas":{"globalInternalAddresses":2},"reservedRanges"`, 1)
+	if limited, err := ParseTopology([]byte(withRanges)); err != nil || limited.EffectiveQuotas().GlobalInternalAddresses != 2 {
+		t.Errorf("global internal address quota: %+v, %v", limited.EffectiveQuotas(), err)
+	}
 	if err := CheckQuota("networks", 2, 3); err != nil {
 		t.Errorf("below the quota: %v", err)
 	}
 	if err := CheckQuota("networks", 3, 3); !apierror.Is(err, apierror.ResourceExhausted) || !strings.Contains(err.Error(), "3 networks") {
 		t.Errorf("at the quota: got %v", err)
+	}
+}
+
+func TestPeeringEndpointRange(t *testing.T) {
+	defaults, err := ParseTopology([]byte(validTopology))
+	if err != nil || defaults.EffectivePeeringEndpointRange() != netip.MustParsePrefix("169.254.128.0/17") {
+		t.Errorf("default peering endpoint block: %v, %v", defaults.EffectivePeeringEndpointRange(), err)
+	}
+	with := func(block string) string {
+		return strings.Replace(validTopology, `"externalSubnet":"external"`, `"externalSubnet":"external","peeringEndpointRange":"`+block+`"`, 1)
+	}
+	if configured, err := ParseTopology([]byte(with("169.254.10.0/24"))); err != nil ||
+		configured.EffectivePeeringEndpointRange() != netip.MustParsePrefix("169.254.10.0/24") {
+		t.Errorf("configured peering endpoint block: %v, %v", configured.EffectivePeeringEndpointRange(), err)
+	}
+	for _, block := range []string{"10.0.0.0/24", "169.254.10.0/25", "169.0.0.0/8", "169.254.10.1/24", "x"} {
+		if _, err := ParseTopology([]byte(with(block))); err == nil || !strings.Contains(err.Error(), "peeringEndpointRange") {
+			t.Errorf("peering endpoint block %s: got %v", block, err)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/operation"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/servicenetworking"
 )
 
 // InsertNetwork starts the creation of a network.
@@ -126,6 +127,18 @@ func (s *Service) networkDependents(ctx context.Context, network domain.Network)
 			return domain.InUse("network %q is in use by router %q", network.Name, router.Name)
 		}
 	}
+	if _, err := s.Connections.Get(ctx, network.ProjectID, "", network.Name); err == nil {
+		return domain.InUse("network %q is in use by peering %q", network.Name, servicenetworking.PeeringName)
+	} else if !apierror.Is(err, apierror.NotFound) {
+		return err
+	}
+	ranges, err := s.GlobalRangesOf(ctx, network.ProjectID, network.Name)
+	if err != nil {
+		return err
+	}
+	if len(ranges) > 0 {
+		return domain.InUse("network %q is in use by global address %q", network.Name, ranges[0].Name)
+	}
 	// The subnetworks of an auto mode network go with it: its instances are what holds it.
 	instances, err := s.instancesUsing(ctx, network.ProjectID)
 	if err != nil {
@@ -184,7 +197,11 @@ func (s *Service) InsertSubnetwork(ctx context.Context, caller auth.Principal, s
 	if err := domain.CheckQuota("subnetworks", held, s.Topology.EffectiveQuotas().Subnetworks); err != nil {
 		return operation.Ref{}, err
 	}
-	if err := s.Topology.CheckRange(subnetwork.Range, byNetwork[network.Name]); err != nil {
+	ranges, err := s.GlobalRangesOf(ctx, subnetwork.ProjectID, network.Name)
+	if err != nil {
+		return operation.Ref{}, err
+	}
+	if err := s.Topology.CheckSubnetworkRange(subnetwork.Range, byNetwork[network.Name], ranges); err != nil {
 		return operation.Ref{}, err
 	}
 	id, err := s.NewID()
