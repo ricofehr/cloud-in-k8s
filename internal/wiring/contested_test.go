@@ -54,7 +54,7 @@ func (p *platform) bootstrapRacedBy(poolID string, race func()) error {
 // to, empty when it is not pinned.
 func (p *platform) pinnedAdministrator(member string) string {
 	p.t.Helper()
-	policy, err := (&store.Policies{Client: p.env.Client, PlatformNamespace: kubetest.PlatformNamespace}).GetAdmin(ctx)
+	policy, err := (&store.Policies{Client: p.env.Client, PlatformNamespace: kubetest.PlatformNamespace}).GetOrganization(ctx)
 	if err != nil {
 		p.t.Fatal(err)
 	}

@@ -53,6 +53,10 @@ rules:
   - apiGroups: ["cloudk8s.dev"]
     resources: ["projects", "iamserviceaccounts", "iamserviceaccountkeys"]
     verbs: ["get", "list", "create", "update", "delete"]
+  # Folders are cluster-scoped, like the organization they sit under.
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["folders"]
+    verbs: ["get", "list", "create", "update", "delete"]
   - apiGroups: ["cloudk8s.dev"]
     resources: ["iampolicies"]
     verbs: ["get", "update"]
@@ -79,7 +83,8 @@ rules:
     verbs: ["get", "list", "create", "update", "delete"]
   {{- end }}
 ---
-# It creates the token signing key on first start, then only reads it.
+# It creates the token signing key on first start, then only reads it. It keeps the policy of each
+# folder in this namespace, and serializes the changes to the hierarchy with a lease here.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -95,6 +100,18 @@ rules:
     resources: ["secrets"]
     resourceNames: ["cloud-in-k8s-signing-key"]
     verbs: ["get"]
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["iampolicies"]
+    verbs: ["list", "create", "delete"]
+  # Kubernetes cannot restrict create by name: the other verbs are held on the hierarchy lease
+  # only, away from the controller's leader election lease.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["hierarchy"]
+    verbs: ["get", "update", "delete"]
   {{- if .Values.computeBackend.enabled }}
   # With a compute backend it reads, in this namespace only, whether each image of the catalogue
   # has been imported.

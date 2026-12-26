@@ -85,7 +85,7 @@ func (b *Bootstrapper) Run(ctx context.Context) error {
 	if err := b.deliverKey(ctx, admin); err != nil {
 		return err
 	}
-	return b.ReconcileFederation(ctx)
+	return b.ReconcileFederation(ctx, admin.Identity())
 }
 
 // ReconcileFederation keeps the declared pools first, so that the federated administrators are
@@ -93,11 +93,11 @@ func (b *Bootstrapper) Run(ctx context.Context) error {
 // instance because someone holding the pool admin role creates it again through the API while
 // the run replaces it, holds back nothing else: the other pools, the removals and the
 // administrators are applied, the administrators of a pool that is not declared are left out,
-// and the run then fails naming that pool. The administrator service account's own bindings are
-// left as they are.
-func (b *Bootstrapper) ReconcileFederation(ctx context.Context) error {
+// and the run then fails naming that pool. The administrator service account is bound again to
+// the administrator roles, should a write through the API have removed it.
+func (b *Bootstrapper) ReconcileFederation(ctx context.Context, admin iam.Identity) error {
 	poolsErr := b.Workforce.ReconcileDeclared(ctx, b.Federation.Pools)
-	_, adminsErr := b.IAM.SetFederatedAdministrators(ctx, b.Federation.Administrators)
+	_, adminsErr := b.IAM.SetFederatedAdministrators(ctx, admin, b.Federation.Administrators)
 	if adminsErr != nil {
 		adminsErr = fmt.Errorf("set the federated platform administrators: %w", adminsErr)
 	}

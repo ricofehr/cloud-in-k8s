@@ -21,7 +21,10 @@ var organizationIDPattern = regexp.MustCompile(`^[0-9]{1,19}$`)
 // A provider of an issuer that is neither allowed nor declared must carry its keys inline.
 type Federation struct {
 	OrganizationID string
-	AllowedIssuers []string
+	// OrganizationDisplayName is the display name the installation gives its organization;
+	// empty when it states none.
+	OrganizationDisplayName string
+	AllowedIssuers          []string
 	// Pools are the workforce pools the installation declares, each with its providers. They are
 	// kept as declared at every install and upgrade, and are read-only through the API.
 	Pools []DeclaredWorkforcePool
@@ -44,7 +47,8 @@ type DeclaredWorkforcePool struct {
 // federation; the rest of the file is read by others.
 type federationFile struct {
 	Organization struct {
-		ID string `json:"id"`
+		ID          string `json:"id"`
+		DisplayName string `json:"displayName"`
 	} `json:"organization"`
 	// Federation is nil when the file holds no federation section.
 	Federation *federationSection `json:"federation"`
@@ -81,7 +85,9 @@ func ParseFederation(raw []byte) (Federation, error) {
 	if err := json.Unmarshal(raw, &file); err != nil {
 		return Federation{}, fmt.Errorf("the configuration is not valid JSON: %w", err)
 	}
-	federation := Federation{OrganizationID: file.Organization.ID, Stated: file.Federation != nil}
+	federation := Federation{
+		OrganizationID: file.Organization.ID, OrganizationDisplayName: file.Organization.DisplayName, Stated: file.Federation != nil,
+	}
 	if federation.OrganizationID == "" {
 		federation.OrganizationID = DefaultOrganizationID
 	}
@@ -179,14 +185,18 @@ func (f Federation) validateDeclared(entry DeclaredWorkforcePool, declared map[s
 	return nil
 }
 
+// OrganizationIDOrDefault is the id of the installation's organization.
+func (f Federation) OrganizationIDOrDefault() string {
+	if f.OrganizationID == "" {
+		return DefaultOrganizationID
+	}
+	return f.OrganizationID
+}
+
 // Organization is the resource name of the installation's organization, the parent of every
 // workforce pool.
 func (f Federation) Organization() string {
-	id := f.OrganizationID
-	if id == "" {
-		id = DefaultOrganizationID
-	}
-	return "organizations/" + id
+	return "organizations/" + f.OrganizationIDOrDefault()
 }
 
 // IssuerAllowed reports whether the gateway may fetch the signing keys of an issuer. Issuers are

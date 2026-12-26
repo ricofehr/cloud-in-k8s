@@ -8,7 +8,8 @@
       "type": ["object", "null"],
       "additionalProperties": false,
       "properties": {
-        "id": {}
+        "id": {},
+        "displayName": {"type": ["string", "null"]}
       }
     },
     "federation": {

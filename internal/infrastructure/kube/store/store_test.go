@@ -230,7 +230,7 @@ func TestStores(t *testing.T) {
 			t.Errorf("write without etag refused: %v", err)
 		}
 
-		if admin, err := policies.GetAdmin(ctx); err != nil || len(admin.Bindings) != 0 {
+		if admin, err := policies.GetOrganization(ctx); err != nil || len(admin.Bindings) != 0 {
 			t.Errorf("admin policy before bootstrap: %+v, %v", admin, err)
 		}
 		adminPolicy := iam.Grant(iam.Identity{Email: "admin@x.iam.gserviceaccount.com", UniqueID: "100000000000000000002"}, "roles/owner")
@@ -240,14 +240,14 @@ func TestStores(t *testing.T) {
 		if err := policies.EnsureAdmin(ctx, iam.Policy{}); err != nil {
 			t.Fatal(err)
 		}
-		if admin, err := policies.GetAdmin(ctx); err != nil || len(admin.Bindings) != 1 {
+		if admin, err := policies.GetOrganization(ctx); err != nil || len(admin.Bindings) != 1 {
 			t.Errorf("second EnsureAdmin overwrote the policy: %+v, %v", admin, err)
 		}
 	})
 
 	t.Run("administrator policy", func(t *testing.T) {
 		policies := &store.Policies{Client: env.Client, PlatformNamespace: kubetest.PlatformNamespace}
-		admin, err := policies.GetAdmin(ctx)
+		admin, err := policies.GetOrganization(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -255,20 +255,20 @@ func TestStores(t *testing.T) {
 		changed := admin
 		changed.Bindings = append(changed.Bindings, iam.Binding{Role: "roles/owner", Members: []string{admins}})
 		changed.MemberIDs = map[string]string{admins: "pool-uid"}
-		written, err := policies.SetAdmin(ctx, changed)
+		written, err := policies.SetOrganization(ctx, changed)
 		if err != nil || written.Etag == admin.Etag || len(written.Bindings) != 2 || written.MemberIDs[admins] != "pool-uid" {
 			t.Fatalf("set the administrator policy: %+v, %v", written, err)
 		}
-		_, err = policies.SetAdmin(ctx, iam.Policy{Etag: admin.Etag})
+		_, err = policies.SetOrganization(ctx, iam.Policy{Etag: admin.Etag})
 		wantStatus(t, "stale etag", err, apierror.Aborted)
 
 		object := &v1alpha1.IAMPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: kubetest.PlatformNamespace, Name: v1alpha1.PlatformPolicyName}}
 		if err := env.Client.Delete(ctx, object); err != nil {
 			t.Fatal(err)
 		}
-		_, err = policies.SetAdmin(ctx, iam.Policy{Etag: written.Etag})
+		_, err = policies.SetOrganization(ctx, iam.Policy{Etag: written.Etag})
 		wantStatus(t, "etag of a policy that is gone", err, apierror.Aborted)
-		created, err := policies.SetAdmin(ctx, iam.Policy{Bindings: written.Bindings, MemberIDs: written.MemberIDs})
+		created, err := policies.SetOrganization(ctx, iam.Policy{Bindings: written.Bindings, MemberIDs: written.MemberIDs})
 		if err != nil || created.Etag == "" || len(created.Bindings) != 2 {
 			t.Errorf("create the administrator policy: %+v, %v", created, err)
 		}

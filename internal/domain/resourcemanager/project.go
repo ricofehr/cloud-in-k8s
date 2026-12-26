@@ -1,4 +1,4 @@
-// Package resourcemanager holds the project model.
+// Package resourcemanager holds the resource hierarchy: the organization, folders and projects.
 package resourcemanager
 
 import (
@@ -30,6 +30,9 @@ type Project struct {
 	// of that account or the UID of that person's workforce pool.
 	Creator         string
 	CreatorUniqueID string
+	// Parent is the organization or folder holding the project; the zero value stands for the
+	// organization, which is where every project stored before folders existed sits.
+	Parent Ref
 	// UID identifies one incarnation of the project id.
 	UID string
 	// Failure says why the platform gave up provisioning the project; empty otherwise.

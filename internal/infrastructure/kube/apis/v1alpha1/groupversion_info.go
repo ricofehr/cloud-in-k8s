@@ -24,6 +24,7 @@ var (
 func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(GroupVersion,
 		&Project{}, &ProjectList{},
+		&Folder{}, &FolderList{},
 		&IAMServiceAccount{}, &IAMServiceAccountList{},
 		&IAMServiceAccountKey{}, &IAMServiceAccountKeyList{},
 		&IAMPolicy{}, &IAMPolicyList{},
@@ -53,8 +54,19 @@ const (
 	OwnerUIDLabel = "cloudk8s.dev/owner-uid"
 	// ProjectPolicyName is the name of the one IAMPolicy of a project namespace.
 	ProjectPolicyName = "project"
-	// PlatformPolicyName is the name of the administrator IAMPolicy in the platform namespace.
+	// PlatformPolicyName is the name of the IAMPolicy of the organization, which grants the
+	// platform administrators their rights, in the platform namespace.
 	PlatformPolicyName = "platform"
+	// FolderPolicyPrefix starts the name of the IAMPolicy of a folder in the platform namespace,
+	// followed by the folder id.
+	FolderPolicyPrefix = "folder-"
+	// PolicyOfLabel marks a policy of the platform namespace with the kind of node it belongs to.
+	PolicyOfLabel = "cloudk8s.dev/policy-of"
+	// PolicyOfFolder is the value of PolicyOfLabel on the policy of a folder.
+	PolicyOfFolder = "folder"
+	// DeclaredAdministratorsAnnotation records, on the organization policy, the federated
+	// members the bootstrap last bound as administrators, as a JSON list.
+	DeclaredAdministratorsAnnotation = "cloudk8s.dev/declared-administrators"
 	// ConditionReady is the condition type reporting that a resource is provisioned.
 	ConditionReady = "Ready"
 	// ReasonNamespaceConflict marks a project that can never be provisioned because a namespace

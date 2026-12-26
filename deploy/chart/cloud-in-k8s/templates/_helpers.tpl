@@ -139,7 +139,7 @@ an attribute value 1 to 2048 bytes, none of them with a control character. Takes
 
 {{/*
 The organization and federation settings of the configuration file, as JSON: the organization
-id, the allowed issuers, the declared workforce pools with their providers and the federated
+id and display name, the allowed issuers, the declared workforce pools with their providers and the federated
 administrators. Every refusal names the pool, the provider and the field, or the member.
 */}}
 {{- define "cloud-in-k8s.federation" -}}
@@ -216,7 +216,7 @@ administrators. Every refusal names the pool, the provider and the field, or the
 {{- fail (printf "federation.administrators: %q names workforce pool %q, which federation.workforcePools does not declare" (toString $member) $poolID) -}}
 {{- end -}}
 {{- end -}}
-{{- dict "organization" (dict "id" $organization) "federation" (dict "allowedIssuers" ($federation.allowedIssuers | default list) "workforcePools" $declared "administrators" ($federation.administrators | default list)) | toJson -}}
+{{- dict "organization" (dict "id" $organization "displayName" ((.Values.organization | default dict).displayName | default "" | toString)) "federation" (dict "allowedIssuers" ($federation.allowedIssuers | default list) "workforcePools" $declared "administrators" ($federation.administrators | default list)) | toJson -}}
 {{- end }}
 
 {{/*

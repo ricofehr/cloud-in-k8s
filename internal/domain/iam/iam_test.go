@@ -66,6 +66,9 @@ func TestRoleCatalogue(t *testing.T) {
 		"roles/compute.networkAdmin", "roles/compute.securityAdmin", "roles/compute.networkViewer",
 		"roles/compute.storageAdmin", "roles/compute.instanceAdmin.v1", "roles/compute.networkUser",
 		"roles/iam.workforcePoolAdmin", "roles/iam.workforcePoolViewer",
+		"roles/resourcemanager.organizationAdmin", "roles/resourcemanager.organizationViewer",
+		"roles/resourcemanager.folderAdmin", "roles/resourcemanager.folderCreator", "roles/resourcemanager.folderEditor",
+		"roles/resourcemanager.folderViewer", "roles/resourcemanager.folderMover", "roles/resourcemanager.projectMover",
 	}
 	for _, name := range required {
 		role, ok := LookupRole(name)
@@ -217,6 +220,45 @@ func TestGranted(t *testing.T) {
 	}
 	if got := Granted(bobID, []string{PermServiceAccountsGet}, policy); got == nil || len(got) != 0 {
 		t.Errorf("want an empty, non-nil list, got %v", got)
+	}
+}
+
+func TestHierarchyRoles(t *testing.T) {
+	exact := map[string][]string{
+		"roles/resourcemanager.organizationAdmin":  slices.Concat(organizationPermissions, folderPermissions, projectPolicyAccess),
+		"roles/resourcemanager.organizationViewer": {PermOrganizationsGet},
+		"roles/resourcemanager.folderAdmin":        slices.Concat(folderPermissions, projectPolicyAccess, []string{PermProjectsMove, PermOrganizationsGet}),
+		"roles/resourcemanager.folderCreator":      {PermFoldersCreate, PermFoldersGet, PermFoldersList},
+		"roles/resourcemanager.folderEditor":       {PermFoldersGet, PermFoldersList, PermFoldersUpdate, PermFoldersGetIAMPolicy},
+		"roles/resourcemanager.folderViewer":       {PermFoldersGet, PermFoldersList},
+		"roles/resourcemanager.folderMover":        {PermFoldersMove, PermFoldersGet, PermFoldersList},
+		"roles/resourcemanager.projectMover":       {PermProjectsGet, PermProjectsUpdate, PermProjectsMove, PermFoldersGet, PermFoldersList},
+		"roles/resourcemanager.projectCreator":     {PermProjectsCreate},
+	}
+	for name, want := range exact {
+		role, _ := LookupRole(name)
+		if !slices.Equal(slices.Sorted(slices.Values(role.Permissions)), slices.Sorted(slices.Values(want))) {
+			t.Errorf("%s holds %v, want %v", name, role.Permissions, want)
+		}
+	}
+	holds := func(roleName, permission string) bool {
+		role, _ := LookupRole(roleName)
+		return slices.Contains(role.Permissions, permission)
+	}
+	for _, permission := range slices.Concat(organizationPermissions, folderPermissions, []string{PermProjectsMove}) {
+		if !holds("roles/owner", permission) {
+			t.Errorf("owner lacks %s", permission)
+		}
+		if holds("roles/viewer", permission) != isRead(permission) {
+			t.Errorf("viewer: unexpected grant state of %s", permission)
+		}
+		wantEditor := isRead(permission) || permission == PermFoldersUpdate
+		if holds("roles/editor", permission) != wantEditor {
+			t.Errorf("editor: unexpected grant state of %s", permission)
+		}
+	}
+	if holds("roles/owner", PermProjectsCreate) || holds("roles/editor", PermProjectsCreate) {
+		t.Error("owner or editor holds resourcemanager.projects.create")
 	}
 }
 

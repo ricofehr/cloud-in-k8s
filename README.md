@@ -4,8 +4,8 @@ A private cloud that speaks the **Google Cloud API** on top of a Kubernetes clus
 `gcloud` or the Terraform Google provider at it with endpoint overrides and they work
 unmodified; behind the API, resources become Kubernetes objects.
 
-**Status: foundation, networking, disks, instances and workforce identity federation.**
-Projects, IAM, authentication of service accounts and of people federated from an OpenID Connect
+**Status: foundation, resource hierarchy, networking, disks, instances and workforce identity
+federation.** An organization with nested folders, projects, IAM inherited down that tree, authentication of service accounts and of people federated from an OpenID Connect
 identity provider, VPC networks, firewall rules, Cloud NAT, external addresses, public images,
 persistent disks and virtual machine instances are implemented. Browser sign-in for people
 (`gcloud auth login --login-config`) is next. Cloud SQL, Cloud Run, Pub/Sub, load balancers and
@@ -114,6 +114,29 @@ gcloud projects list
 
 `--no-enable-cloud-apis` is required: the Service Usage API it would otherwise call is not part
 of the platform.
+
+### Organization and folders (Resource Manager)
+
+The installation has one organization, `0` unless the chart values say otherwise. Folders nest
+below it, projects go in folders, and a role bound on the organization or on a folder holds in
+everything below it:
+
+```sh
+gcloud organizations list
+gcloud resource-manager folders create --display-name=engineering --organization=0
+gcloud resource-manager folders list --organization=0
+ENG=$(gcloud resource-manager folders list --organization=0 \
+  --filter=displayName=engineering --format='value(name.basename())')
+gcloud resource-manager folders create --display-name=platform --folder="$ENG"
+
+gcloud projects create team-project --folder="$ENG" --no-enable-cloud-apis
+gcloud projects get-ancestors team-project
+gcloud beta projects move team-project --organization=0   # needs the beta component
+```
+
+`gcloud resource-manager folders add-iam-policy-binding` and `gcloud organizations
+add-iam-policy-binding` grant a role on a folder or on the organization, as
+`gcloud projects add-iam-policy-binding` does on a project.
 
 ### Service accounts, keys and roles (IAM)
 
@@ -315,7 +338,10 @@ gcloud compute networks delete demo-net demo-auto --project=demo-project
 
 gcloud auth activate-service-account --key-file=admin.json
 gcloud iam workforce-pools delete partners --location=global
-gcloud projects delete demo-project
+gcloud projects delete demo-project team-project
+PLATFORM=$(gcloud resource-manager folders list --folder="$ENG" --format='value(name.basename())')
+gcloud resource-manager folders delete "$PLATFORM"
+gcloud resource-manager folders delete "$ENG"
 ```
 
 ## Use it with Terraform
@@ -412,8 +438,42 @@ resource "google_compute_address" "vm" {
 }
 ```
 
-The suite's own configuration, with a router and Cloud NAT, and a disk attached to an instance, is in
-[`test/e2e/terraform`](test/e2e/terraform).
+Folders and the organization policy are the platform administrator's: give them a provider of
+their own, with the v3 endpoint, which serves folders:
+
+```hcl
+provider "google" {
+  alias       = "admin"
+  credentials = file("admin.json")
+
+  resource_manager_custom_endpoint    = "http://127.0.0.1:8080/cloudresourcemanager/v1/"
+  resource_manager_v3_custom_endpoint = "http://127.0.0.1:8080/cloudresourcemanager/v3/"
+}
+
+resource "google_folder" "team" {
+  provider            = google.admin
+  display_name        = "team"
+  parent              = "organizations/0"
+  deletion_protection = false
+}
+
+resource "google_folder_iam_member" "app_viewer" {
+  provider = google.admin
+  folder   = google_folder.team.name
+  role     = "roles/resourcemanager.folderViewer"
+  member   = google_service_account.app.member
+}
+
+resource "google_organization_iam_member" "app_org_viewer" {
+  provider = google.admin
+  org_id   = "0"
+  role     = "roles/resourcemanager.organizationViewer"
+  member   = google_service_account.app.member
+}
+```
+
+The suite's own configuration, with a router and Cloud NAT, a disk attached to an instance, and
+nested folders, is in [`test/e2e/terraform`](test/e2e/terraform).
 
 ## Explore the API
 

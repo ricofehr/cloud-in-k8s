@@ -23,7 +23,7 @@ its endpoint override:
 
 | Google service | Prefix | `gcloud` override | Terraform provider setting |
 |---|---|---|---|
-| Cloud Resource Manager v1 | `/cloudresourcemanager/` | `CLOUDSDK_API_ENDPOINT_OVERRIDES_CLOUDRESOURCEMANAGER` | `resource_manager_custom_endpoint` |
+| Cloud Resource Manager v1, v2, v3 | `/cloudresourcemanager/` | `CLOUDSDK_API_ENDPOINT_OVERRIDES_CLOUDRESOURCEMANAGER` | `resource_manager_custom_endpoint` (v1), `resource_manager_v3_custom_endpoint` (v3) |
 | IAM v1 | `/iam/` | `CLOUDSDK_API_ENDPOINT_OVERRIDES_IAM` | `iam_custom_endpoint`, `iam_beta_custom_endpoint` |
 | Compute Engine v1 | `/compute/` | `CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE` | `compute_custom_endpoint` |
 
@@ -31,7 +31,7 @@ Status of the Google services the platform aims at:
 
 | Service | Status | Backed by |
 |---|---|---|
-| Resource Manager (projects) | implemented | a Kubernetes namespace per project |
+| Resource Manager (organization, folders, projects) | implemented | one organization from the configuration; a cluster-scoped `Folder` per folder; a Kubernetes namespace per project |
 | IAM (service accounts, keys, roles, policies, workforce pools and providers) | implemented | custom resources; roles compiled into the binary |
 | Authentication (service account keys) | implemented | platform-signed tokens |
 | Security Token Service (workforce identity federation: token exchange, introspection) | implemented | ID tokens of an OpenID Connect provider, verified with its keys; platform-signed tokens |
@@ -57,18 +57,68 @@ Details and differences: [docs/services/resource-manager.md](docs/services/resou
 
 | Method | Path | What it does | Requires |
 |---|---|---|---|
-| `POST` | `/cloudresourcemanager/v1/projects` | Create a project; returns an operation | resourcemanager.projects.create |
+| `POST` | `/cloudresourcemanager/v1/projects` | Create a project under the organization or a folder; returns an operation | resourcemanager.projects.create |
 | `GET` | `/cloudresourcemanager/v1/projects` | List the projects the caller may get | any authenticated caller |
 | `GET` | `/cloudresourcemanager/v1/projects/{project}` | Get a project by id or number | resourcemanager.projects.get |
-| `PUT` | `/cloudresourcemanager/v1/projects/{project}` | Change the display name and labels of a project | resourcemanager.projects.update |
+| `PUT` | `/cloudresourcemanager/v1/projects/{project}` | Change the display name and labels of a project, or move it to another parent | resourcemanager.projects.update; to move it, resourcemanager.projects.move and resourcemanager.projects.create on the destination |
 | `DELETE` | `/cloudresourcemanager/v1/projects/{project}` | Delete a project and everything it owns | resourcemanager.projects.delete |
 | `POST` | `/cloudresourcemanager/v1/projects/{project}:getIamPolicy` | Get the IAM policy of a project | resourcemanager.projects.getIamPolicy |
 | `POST` | `/cloudresourcemanager/v1/projects/{project}:setIamPolicy` | Replace the IAM policy of a project | resourcemanager.projects.setIamPolicy |
 | `POST` | `/cloudresourcemanager/v1/projects/{project}:testIamPermissions` | Test which permissions the caller holds on a project | any authenticated caller |
-| `GET` | `/cloudresourcemanager/v1/operations/{operation}` | Poll the operation of a project creation | resourcemanager.projects.get |
+| `POST` | `/cloudresourcemanager/v1/projects/{project}:getAncestry` | List the project, the folders above it and the organization | resourcemanager.projects.get |
+| `GET` | `/cloudresourcemanager/v1/operations/{operation}` | Poll the operation of a project creation or of a folder change | resourcemanager.projects.get on the project, or resourcemanager.folders.get on the folder |
 
 Projects are listed and read by id or number; the list holds only the projects the caller may
 get, and accepts the `filter` terms `gcloud` and Terraform use.
+
+**Organization**
+
+The installation has one organization, `organizations/{id}` with the id and display name of
+the chart values. Its IAM policy is the platform policy: a role bound there holds on every
+folder and project.
+
+| Method | Path | What it does | Requires |
+|---|---|---|---|
+| `GET` | `/cloudresourcemanager/v1/organizations/{organization}` | Get the organization of the installation | resourcemanager.organizations.get |
+| `POST` | `/cloudresourcemanager/v1/organizations:search` | List the organization when the caller may get it | any authenticated caller |
+| `POST` | `/cloudresourcemanager/v1/organizations/{organization}:getIamPolicy` | Get the IAM policy of the organization | resourcemanager.organizations.getIamPolicy |
+| `POST` | `/cloudresourcemanager/v1/organizations/{organization}:setIamPolicy` | Replace the IAM policy of the organization | resourcemanager.organizations.setIamPolicy |
+| `POST` | `/cloudresourcemanager/v1/organizations/{organization}:testIamPermissions` | Test which permissions the caller holds on the organization | any authenticated caller |
+
+**Folders**
+
+Folders nest up to ten levels under the organization. Each is a cluster-scoped `Folder` custom
+resource with a random 12-digit id; its IAM policy is an `IAMPolicy` named `folder-<id>` in the
+platform namespace, owned by the folder. `gcloud` calls v2, the Terraform provider v3; both
+serve the same folders. Every change to the tree takes a Lease named `hierarchy` in the platform
+namespace first, so concurrent moves cannot make a cycle.
+
+| Method | Path | What it does | Requires |
+|---|---|---|---|
+| `POST` | `/cloudresourcemanager/v2/folders` | Create a folder, its parent in the parent query parameter; returns a done operation | resourcemanager.folders.create |
+| `GET` | `/cloudresourcemanager/v2/folders` | List the folders of a parent that the caller may get | resourcemanager.folders.list |
+| `POST` | `/cloudresourcemanager/v2/folders:search` | Search the folders the caller may get | any authenticated caller |
+| `GET` | `/cloudresourcemanager/v2/folders/{folder}` | Get a folder | resourcemanager.folders.get |
+| `PATCH` | `/cloudresourcemanager/v2/folders/{folder}` | Change the display name of a folder | resourcemanager.folders.update |
+| `DELETE` | `/cloudresourcemanager/v2/folders/{folder}` | Delete an empty folder at once; returns the folder | resourcemanager.folders.delete |
+| `POST` | `/cloudresourcemanager/v2/folders/{folder}:move` | Move a folder to another parent; returns a done operation | resourcemanager.folders.move, and resourcemanager.folders.create on the destination |
+| `POST` | `/cloudresourcemanager/v2/folders/{folder}:getIamPolicy` | Get the IAM policy of a folder | resourcemanager.folders.getIamPolicy |
+| `POST` | `/cloudresourcemanager/v2/folders/{folder}:setIamPolicy` | Replace the IAM policy of a folder | resourcemanager.folders.setIamPolicy |
+| `POST` | `/cloudresourcemanager/v2/folders/{folder}:testIamPermissions` | Test which permissions the caller holds on a folder | any authenticated caller |
+
+| Method | Path | What it does | Requires |
+|---|---|---|---|
+| `POST` | `/cloudresourcemanager/v3/folders` | Create a folder, its parent in the body; returns a done operation | resourcemanager.folders.create |
+| `GET` | `/cloudresourcemanager/v3/folders` | List the folders of a parent that the caller may get | resourcemanager.folders.list |
+| `GET` | `/cloudresourcemanager/v3/folders:search` | Search the folders the caller may get | any authenticated caller |
+| `GET` | `/cloudresourcemanager/v3/folders/{folder}` | Get a folder | resourcemanager.folders.get |
+| `PATCH` | `/cloudresourcemanager/v3/folders/{folder}` | Change the display name of a folder | resourcemanager.folders.update |
+| `DELETE` | `/cloudresourcemanager/v3/folders/{folder}` | Delete an empty folder at once; returns a done operation | resourcemanager.folders.delete |
+| `POST` | `/cloudresourcemanager/v3/folders/{folder}:move` | Move a folder to another parent; returns a done operation | resourcemanager.folders.move, and resourcemanager.folders.create on the destination |
+| `POST` | `/cloudresourcemanager/v3/folders/{folder}:getIamPolicy` | Get the IAM policy of a folder | resourcemanager.folders.getIamPolicy |
+| `POST` | `/cloudresourcemanager/v3/folders/{folder}:setIamPolicy` | Replace the IAM policy of a folder | resourcemanager.folders.setIamPolicy |
+| `POST` | `/cloudresourcemanager/v3/folders/{folder}:testIamPermissions` | Test which permissions the caller holds on a folder | any authenticated caller |
+| `GET` | `/cloudresourcemanager/v3/effectiveTags` | List the tags of a folder, a project or the organization: always none | read access to the parent |
 
 ### 1.2 IAM
 
@@ -114,7 +164,7 @@ being the ones that match a caller. Details: [docs/services/iam.md](docs/service
 
 A workforce pool groups the people of an OpenID Connect identity provider, its provider, under
 the one organization of the installation. Pools and providers are authorized by the
-platform-wide administrator policy only, are stored at once (every operation is done when
+organization policy only, are stored at once (every operation is done when
 returned), and those the installation declares are read-only.
 
 | Method | Path | What it does | Requires |
@@ -419,9 +469,10 @@ project (`Project` itself is cluster-scoped):
 
 | Kind | Holds |
 |---|---|
-| `Project` | display name, labels, creator; status: number, namespace, readiness |
+| `Project` | display name, labels, creator, parent (the organization when empty, or a folder); status: number, namespace, readiness |
+| `Folder` | cluster-scoped, named by its 12-digit id: display name and parent (the organization or a folder) |
 | `IAMServiceAccount`, `IAMServiceAccountKey` | an account and its unique id; the public half of a key |
-| `IAMPolicy` | the bindings of a project, and the unique id each member was granted to (an account's, or a workforce pool's) |
+| `IAMPolicy` | the bindings of a project, and the unique id each member was granted to (an account's, or a workforce pool's). In the platform namespace: `platform`, the organization policy, and `folder-<id>`, the policy of a folder, owned by it |
 | `IAMWorkforcePool`, `IAMWorkforcePoolProvider` | cluster-scoped: a workforce pool of the organization, and an OpenID Connect provider owned by its pool; whether the installation declares them |
 | `ComputeNetwork`, `ComputeSubnetwork`, `ComputeFirewall`, `ComputeRouter` | the desired state as the API received it; status: what the backend made of it, the external gateway of a network included |
 | `ComputeAddress` | a static external address; status: the IP held, the instance using it |
@@ -462,7 +513,7 @@ Kube-OVN's objects in the reconcilers.
    `/sts/v1/`), looked up by exact path. Anything else must be `/<service>/...`: the bearer
    token is authenticated, as a service account or as a federated person, the caller is put in
    the request context, the prefix is stripped, and the request goes to that service's handler.
-2. **Handler** (`computev1`, `iamv1`, `crmv1`): matches the path, decodes the Google JSON body,
+2. **Handler** (`computev1`, `iamv1`, `crmv1`, `crmfolders`): matches the path, decodes the Google JSON body,
    refuses by name what the platform does not implement, and calls one use case.
 3. **Use case**: checks the caller's permission before it reads or writes anything, validates,
    then goes through a store port. Authorization is here and not in a middleware so that no method can be
@@ -504,19 +555,36 @@ same bound, and is answered as an issuer out of reach when that fetch cannot run
 them, bounded by the client's timeout; a panic in one fails that fetch only. These are the
 gateway's only outbound calls.
 
-Authorization: the use case asks whether the caller holds a permission on a project. The answer
-comes from the project's policy and the platform-wide administrator policy: the roles bound to
-the members the caller answers to (a service account's own member; a person's subject member and
+Authorization: the use case asks whether the caller holds a permission on a node of the
+resource hierarchy: the organization, a folder or a project. The answer comes from the policies
+along the node's ancestry, the organization policy first, then the policy of every folder from
+the top down, then the node's own: the roles bound to the members the caller answers to (a service account's own member; a person's subject member and
 one member per group, per attribute and for the whole pool), and whether one of them holds the
 permission. A binding benefits the account or the pool it was granted to, identified by its
 unique id, not by its name: an account or a pool deleted and created again under the same name
-inherits nothing. Workforce pools belong to no project and are authorized by the platform-wide
-policy alone.
+inherits nothing. The ancestry comes from a port (`iam.Hierarchy`), implemented by the resource
+manager use cases from the parents of projects and folders; the walk is bounded at ten folders
+and stops at a folder that no longer exists, so a broken parent leaves the node a child of the
+organization. Moving a project or a folder therefore changes its inherited rights on the next
+call. Workforce pools belong to the organization and are authorized by its policy alone.
+
+Changes to the folder tree (creating, moving, deleting a folder, creating a project in a folder,
+moving or editing one) check the tree before they write: the depth stays within ten levels, no folder
+goes under itself or a descendant, sibling folders keep distinct names, and only an empty
+folder is deleted. Two gateway replicas checking at once could each accept a move that, together,
+makes a cycle, so every such change first takes a Lease named `hierarchy` in the platform
+namespace and reads the tree again under it; a move also checks the caller's rights again
+there, and a project edit reads the parent there, so it never undoes a move. The gateway holds
+that Lease by name only. The Lease is taken over once its holder stops
+holding it for its duration (a gateway that died), and a change that waits too long for it is
+`ABORTED`.
 
 The bootstrap keeps what the installation declares: the workforce pools and providers of the
 chart values, read-only through the API with every provider of a declared pool, and the
-federated members of the administrator policy, set to exactly the declared list at every install
-and upgrade. A declared pool inherits nothing from the API: a pool created through the API under
+administrator roles on the organization, granted to the administrator service account and the
+declared list at every install and upgrade and taken back from the members it declared before and no longer does; it records that
+list in the policy's `cloudk8s.dev/declared-administrators` annotation and leaves every other
+binding, those made through the API included. A declared pool inherits nothing from the API: a pool created through the API under
 its id is replaced, never adopted, and the bootstrap refuses a configuration file without the
 federation section rather than read it as declaring nothing; the chart's values schema refuses
 unknown keys under `organization` and `federation`. The reconciliation works on the pool it
@@ -703,7 +771,7 @@ internal/domain/
   iam/                          accounts, keys, policies, the role catalogue, identities and
                                 their members, workforce pools and providers, attribute
                                 mapping, what the installation declares
-  resourcemanager/              projects
+  resourcemanager/              projects, the organization, folders and the rules of the tree
   compute/                      names and references, topology and quotas, ranges,
                                 firewall rules and their compilation, routers and NAT,
                                 static addresses and access configurations,
@@ -713,14 +781,16 @@ internal/application/
   auth/                         token exchange and authentication of a bearer, of both kinds
   iam/                          IAM and workforce pool use cases, and the authorizer
   sts/                          the exchange of an ID token, and introspection
-  resourcemanager/              project use cases
+  resourcemanager/              project, organization and folder use cases; the hierarchy
+                                the authorizer walks
   compute/                      Compute use cases
   bootstrap/                    creation of the platform administrator, declared federation
   apptest/                      in-memory ports for tests
 internal/infrastructure/
   httpapi/                      router, batch, API description, shared conventions
-    iamv1/ crmv1/ computev1/ stsv1/
-                                one package per Google service: handler and route catalogue
+    iamv1/ crmv1/ crmfolders/ computev1/ stsv1/
+                                one package per Google service (crmfolders: Resource Manager
+                                folders, v2 and v3): handler and route catalogue
   kube/apis/v1alpha1/           the platform's custom resource types (CRDs are generated)
   kube/apis/kubeovn/, nad/, cdi/, kubevirt/
                                 minimal mirrors of the third-party kinds

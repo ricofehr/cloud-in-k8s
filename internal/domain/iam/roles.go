@@ -14,6 +14,20 @@ const (
 	PermProjectsDelete       = "resourcemanager.projects.delete"
 	PermProjectsGetIAMPolicy = "resourcemanager.projects.getIamPolicy"
 	PermProjectsSetIAMPolicy = "resourcemanager.projects.setIamPolicy"
+	PermProjectsMove         = "resourcemanager.projects.move"
+
+	PermOrganizationsGet          = "resourcemanager.organizations.get"
+	PermOrganizationsGetIAMPolicy = "resourcemanager.organizations.getIamPolicy"
+	PermOrganizationsSetIAMPolicy = "resourcemanager.organizations.setIamPolicy"
+
+	PermFoldersCreate       = "resourcemanager.folders.create"
+	PermFoldersGet          = "resourcemanager.folders.get"
+	PermFoldersList         = "resourcemanager.folders.list"
+	PermFoldersUpdate       = "resourcemanager.folders.update"
+	PermFoldersMove         = "resourcemanager.folders.move"
+	PermFoldersDelete       = "resourcemanager.folders.delete"
+	PermFoldersGetIAMPolicy = "resourcemanager.folders.getIamPolicy"
+	PermFoldersSetIAMPolicy = "resourcemanager.folders.setIamPolicy"
 
 	PermServiceAccountsCreate  = "iam.serviceAccounts.create"
 	PermServiceAccountsGet     = "iam.serviceAccounts.get"
@@ -143,6 +157,23 @@ var computeInstances = []string{
 	PermInstancesAddAccessConfig, PermInstancesDeleteAccessConfig,
 }
 
+var organizationPermissions = []string{PermOrganizationsGet, PermOrganizationsGetIAMPolicy, PermOrganizationsSetIAMPolicy}
+
+var folderPermissions = []string{
+	PermFoldersCreate, PermFoldersGet, PermFoldersList, PermFoldersUpdate, PermFoldersMove, PermFoldersDelete,
+	PermFoldersGetIAMPolicy, PermFoldersSetIAMPolicy,
+}
+
+var projectPolicyAccess = []string{PermProjectsGet, PermProjectsList, PermProjectsGetIAMPolicy, PermProjectsSetIAMPolicy}
+
+// editorExcluded are the permissions roles/editor leaves to owners: deleting projects, access
+// management, and changing the shape of the hierarchy.
+var editorExcluded = []string{
+	PermProjectsCreate, PermProjectsSetIAMPolicy, PermProjectsDelete, PermProjectsMove,
+	PermOrganizationsSetIAMPolicy,
+	PermFoldersCreate, PermFoldersMove, PermFoldersDelete, PermFoldersSetIAMPolicy,
+}
+
 var workforcePoolRead = []string{
 	PermWorkforcePoolsGet, PermWorkforcePoolsList, PermWorkforcePoolProvidersGet, PermWorkforcePoolProvidersList,
 }
@@ -154,7 +185,10 @@ var workforcePoolWrite = []string{
 
 var allPermissions = []string{
 	PermProjectsCreate, PermProjectsGet, PermProjectsList, PermProjectsUpdate, PermProjectsDelete,
-	PermProjectsGetIAMPolicy, PermProjectsSetIAMPolicy,
+	PermProjectsGetIAMPolicy, PermProjectsSetIAMPolicy, PermProjectsMove,
+	PermOrganizationsGet, PermOrganizationsGetIAMPolicy, PermOrganizationsSetIAMPolicy,
+	PermFoldersCreate, PermFoldersGet, PermFoldersList, PermFoldersUpdate, PermFoldersMove, PermFoldersDelete,
+	PermFoldersGetIAMPolicy, PermFoldersSetIAMPolicy,
 	PermServiceAccountsCreate, PermServiceAccountsGet, PermServiceAccountsList, PermServiceAccountsUpdate,
 	PermServiceAccountsDelete, PermServiceAccountsEnable, PermServiceAccountsDisable, PermServiceAccountsActAs,
 	PermServiceAccountKeysCreate, PermServiceAccountKeysGet, PermServiceAccountKeysList, PermServiceAccountKeysDelete,
@@ -202,14 +236,13 @@ func permissionsWhere(keep func(string) bool) []string {
 
 var roles = []Role{
 	{
-		Name: "roles/owner", Title: "Owner", Description: "Full access to all resources of a project.",
+		Name: "roles/owner", Title: "Owner", Description: "Full access to all resources below where it is bound.",
 		Permissions: permissionsWhere(func(p string) bool { return p != PermProjectsCreate }),
 	},
 	{
 		Name: "roles/editor", Title: "Editor", Description: "Edit access to all resources, without access management.",
 		Permissions: permissionsWhere(func(p string) bool {
-			return p != PermProjectsCreate && p != PermProjectsSetIAMPolicy && p != PermProjectsDelete &&
-				!slices.Contains(workforcePoolWrite, p)
+			return !slices.Contains(editorExcluded, p) && !slices.Contains(workforcePoolWrite, p)
 		}),
 	},
 	{
@@ -249,8 +282,46 @@ var roles = []Role{
 		Permissions: []string{PermProjectsGet, PermProjectsGetIAMPolicy, PermProjectsSetIAMPolicy},
 	},
 	{
-		Name: "roles/resourcemanager.projectCreator", Title: "Project Creator", Description: "Create new projects.",
+		Name: "roles/resourcemanager.projectCreator", Title: "Project Creator",
+		Description: "Create projects under the organization or folder where it is bound.",
 		Permissions: []string{PermProjectsCreate},
+	},
+	{
+		Name: "roles/resourcemanager.organizationAdmin", Title: "Organization Administrator",
+		Description: "Administer the organization, its folders and the IAM policies of its projects.",
+		Permissions: slices.Concat(organizationPermissions, folderPermissions, projectPolicyAccess),
+	},
+	{
+		Name: "roles/resourcemanager.organizationViewer", Title: "Organization Viewer",
+		Description: "Read the organization.",
+		Permissions: []string{PermOrganizationsGet},
+	},
+	{
+		Name: "roles/resourcemanager.folderAdmin", Title: "Folder Admin",
+		Description: "Administer folders, and move and administer the IAM policies of the projects under them.",
+		Permissions: slices.Concat(folderPermissions, projectPolicyAccess, []string{PermProjectsMove, PermOrganizationsGet}),
+	},
+	{
+		Name: "roles/resourcemanager.folderCreator", Title: "Folder Creator", Description: "Create folders and read them.",
+		Permissions: []string{PermFoldersCreate, PermFoldersGet, PermFoldersList},
+	},
+	{
+		Name: "roles/resourcemanager.folderEditor", Title: "Folder Editor",
+		Description: "Rename folders and read them and their IAM policies.",
+		Permissions: []string{PermFoldersGet, PermFoldersList, PermFoldersUpdate, PermFoldersGetIAMPolicy},
+	},
+	{
+		Name: "roles/resourcemanager.folderViewer", Title: "Folder Viewer", Description: "Read folders.",
+		Permissions: []string{PermFoldersGet, PermFoldersList},
+	},
+	{
+		Name: "roles/resourcemanager.folderMover", Title: "Folder Mover", Description: "Move folders and read them.",
+		Permissions: []string{PermFoldersMove, PermFoldersGet, PermFoldersList},
+	},
+	{
+		Name: "roles/resourcemanager.projectMover", Title: "Project Mover",
+		Description: "Move and update projects, and read the folders they move between.",
+		Permissions: []string{PermProjectsGet, PermProjectsUpdate, PermProjectsMove, PermFoldersGet, PermFoldersList},
 	},
 	{
 		Name: "roles/compute.networkAdmin", Title: "Compute Network Admin",

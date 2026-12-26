@@ -4,17 +4,24 @@ package apptest
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 
+	appiam "github.com/ricofehr/cloud-in-k8s/internal/application/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/application/resourcemanager"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
-	"github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
+	rmdomain "github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
 )
 
-// Memory is an in-memory datastore. Its Projects, Accounts, Keys, Policies, Pools and Providers
-// fields implement the corresponding application ports.
+// Memory is an in-memory datastore. Its Projects, Folders, Accounts, Keys, Policies, Pools,
+// Providers, Lock and Hierarchy fields implement the corresponding application ports.
 type Memory struct {
 	Projects  *ProjectStore
+	Folders   *FolderStore
+	Lock      *HierarchyLock
+	Hierarchy *resourcemanager.Hierarchy
 	Accounts  *AccountStore
 	Keys      *KeyStore
 	Policies  *PolicyStore
@@ -23,11 +30,15 @@ type Memory struct {
 
 	mu        sync.Mutex
 	sequence  int
-	projects  map[string]resourcemanager.Project
+	projects  map[string]rmdomain.Project
 	accounts  map[string]iam.ServiceAccount
 	keys      map[string]iam.Key
 	policies  map[string]iam.Policy
 	admin     iam.Policy
+	declared  []string
+	recorded  bool
+	folders   map[string]rmdomain.Folder
+	folderPol map[string]iam.Policy
 	pools     map[string]iam.WorkforcePool
 	providers map[string]iam.WorkforcePoolProvider
 }
@@ -35,15 +46,19 @@ type Memory struct {
 // NewMemory returns an empty datastore.
 func NewMemory() *Memory {
 	m := &Memory{
-		projects:  map[string]resourcemanager.Project{},
+		projects:  map[string]rmdomain.Project{},
 		accounts:  map[string]iam.ServiceAccount{},
 		keys:      map[string]iam.Key{},
 		policies:  map[string]iam.Policy{},
+		folders:   map[string]rmdomain.Folder{},
+		folderPol: map[string]iam.Policy{},
 		pools:     map[string]iam.WorkforcePool{},
 		providers: map[string]iam.WorkforcePoolProvider{},
 	}
 	m.Projects, m.Accounts, m.Keys, m.Policies = &ProjectStore{m}, &AccountStore{m}, &KeyStore{m}, &PolicyStore{m}
 	m.Pools, m.Providers = &WorkforcePoolStore{m}, &WorkforceProviderStore{m}
+	m.Folders, m.Lock = &FolderStore{m}, &HierarchyLock{}
+	m.Hierarchy = &resourcemanager.Hierarchy{Projects: m.Projects, Folders: m.Folders}
 	return m
 }
 
@@ -58,7 +73,7 @@ func (m *Memory) Activate(projectID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	project := m.projects[projectID]
-	project.State = resourcemanager.StateActive
+	project.State = rmdomain.StateActive
 	project.Number = int64(100000000000 + m.next())
 	m.projects[projectID] = project
 	member := iam.AsMember(project.Creator)
@@ -70,7 +85,8 @@ func (m *Memory) Activate(projectID string) {
 	m.policies[projectID] = policy
 }
 
-// SetAdminPolicy replaces the platform-wide administrator policy.
+// SetAdminPolicy replaces the organization policy, which grants the platform administrators
+// their rights.
 func (m *Memory) SetAdminPolicy(policy iam.Policy) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -80,43 +96,43 @@ func (m *Memory) SetAdminPolicy(policy iam.Policy) {
 // ProjectStore is the in-memory project store.
 type ProjectStore struct{ m *Memory }
 
-func (s *ProjectStore) Create(_ context.Context, project resourcemanager.Project) (resourcemanager.Project, error) {
+func (s *ProjectStore) Create(_ context.Context, project rmdomain.Project) (rmdomain.Project, error) {
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
 	if _, exists := s.m.projects[project.ID]; exists {
-		return resourcemanager.Project{}, apierror.New(apierror.AlreadyExists, "project %q already exists", project.ID)
+		return rmdomain.Project{}, apierror.New(apierror.AlreadyExists, "project %q already exists", project.ID)
 	}
 	project.UID = fmt.Sprintf("uid-%d", s.m.next())
-	project.State = resourcemanager.StateUnspecified
+	project.State = rmdomain.StateUnspecified
 	s.m.projects[project.ID] = project
 	return project, nil
 }
 
-func (s *ProjectStore) Get(_ context.Context, projectID string) (resourcemanager.Project, error) {
+func (s *ProjectStore) Get(_ context.Context, projectID string) (rmdomain.Project, error) {
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
 	project, exists := s.m.projects[projectID]
 	if !exists {
-		return resourcemanager.Project{}, apierror.New(apierror.NotFound, "project %q not found", projectID)
+		return rmdomain.Project{}, apierror.New(apierror.NotFound, "project %q not found", projectID)
 	}
 	return project, nil
 }
 
-func (s *ProjectStore) List(context.Context) ([]resourcemanager.Project, error) {
+func (s *ProjectStore) List(context.Context) ([]rmdomain.Project, error) {
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
-	projects := make([]resourcemanager.Project, 0, len(s.m.projects))
+	projects := make([]rmdomain.Project, 0, len(s.m.projects))
 	for _, project := range s.m.projects {
 		projects = append(projects, project)
 	}
 	return projects, nil
 }
 
-func (s *ProjectStore) Update(_ context.Context, project resourcemanager.Project) (resourcemanager.Project, error) {
+func (s *ProjectStore) Update(_ context.Context, project rmdomain.Project) (rmdomain.Project, error) {
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
 	if _, exists := s.m.projects[project.ID]; !exists {
-		return resourcemanager.Project{}, apierror.New(apierror.NotFound, "project %q not found", project.ID)
+		return rmdomain.Project{}, apierror.New(apierror.NotFound, "project %q not found", project.ID)
 	}
 	s.m.projects[project.ID] = project
 	return project, nil
@@ -286,19 +302,133 @@ func (s *PolicyStore) Set(_ context.Context, projectID string, policy iam.Policy
 	return policy, nil
 }
 
-func (s *PolicyStore) GetAdmin(context.Context) (iam.Policy, error) {
+func (s *PolicyStore) GetOrganization(context.Context) (iam.Policy, error) {
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
 	return s.m.admin, nil
 }
 
-func (s *PolicyStore) SetAdmin(_ context.Context, policy iam.Policy) (iam.Policy, error) {
+func (s *PolicyStore) SetOrganization(_ context.Context, policy iam.Policy) (iam.Policy, error) {
 	s.m.mu.Lock()
 	defer s.m.mu.Unlock()
-	if policy.Etag != "" && policy.Etag != s.m.admin.Etag {
-		return iam.Policy{}, apierror.New(apierror.Aborted, "the platform policy changed since it was read")
+	return s.m.setOrganization(policy)
+}
+
+func (m *Memory) setOrganization(policy iam.Policy) (iam.Policy, error) {
+	if policy.Etag != "" && policy.Etag != m.admin.Etag {
+		return iam.Policy{}, apierror.New(apierror.Aborted, "the organization policy changed since it was read")
+	}
+	policy.Etag = fmt.Sprint(m.next())
+	m.admin = policy
+	return policy, nil
+}
+
+func (s *PolicyStore) GetDeclared(context.Context) (appiam.DeclaredPolicy, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	return appiam.DeclaredPolicy{Policy: s.m.admin, Declared: slices.Clone(s.m.declared), Recorded: s.m.recorded}, nil
+}
+
+func (s *PolicyStore) SetDeclared(_ context.Context, declared appiam.DeclaredPolicy) (iam.Policy, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	written, err := s.m.setOrganization(declared.Policy)
+	if err == nil {
+		s.m.declared, s.m.recorded = slices.Clone(declared.Declared), declared.Recorded
+	}
+	return written, err
+}
+
+func (s *PolicyStore) GetFolder(_ context.Context, folderID string) (iam.Policy, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	policy, exists := s.m.folderPol[folderID]
+	if !exists {
+		return iam.Policy{}, apierror.New(apierror.NotFound, "folder %s not found", folderID)
+	}
+	return policy, nil
+}
+
+func (s *PolicyStore) SetFolder(_ context.Context, folderID string, policy iam.Policy) (iam.Policy, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	current, exists := s.m.folderPol[folderID]
+	if !exists {
+		return iam.Policy{}, apierror.New(apierror.NotFound, "folder %s not found", folderID)
+	}
+	if policy.Etag != "" && policy.Etag != current.Etag {
+		return iam.Policy{}, apierror.New(apierror.Aborted, "the policy of folder %s changed since it was read", folderID)
 	}
 	policy.Etag = fmt.Sprint(s.m.next())
-	s.m.admin = policy
+	s.m.folderPol[folderID] = policy
 	return policy, nil
+}
+
+func (s *PolicyStore) ListFolders(context.Context) (map[string]iam.Policy, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	return maps.Clone(s.m.folderPol), nil
+}
+
+// FolderStore is the in-memory folder store.
+type FolderStore struct{ m *Memory }
+
+func (s *FolderStore) Create(_ context.Context, folder rmdomain.Folder) (rmdomain.Folder, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	folder.ID = fmt.Sprint(200000000000 + s.m.next())
+	folder.State, folder.Etag = rmdomain.FolderActive, fmt.Sprint(s.m.next())
+	s.m.folders[folder.ID] = folder
+	s.m.folderPol[folder.ID] = iam.Policy{Etag: fmt.Sprint(s.m.next())}
+	return folder, nil
+}
+
+func (s *FolderStore) Get(_ context.Context, folderID string) (rmdomain.Folder, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	folder, exists := s.m.folders[folderID]
+	if !exists {
+		return rmdomain.Folder{}, apierror.New(apierror.NotFound, "folder %s not found", folderID)
+	}
+	return folder, nil
+}
+
+func (s *FolderStore) List(context.Context) ([]rmdomain.Folder, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	return slices.Collect(maps.Values(s.m.folders)), nil
+}
+
+func (s *FolderStore) Update(_ context.Context, folder rmdomain.Folder) (rmdomain.Folder, error) {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	current, exists := s.m.folders[folder.ID]
+	if !exists {
+		return rmdomain.Folder{}, apierror.New(apierror.NotFound, "folder %s not found", folder.ID)
+	}
+	if folder.Etag != "" && folder.Etag != current.Etag {
+		return rmdomain.Folder{}, apierror.New(apierror.Aborted, "folder %s changed since it was read", folder.ID)
+	}
+	current.DisplayName, current.Parent, current.Etag = folder.DisplayName, folder.Parent, fmt.Sprint(s.m.next())
+	s.m.folders[folder.ID] = current
+	return current, nil
+}
+
+func (s *FolderStore) Delete(_ context.Context, folderID string) error {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	if _, exists := s.m.folders[folderID]; !exists {
+		return apierror.New(apierror.NotFound, "folder %s not found", folderID)
+	}
+	delete(s.m.folders, folderID)
+	delete(s.m.folderPol, folderID)
+	return nil
+}
+
+// HierarchyLock is the in-memory hierarchy lock.
+type HierarchyLock struct{ mu sync.Mutex }
+
+func (l *HierarchyLock) Lock(context.Context) (func(), error) {
+	l.mu.Lock()
+	return l.mu.Unlock, nil
 }

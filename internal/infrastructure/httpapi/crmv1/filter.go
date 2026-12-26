@@ -13,7 +13,8 @@ const (
 )
 
 // parseFilter compiles a projects.list filter. It supports the documented form: terms
-// "field:value" or "field=value" on id, name, lifecycleState and labels.<key>, joined by
+// "field:value" or "field=value" on id, name, lifecycleState, labels.<key>, parent.type and
+// parent.id, joined by
 // spaces or AND, with "*" matching any value.
 func parseFilter(filter string) (func(domain.Project) bool, error) {
 	var terms []func(domain.Project) bool
@@ -59,6 +60,10 @@ func fieldExtractor(field string) (func(domain.Project) (string, bool), error) {
 		return func(project domain.Project) (string, bool) { return project.DisplayName, true }, nil
 	case "lifecyclestate":
 		return func(project domain.Project) (string, bool) { return string(project.State), true }, nil
+	case "parent.type":
+		return func(project domain.Project) (string, bool) { return string(project.Parent.Type), true }, nil
+	case "parent.id":
+		return func(project domain.Project) (string, bool) { return project.Parent.ID, true }, nil
 	}
 	return nil, apierror.New(apierror.InvalidArgument, "unsupported filter field %q", field)
 }

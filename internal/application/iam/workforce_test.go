@@ -32,7 +32,7 @@ func newWorkforce(t *testing.T) *iam.Workforce {
 	admin.MemberIDs[viewerMember] = poolViewer.UniqueID
 	memory.SetAdminPolicy(admin)
 	return &iam.Workforce{
-		Pools: memory.Pools, Providers: memory.Providers, Authorizer: &iam.Authorizer{Policies: memory.Policies},
+		Pools: memory.Pools, Providers: memory.Providers, Authorizer: &iam.Authorizer{Policies: memory.Policies, Hierarchy: memory.Hierarchy},
 		Federation: domain.Federation{OrganizationID: "0", AllowedIssuers: []string{allowedIssuer}},
 	}
 }

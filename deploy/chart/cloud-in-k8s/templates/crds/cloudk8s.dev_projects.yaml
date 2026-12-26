@@ -66,6 +66,12 @@ spec:
                 additionalProperties:
                   type: string
                 type: object
+              parent:
+                description: |-
+                  Parent is "organizations/<id>" or "folders/<id>"; a project without one sits directly
+                  under the organization.
+                pattern: ^(organizations|folders)/[0-9]{1,19}$
+                type: string
             type: object
           status:
             description: ProjectStatus is the observed state of a project.

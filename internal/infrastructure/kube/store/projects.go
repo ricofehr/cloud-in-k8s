@@ -25,6 +25,7 @@ func (s *Projects) Create(ctx context.Context, project domain.Project) (domain.P
 		Spec: v1alpha1.ProjectSpec{
 			DisplayName: project.DisplayName, Labels: project.Labels,
 			Creator: project.Creator, CreatorUniqueID: project.CreatorUniqueID,
+			Parent: project.Parent.String(),
 		},
 	}
 	if err := s.Client.Create(ctx, object); err != nil {
@@ -66,6 +67,7 @@ func (s *Projects) Update(ctx context.Context, project domain.Project) (domain.P
 	}
 	object.Spec.DisplayName = project.DisplayName
 	object.Spec.Labels = project.Labels
+	object.Spec.Parent = project.Parent.String()
 	if err := s.Client.Update(ctx, object); err != nil {
 		return domain.Project{}, mapError(err, projectLabel(project.ID))
 	}
@@ -93,7 +95,11 @@ func toProject(object *v1alpha1.Project) domain.Project {
 		ready.Reason == v1alpha1.ReasonNamespaceConflict {
 		failure = ready.Message
 	}
+	// A project stored without a parent, as every project was before folders existed, sits
+	// directly under the organization: its parent stays the zero value.
+	parent, _ := domain.ParseParent(object.Spec.Parent)
 	return domain.Project{
+		Parent:          parent,
 		Failure:         failure,
 		CreatorUniqueID: object.Spec.CreatorUniqueID,
 		ID:              object.Name,

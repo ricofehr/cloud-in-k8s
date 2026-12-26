@@ -21,8 +21,10 @@ import (
 	"github.com/ricofehr/cloud-in-k8s/internal/application/sts"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
+	rmdomain "github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/computev1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/crmfolders"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/crmv1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/iamv1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/stsv1"
@@ -145,6 +147,8 @@ func newCompute(kubeClient client.Client, config Config, authorizer appcompute.A
 
 type stores struct {
 	projects  *store.Projects
+	folders   *store.Folders
+	hierarchy *resourcemanager.Hierarchy
 	accounts  *store.Accounts
 	keys      *store.Keys
 	policies  *store.Policies
@@ -154,11 +158,15 @@ type stores struct {
 }
 
 func newStores(kubeClient client.Client, namespace string) stores {
+	policies := &store.Policies{Client: kubeClient, PlatformNamespace: namespace}
+	projects, folders := &store.Projects{Client: kubeClient}, &store.Folders{Client: kubeClient, Policies: policies}
 	return stores{
-		projects:  &store.Projects{Client: kubeClient},
+		projects:  projects,
+		folders:   folders,
+		hierarchy: &resourcemanager.Hierarchy{Projects: projects, Folders: folders},
 		accounts:  &store.Accounts{Client: kubeClient},
 		keys:      &store.Keys{Client: kubeClient},
-		policies:  &store.Policies{Client: kubeClient, PlatformNamespace: namespace},
+		policies:  policies,
 		secrets:   &store.Secrets{Client: kubeClient, Namespace: namespace},
 		pools:     &store.WorkforcePools{Client: kubeClient},
 		providers: &store.WorkforceProviders{Client: kubeClient},
@@ -168,7 +176,7 @@ func newStores(kubeClient client.Client, namespace string) stores {
 func newIAM(s stores, tokenURL string) *appiam.Service {
 	return &appiam.Service{
 		Accounts: s.accounts, Keys: s.keys, Policies: s.policies, Pools: s.pools,
-		Authorizer: &appiam.Authorizer{Policies: s.policies},
+		Authorizer: &appiam.Authorizer{Policies: s.policies, Hierarchy: s.hierarchy},
 		Generator:  token.KeyGenerator{}, TokenURL: tokenURL, Now: time.Now,
 	}
 }
@@ -193,8 +201,19 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 		Codec: codec, ExternalURL: externalURL, Now: time.Now,
 	}
 	iamService := newIAM(s, tokenURL(config.ExternalURL))
+	holder, err := os.Hostname()
+	if err != nil {
+		return nil, err
+	}
 	projects := &resourcemanager.Service{
-		Projects: s.projects, Authorizer: iamService.Authorizer,
+		Projects: s.projects, Folders: s.folders, Authorizer: iamService.Authorizer, Policies: iamService,
+		Lock: &store.HierarchyLock{
+			Client: kubeClient, Namespace: config.Namespace, Holder: holder,
+			Duration: store.DefaultLeaseDuration, Wait: store.DefaultLockWait, Now: time.Now,
+		},
+		Organization: rmdomain.Organization{
+			ID: config.Federation.OrganizationIDOrDefault(), DisplayName: config.Federation.OrganizationDisplayName,
+		},
 		ProtectedIDs: []string{bootstrap.SystemProjectID},
 	}
 	if shadowed, isProjectNamespace := v1alpha1.ProjectOfNamespace(config.Namespace); isProjectNamespace {
@@ -220,8 +239,11 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 	}}
 	return &httpapi.Router{
 		Services: map[string]http.Handler{
-			iamv1.ServiceName:     &iamv1.Handler{IAM: iamService, Workforce: workforce},
-			crmv1.ServiceName:     &crmv1.Handler{Projects: projects, IAM: iamService},
+			iamv1.ServiceName: &iamv1.Handler{IAM: iamService, Workforce: workforce},
+			crmv1.ServiceName: httpapi.ByVersion{
+				"v1": &crmv1.Handler{Projects: projects, IAM: iamService},
+				"v2": &crmfolders.Handler{Folders: projects}, "v3": &crmfolders.Handler{Folders: projects},
+			},
 			computev1.ServiceName: &computev1.Handler{Compute: computeService, ExternalURL: externalURL},
 		},
 		Public:        tokenService.Public(),
@@ -240,8 +262,9 @@ const (
 // Routes returns the methods every service of the gateway implements, by service name.
 func Routes() map[string][]httpapi.Route {
 	return map[string][]httpapi.Route{
-		iamv1.ServiceName: iamv1.Routes(), crmv1.ServiceName: crmv1.Routes(), computev1.ServiceName: computev1.Routes(),
-		stsv1.ServiceName: stsv1.Routes(),
+		iamv1.ServiceName: iamv1.Routes(), crmv1.ServiceName: append(crmv1.Routes(), crmfolders.Routes()...),
+		computev1.ServiceName: computev1.Routes(),
+		stsv1.ServiceName:     stsv1.Routes(),
 	}
 }
 

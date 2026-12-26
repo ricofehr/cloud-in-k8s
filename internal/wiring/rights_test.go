@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,8 +20,10 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	rmdomain "github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/kubetest"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
 )
 
 const (
@@ -195,5 +198,71 @@ func TestControllerRightsStayInProjectNamespaces(t *testing.T) {
 		if !apierrors.IsForbidden(attempt) {
 			t.Errorf("the gateway could %s: %v", name, attempt)
 		}
+	}
+}
+
+// TestGatewayRightsCoverTheHierarchy runs the folder store, the folder policies, the organization
+// policy and the hierarchy lock as the gateway, under the chart's own access rules.
+func TestGatewayRightsCoverTheHierarchy(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is not installed")
+	}
+	env := kubetest.Start(t)
+	applyChartRights(t, env)
+	config := rest.CopyConfig(env.Config)
+	config.Impersonate = rest.ImpersonationConfig{UserName: gatewayUser}
+	gateway, err := client.New(config, client.Options{Scheme: env.Scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policies := &store.Policies{Client: gateway, PlatformNamespace: kubetest.PlatformNamespace}
+	folders := &store.Folders{Client: gateway, Policies: policies}
+	lock := &store.HierarchyLock{Client: gateway, Namespace: kubetest.PlatformNamespace, Holder: "gateway",
+		Duration: store.DefaultLeaseDuration, Wait: store.DefaultLockWait, Now: time.Now}
+
+	var folder rmdomain.Folder
+	if err := onceGranted(func() (err error) {
+		folder, err = folders.Create(ctx, rmdomain.Folder{DisplayName: "Team", Parent: rmdomain.OrganizationRef("0")})
+		return err
+	}); err != nil {
+		t.Fatalf("the gateway cannot create a folder: %v", err)
+	}
+	if _, err := folders.List(ctx); err != nil {
+		t.Errorf("the gateway cannot list folders: %v", err)
+	}
+	folder.DisplayName = "Renamed"
+	if _, err := folders.Update(ctx, folder); err != nil {
+		t.Errorf("the gateway cannot rename a folder: %v", err)
+	}
+	policy, err := policies.GetFolder(ctx, folder.ID)
+	if err != nil {
+		t.Fatalf("the gateway cannot read a folder policy: %v", err)
+	}
+	if _, err := policies.SetFolder(ctx, folder.ID, policy); err != nil {
+		t.Errorf("the gateway cannot write a folder policy: %v", err)
+	}
+	if _, err := policies.ListFolders(ctx); err != nil {
+		t.Errorf("the gateway cannot list the folder policies: %v", err)
+	}
+	if _, err := policies.GetDeclared(ctx); err != nil {
+		t.Errorf("the gateway cannot read the organization policy: %v", err)
+	}
+
+	release, err := lock.Lock(ctx)
+	if err != nil {
+		t.Fatalf("the gateway cannot take the hierarchy lock: %v", err)
+	}
+	release()
+	lease := &coordinationv1.Lease{}
+	if err := env.Client.Get(ctx, client.ObjectKey{Namespace: kubetest.PlatformNamespace, Name: "hierarchy"}, lease); !apierrors.IsNotFound(err) {
+		t.Errorf("the gateway left the hierarchy lock behind: %v", err)
+	}
+
+	if err := folders.Delete(ctx, folder.ID); err != nil {
+		t.Errorf("the gateway cannot delete a folder: %v", err)
+	}
+	if err := env.Client.Get(ctx, client.ObjectKey{Namespace: kubetest.PlatformNamespace, Name: v1alpha1.FolderPolicyPrefix + folder.ID},
+		&v1alpha1.IAMPolicy{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the gateway left the policy of a deleted folder behind: %v", err)
 	}
 }
