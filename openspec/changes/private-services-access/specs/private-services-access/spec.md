@@ -1,3 +1,9 @@
+## Purpose
+
+Lets managed services such as Cloud SQL give a VPC network private addresses: global internal
+ranges reserved for VPC peering, the Service Networking connection that peers the network with
+a producer network, and the producer subnetworks services take from those ranges.
+
 ## ADDED Requirements
 
 ### Requirement: Global internal ranges for VPC peering
