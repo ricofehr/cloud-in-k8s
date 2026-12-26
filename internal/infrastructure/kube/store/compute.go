@@ -355,6 +355,42 @@ func AddressFromObject(object *v1alpha1.ComputeAddress) domain.Address {
 	}
 }
 
+// NewGlobalAddresses returns the store of global internal addresses.
+func NewGlobalAddresses(kubeClient client.Client) *Compute[domain.GlobalAddress, *v1alpha1.ComputeGlobalAddress] {
+	return &Compute[domain.GlobalAddress, *v1alpha1.ComputeGlobalAddress]{
+		client: kubeClient, label: "global address",
+		newObject: func() *v1alpha1.ComputeGlobalAddress { return &v1alpha1.ComputeGlobalAddress{} },
+		newList:   func() client.ObjectList { return &v1alpha1.ComputeGlobalAddressList{} },
+		region:    func(domain.GlobalAddress) string { return "" },
+		meta:      func(address *domain.GlobalAddress) *domain.Meta { return &address.Meta },
+		status:    func(object *v1alpha1.ComputeGlobalAddress) v1alpha1.ComputeStatus { return object.Status.ComputeStatus },
+		write: func(address domain.GlobalAddress, object *v1alpha1.ComputeGlobalAddress) {
+			object.Spec = v1alpha1.ComputeGlobalAddressSpec{
+				ID: formatID(address.ID), Description: address.Description, Network: address.Network,
+				PrefixLength: int32(address.PrefixLength), Labels: address.Labels, //nolint:gosec // The prefix length is between 8 and 24.
+			}
+			if address.Requested.IsValid() {
+				object.Spec.Address = address.Requested.String()
+			}
+		},
+		read: GlobalAddressFromObject,
+	}
+}
+
+// GlobalAddressFromObject builds a global address from its custom resource, name and project
+// excepted.
+func GlobalAddressFromObject(object *v1alpha1.ComputeGlobalAddress) domain.GlobalAddress {
+	address := domain.GlobalAddress{
+		Meta:    domain.Meta{ID: parseID(object.Spec.ID), Description: object.Spec.Description},
+		Network: object.Spec.Network, PrefixLength: int(object.Spec.PrefixLength), Labels: object.Spec.Labels,
+	}
+	address.Requested, _ = netip.ParseAddr(object.Spec.Address)
+	if held, err := netip.ParseAddr(object.Status.Address); err == nil {
+		address.Range = netip.PrefixFrom(held, address.PrefixLength)
+	}
+	return address
+}
+
 // Unavailable is the store of a Compute collection on an installation without the backend
 // that collection needs: every call answers UNIMPLEMENTED.
 type Unavailable[T any] struct {

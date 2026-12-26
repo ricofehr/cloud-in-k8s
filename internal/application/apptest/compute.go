@@ -8,6 +8,7 @@ import (
 
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/apierror"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/servicenetworking"
 )
 
 // ComputeStore is an in-memory store of one Compute collection.
@@ -61,6 +62,28 @@ func NewDiskStore() *ComputeStore[compute.Disk] {
 func NewAddressStore() *ComputeStore[compute.Address] {
 	return &ComputeStore[compute.Address]{
 		Meta: func(n *compute.Address) *compute.Meta { return &n.Meta }, Region: func(n compute.Address) string { return n.Region }, Label: "address",
+	}
+}
+
+// NewGlobalAddressStore returns an empty store of global internal addresses.
+func NewGlobalAddressStore() *ComputeStore[compute.GlobalAddress] {
+	return &ComputeStore[compute.GlobalAddress]{
+		Meta: func(n *compute.GlobalAddress) *compute.Meta { return &n.Meta }, Region: func(compute.GlobalAddress) string { return "" }, Label: "global address",
+	}
+}
+
+// NewConnectionStore returns an empty store of Service Networking connections.
+func NewConnectionStore() *ComputeStore[servicenetworking.Connection] {
+	return &ComputeStore[servicenetworking.Connection]{
+		Meta: func(n *servicenetworking.Connection) *compute.Meta { return &n.Meta }, Region: func(servicenetworking.Connection) string { return "" }, Label: "connection",
+	}
+}
+
+// NewProducerSubnetworkStore returns an empty store of producer subnetworks.
+func NewProducerSubnetworkStore() *ComputeStore[servicenetworking.ProducerSubnetwork] {
+	return &ComputeStore[servicenetworking.ProducerSubnetwork]{
+		Meta:   func(n *servicenetworking.ProducerSubnetwork) *compute.Meta { return &n.Meta },
+		Region: func(servicenetworking.ProducerSubnetwork) string { return "" }, Label: "producer subnetwork",
 	}
 }
 

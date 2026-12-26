@@ -56,3 +56,27 @@ func TestExternalAddressKindsRoundTrip(t *testing.T) {
 		t.Errorf("Vip: got %+v %+v, want %+v %+v", readReserved.Spec, readReserved.Status, reserved.Spec, reserved.Status)
 	}
 }
+
+// TestVpcPeeringRoundTrip proves that the peering fields of the Vpc mirror exist in the vendored
+// CRD.
+func TestVpcPeeringRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	env := kubetest.Start(t, kubetest.WithNetworkBackend())
+	vpc := &kubeovn.Vpc{
+		ObjectMeta: metav1.ObjectMeta{Name: "vpc-a"},
+		Spec: kubeovn.VpcSpec{
+			StaticRoutes: []kubeovn.StaticRoute{{CIDR: "10.20.0.0/16", NextHopIP: "169.254.128.2", Policy: kubeovn.RoutePolicyDestination}},
+			VpcPeerings:  []kubeovn.VpcPeering{{RemoteVpc: "vpc-b", LocalConnectIP: "169.254.128.1/30"}},
+		},
+	}
+	if err := env.Client.Create(ctx, vpc); err != nil {
+		t.Fatal(err)
+	}
+	read := &kubeovn.Vpc{}
+	if err := env.Client.Get(ctx, client.ObjectKeyFromObject(vpc), read); err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Spec.VpcPeerings) != 1 || read.Spec.VpcPeerings[0] != vpc.Spec.VpcPeerings[0] {
+		t.Errorf("peerings: got %+v, want %+v", read.Spec.VpcPeerings, vpc.Spec.VpcPeerings)
+	}
+}

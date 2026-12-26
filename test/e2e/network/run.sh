@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# Dataplane check of the network backend: networks, subnetworks, firewall rules and Cloud NAT
-# are created with gcloud, then probe pods attached to the subnetworks prove what traffic
-# passes and what does not. It needs a cluster running Kube-OVN and Multus, a gateway installed
+# Dataplane check of the network backend: networks, subnetworks, firewall rules, Cloud NAT and
+# private services access are created with gcloud and the Service Networking API, then probe
+# pods attached to the subnetworks and to a producer block prove what traffic passes and what
+# does not. It needs a cluster running Kube-OVN and Multus, a gateway installed
 # with the network backend enabled, and kubectl pointing at that cluster.
 #
 # Usage: run.sh <gateway-url> <admin-key-file>
@@ -255,12 +256,162 @@ check_nat() {
   gcloud compute routers delete e2e-router --project="${PROJECT}" --region="${REGION}"
 }
 
+#######################################
+# Starts a probe pod on a producer subnetwork, as a producer service would: it routes the
+# consumer's ranges through the gateway of its block.
+# Globals:
+#   NAMESPACE, PROBE_IMAGE, PORT
+# Arguments:
+#   Pod name, producer subnetwork, then the destinations to route through it.
+#######################################
+producer_probe() {
+  local name="$1" block="$2"
+  shift 2
+  local attachment gateway routes="" destination
+  attachment="$(status_of producersubnetwork "${block}" attachment)"
+  gateway="$(status_of producersubnetwork "${block}" gateway)"
+  [[ -n "${attachment}" && -n "${gateway}" ]] || fail "producer subnetwork ${block} publishes no attachment"
+  for destination in "$@"; do
+    routes+="${routes:+,}{\"dst\":\"${destination}\",\"gw\":\"${gateway}\"}"
+  done
+
+  kubectl apply --filename - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${name}
+  namespace: ${NAMESPACE}
+  annotations:
+    k8s.v1.cni.cncf.io/networks: ${NAMESPACE}/${attachment}
+    ${attachment}.${NAMESPACE}.ovn.kubernetes.io/routes: '[${routes}]'
+spec:
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: ${PROBE_IMAGE}
+      args: ["netexec", "--http-port=${PORT}"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+EOF
+}
+
+#######################################
+# Calls the Service Networking API of the gateway, then waits for the operation it answers with.
+# gcloud's services vpc-peerings commands cannot be pointed at the gateway, so this is REST.
+# Globals:
+#   GATEWAY_URL
+# Arguments:
+#   HTTP method, path under /servicenetworking/v1/, JSON body.
+#######################################
+service_networking() {
+  local token answer attempt
+  token="$(gcloud auth print-access-token)"
+  answer="$(curl --silent --show-error --fail-with-body -X "$1" -H "Authorization: Bearer ${token}" \
+    -H 'Content-Type: application/json' --data "$3" "${GATEWAY_URL}/servicenetworking/v1/$2")"
+  for ((attempt = 0; attempt < 60; attempt++)); do
+    if [[ "$(jq --raw-output '.done // false' <<<"${answer}")" == "true" ]]; then
+      ! jq --exit-status '.error' <<<"${answer}" >/dev/null || fail "operation failed: ${answer}"
+      return
+    fi
+    sleep 2
+    answer="$(curl --silent --show-error --fail-with-body -H "Authorization: Bearer ${token}" \
+      "${GATEWAY_URL}/servicenetworking/v1/$(jq --raw-output '.name' <<<"${answer}")")"
+  done
+  fail "operation $(jq --raw-output '.name' <<<"${answer}") did not finish"
+}
+
+#######################################
+# Private services access: a producer block reached through the connection of a network whose
+# NAT covers one of its subnetworks, from both subnetworks and with their own addresses, and not
+# from another network with the same range.
+# Globals:
+#   NAMESPACE, PORT, PROJECT, REGION
+#######################################
+check_private_services_access() {
+  local network producer seen address client vpc attempt
+  step "private services access: a range, a connection, a NAT covering one subnetwork"
+  gcloud compute routers create e2e-psa-router --project="${PROJECT}" --region="${REGION}" --network=e2e-net-a
+  gcloud compute routers nats create e2e-psa-nat --project="${PROJECT}" --region="${REGION}" \
+    --router=e2e-psa-router --auto-allocate-nat-external-ips --nat-custom-subnet-ip-ranges=e2e-sub-a
+  gcloud compute addresses create e2e-psa --project="${PROJECT}" --global --purpose=VPC_PEERING \
+    --addresses=10.60.0.0 --prefix-length=16 --network=e2e-net-a
+  network="projects/$(gcloud projects describe "${PROJECT}" --format='value(projectNumber)')/global/networks/e2e-net-a"
+  service_networking POST services/servicenetworking.googleapis.com/connections \
+    "$(jq --null-input --compact-output --arg network "${network}" '{network: $network, reservedPeeringRanges: ["e2e-psa"]}')"
+  vpc="cloud-$(kubectl --namespace "${NAMESPACE}" get servicenetworkingconnection e2e-net-a \
+    --output jsonpath='{.metadata.uid}' | tr -d - | cut -c1-12)"
+
+  step "private services access: a producer block and a workload on it"
+  kubectl apply --filename - <<EOF
+apiVersion: cloudk8s.dev/v1alpha1
+kind: ProducerSubnetwork
+metadata:
+  name: e2e-psa-block
+  namespace: ${NAMESPACE}
+spec:
+  connection: e2e-net-a
+  region: ${REGION}
+  prefixLength: 24
+EOF
+  kubectl --namespace "${NAMESPACE}" wait --for=condition=Ready producersubnetwork/e2e-psa-block --timeout=300s
+  producer_probe producer e2e-psa-block 10.10.0.0/16
+  probe client-x e2e-net-b e2e-sub-x "" 10.0.0.0/8
+  kubectl --namespace "${NAMESPACE}" wait --for=condition=Ready pod/producer pod/client-x --timeout=300s
+  producer="$(kubectl --namespace "${NAMESPACE}" get pod producer --output json |
+    jq --raw-output --arg key "$(status_of producersubnetwork e2e-psa-block attachment).${NAMESPACE}.ovn.kubernetes.io/ip_address" \
+      '.metadata.annotations[$key] // empty')"
+  [[ -n "${producer}" ]] || fail "the producer probe holds no address on its block"
+
+  step "private services access: reached from both subnetworks, with their own addresses"
+  for client in client-a client-b; do
+    expect_open "${client} reaches the producer through the connection" "${client}" "${producer}:${PORT}"
+    address="$(address_of "${client}" "$([[ "${client}" == client-a ]] && echo e2e-sub-a || echo e2e-sub-b)")"
+    seen="$(kubectl --namespace "${NAMESPACE}" exec "${client}" -- curl --silent --max-time 5 "http://${producer}:${PORT}/clientip")"
+    [[ "${seen%%:*}" == "${address}" ]] || fail "the producer sees ${client} as ${seen%%:*}, not ${address}"
+    echo "source:  the producer sees ${client} at its own address, ${address}"
+  done
+  expect_closed "another network with the same subnetwork range does not reach the producer" client-x "${producer}:${PORT}"
+
+  step "private services access: the producer reaches the network, as its firewall rules allow"
+  address="$(address_of client-a e2e-sub-a):${PORT}"
+  expect_closed "without a rule for the producer block, the network refuses it" producer "${address}"
+  gcloud compute firewall-rules create e2e-allow-producer --project="${PROJECT}" --network=e2e-net-a \
+    --allow="tcp:${PORT}" --source-ranges=10.60.0.0/16
+  expect_open "a rule for the producer block admits it" producer "${address}"
+  gcloud compute firewall-rules delete e2e-allow-producer --project="${PROJECT}"
+
+  step "private services access: removed"
+  kubectl --namespace "${NAMESPACE}" delete pod producer client-x --wait --timeout=120s
+  kubectl --namespace "${NAMESPACE}" delete producersubnetwork e2e-psa-block --wait --timeout=120s
+  service_networking POST services/servicenetworking.googleapis.com/connections/servicenetworking-googleapis-com \
+    "$(jq --null-input --compact-output --arg network "${network}" '{consumerNetwork: $network}')"
+  for ((attempt = 0; attempt < SETTLE_ATTEMPTS; attempt++)); do
+    kubectl get vpcs.kubeovn.io "${vpc}" >/dev/null 2>&1 || break
+    sleep 2
+  done
+  ! kubectl get vpcs.kubeovn.io "${vpc}" >/dev/null 2>&1 || fail "the producer VPC ${vpc} outlived its connection"
+  echo "removed: the producer VPC"
+  gcloud compute addresses delete e2e-psa --project="${PROJECT}" --global
+  gcloud compute routers nats delete e2e-psa-nat --project="${PROJECT}" --region="${REGION}" --router=e2e-psa-router
+  gcloud compute routers delete e2e-psa-router --project="${PROJECT}" --region="${REGION}"
+}
+
 main() {
   if (($# != 2)); then
     err "usage: run.sh <gateway-url> <admin-key-file>"
     exit 2
   fi
   local gateway_url="${1%/}"
+  GATEWAY_URL="${gateway_url}"
+  readonly GATEWAY_URL
   local admin_key
   admin_key="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 
@@ -359,6 +510,8 @@ main() {
     step "Cloud NAT"
     echo "E2E_OUTSIDE_ADDRESS is not set, NOT CHECKED: the Cloud NAT dataplane"
   fi
+
+  check_private_services_access
 
   step "teardown: probe pods, then the project and everything made for it"
   kubectl --namespace "${NAMESPACE}" delete pod --all --wait --timeout=120s

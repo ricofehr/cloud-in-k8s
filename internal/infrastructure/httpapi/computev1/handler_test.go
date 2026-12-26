@@ -16,6 +16,7 @@ import (
 	"github.com/ricofehr/cloud-in-k8s/internal/application/iam"
 	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
 	domainiam "github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/servicenetworking"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/computev1"
 )
@@ -40,6 +41,9 @@ type harness struct {
 	firewalls   *apptest.ComputeStore[domain.Firewall]
 	routers     *apptest.ComputeStore[domain.Router]
 	addresses   *apptest.ComputeStore[domain.Address]
+	ranges      *apptest.ComputeStore[domain.GlobalAddress]
+	connections *apptest.ComputeStore[servicenetworking.Connection]
+	producers   *apptest.ComputeStore[servicenetworking.ProducerSubnetwork]
 	disks       *apptest.ComputeStore[domain.Disk]
 	instances   *apptest.ComputeStore[domain.Instance]
 	images      apptest.ImageStatuses
@@ -61,6 +65,7 @@ func newHarness(t *testing.T) *harness {
 		firewalls: apptest.NewFirewallStore(), routers: apptest.NewRouterStore(), addresses: apptest.NewAddressStore(),
 		disks: apptest.NewDiskStore(), images: apptest.ImageStatuses{},
 		instances: apptest.NewInstanceStore(), serial: apptest.SerialOutputs{},
+		ranges: apptest.NewGlobalAddressStore(), connections: apptest.NewConnectionStore(), producers: apptest.NewProducerSubnetworkStore(),
 	}
 	nextID := uint64(5000)
 	h.handler = &computev1.Handler{
@@ -74,6 +79,7 @@ func newHarness(t *testing.T) *harness {
 				Catalog:        testCatalog(),
 			},
 			Networks: h.networks, Subnetworks: h.subnetworks, Firewalls: h.firewalls, Routers: h.routers, Addresses: h.addresses,
+			GlobalAddresses: h.ranges, Connections: h.connections, ProducerSubnetworks: h.producers,
 			Disks: h.disks, Images: h.images, Instances: h.instances, Serial: h.serial,
 			Authorizer: &iam.Authorizer{Policies: memory.Policies, Hierarchy: memory.Hierarchy},
 			NewID:      func() (uint64, error) { nextID++; return nextID, nil },

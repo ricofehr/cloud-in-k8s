@@ -106,6 +106,12 @@ variable "web_port" {
   default     = 443
 }
 
+variable "psa_ranges" {
+  description = "Names of the ranges the Service Networking connection reserves. Changing them updates the connection."
+  type        = list(string)
+  default     = ["tf-psa"]
+}
+
 provider "google" {
   credentials = file(var.credentials_file)
   project     = var.project
@@ -117,6 +123,8 @@ provider "google" {
   iam_beta_custom_endpoint         = "${var.gateway_url}/iam/v1/"
   resource_manager_custom_endpoint = "${var.gateway_url}/cloudresourcemanager/v1/"
   compute_custom_endpoint          = "${var.gateway_url}/compute/v1/"
+  # The connection resolves the number of its project through Resource Manager v1.
+  service_networking_custom_endpoint = "${var.gateway_url}/servicenetworking/v1/"
 }
 
 # The folders and the organization policy belong to the platform administrator, not to the owner
@@ -264,6 +272,33 @@ resource "google_compute_address" "main" {
   labels = {
     managed_by = "terraform"
   }
+}
+
+resource "google_compute_global_address" "psa" {
+  count         = var.network_backend ? 1 : 0
+  name          = "tf-psa"
+  purpose       = "VPC_PEERING"
+  address_type  = "INTERNAL"
+  address       = "10.70.0.0"
+  prefix_length = 16
+  network       = google_compute_network.main[0].id
+}
+
+resource "google_compute_global_address" "psa_extra" {
+  count         = var.network_backend ? 1 : 0
+  name          = "tf-psa-extra"
+  purpose       = "VPC_PEERING"
+  address_type  = "INTERNAL"
+  prefix_length = 20
+  network       = google_compute_network.main[0].id
+}
+
+resource "google_service_networking_connection" "psa" {
+  count                   = var.network_backend ? 1 : 0
+  network                 = google_compute_network.main[0].id
+  service                 = "servicenetworking.googleapis.com"
+  reserved_peering_ranges = var.psa_ranges
+  depends_on              = [google_compute_global_address.psa, google_compute_global_address.psa_extra]
 }
 
 data "google_compute_image" "boot" {

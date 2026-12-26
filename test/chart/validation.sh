@@ -52,6 +52,9 @@ expect_refusal 'compute.maxDiskSizeGb must be at least 1' 'compute.maxDiskSizeGb
 expect_refusal 'compute.quotas.instances must be at least 1' 'compute.quotas.instances=0'
 expect_refusal 'compute.quotas.staticAddresses must be at least 1' 'compute.quotas.staticAddresses=0'
 expect_refusal 'compute.quotas.inUseAddresses must be at least 1' 'compute.quotas.inUseAddresses=0'
+expect_refusal 'compute.quotas.globalInternalAddresses must be at least 1' 'compute.quotas.globalInternalAddresses=0'
+expect_refusal 'networkBackend.peeringEndpointRange 10.0.0.0/24 must be a block of 169.254.0.0/16' 'networkBackend.peeringEndpointRange="10.0.0.0/24"'
+expect_refusal 'networkBackend.peeringEndpointRange 169.254.128.0/25 must be a block of 169.254.0.0/16' 'networkBackend.peeringEndpointRange="169.254.128.0/25"'
 expect_refusal 'compute.dnsServers: "dns.example.test" is not an IPv4 address' 'compute.dnsServers=["dns.example.test"]'
 expect_refusal 'compute.dnsServers: "1.2.3.256" is not an IPv4 address' 'compute.dnsServers=["1.2.3.256"]'
 expect_refusal 'compute.dnsServers must name at least one DNS server' 'compute.dnsServers=[]'
@@ -193,13 +196,14 @@ if ! grep --quiet '"patch"' <<<"${backend_rights}"; then
   exit 1
 fi
 echo "chart validation: with the network backend, the controller may patch its objects"
-for kind in iptables-fip-rules vips iptables-eips/status computeaddresses computeinstances; do
+for kind in iptables-fip-rules vips iptables-eips/status computeaddresses computeinstances computeglobaladdresses \
+  servicenetworkingconnections/finalizers producersubnetworks/status; do
   if ! grep --quiet "\"${kind}\"" <<<"${rights}"; then
     echo "chart validation: with the network backend, the controller is not granted ${kind}" >&2
     exit 1
   fi
 done
-echo "chart validation: with the network backend, the controller manages floating IPs, VIPs and addresses, and reads instances"
+echo "chart validation: with the network backend, the controller manages floating IPs, VIPs, addresses and private services access, and reads instances"
 
 # Without the compute backend, which is the default, the workloads hold no access right on its
 # kinds nor on claims.

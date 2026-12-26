@@ -46,6 +46,9 @@ const (
 	Images      Collection = "images"
 	Instances   Collection = "instances"
 	Addresses   Collection = "addresses"
+	// GlobalAddresses are the internal ranges reserved for VPC peering. Their path segment is
+	// "addresses", under the global scope.
+	GlobalAddresses Collection = "globalAddresses"
 )
 
 // Scopes of a collection, as they appear in Compute paths.
@@ -60,6 +63,14 @@ func (c Collection) Regional() bool { return c == Subnetworks || c == Routers ||
 
 // Zonal reports whether resources of the collection live in a zone.
 func (c Collection) Zonal() bool { return c == Disks || c == Instances }
+
+// Segment returns the collection as it appears in paths.
+func (c Collection) Segment() string {
+	if c == GlobalAddresses {
+		return string(Addresses)
+	}
+	return string(c)
+}
 
 // Scope returns the kind of location resources of the collection live in.
 func (c Collection) Scope() string {
@@ -168,9 +179,9 @@ func ParseReference(raw string, collection Collection, projectID, defaultLocatio
 		if located {
 			reference.Region = defaultLocation
 		}
-	case len(segments) == 3 && segments[0] == ScopeGlobal && !located && segments[1] == string(collection):
+	case len(segments) == 3 && segments[0] == ScopeGlobal && !located && segments[1] == collection.Segment():
 		reference = Reference{Name: segments[2]}
-	case len(segments) == 4 && segments[0] == scope && located && segments[2] == string(collection):
+	case len(segments) == 4 && segments[0] == scope && located && segments[2] == collection.Segment():
 		reference = Reference{Region: segments[1], Name: segments[3]}
 	default:
 		return Reference{}, invalid

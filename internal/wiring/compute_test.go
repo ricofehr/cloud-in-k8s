@@ -95,7 +95,8 @@ func TestChartConfigurationIsReadable(t *testing.T) {
 		catalog.EffectiveMaxDiskSizeGB() != 100 || quotas.Disks != 100 || quotas.DiskSizeGB != 500 {
 		t.Errorf("catalogue read from the chart: %+v, quotas %+v", catalog, quotas)
 	}
-	if quotas.Instances != 20 || quotas.CPUs != 24 || quotas.StaticAddresses != 8 || quotas.InUseAddresses != 8 || len(topology.DNSServers) != 2 || topology.DNSServers[0].String() != "1.1.1.1" {
+	if quotas.Instances != 20 || quotas.CPUs != 24 || quotas.StaticAddresses != 8 || quotas.InUseAddresses != 8 || quotas.GlobalInternalAddresses != 10 ||
+		topology.EffectivePeeringEndpointRange().String() != "169.254.128.0/17" || len(topology.DNSServers) != 2 || topology.DNSServers[0].String() != "1.1.1.1" {
 		t.Errorf("instance configuration read from the chart: quotas %+v, DNS servers %v", quotas, topology.DNSServers)
 	}
 	if members := catalog.Family("debian-cloud", "debian-12"); len(members) != 1 || members[0].SizeGB != 3 || !strings.HasPrefix(members[0].Checksum, "sha512:") {
@@ -120,7 +121,19 @@ func TestComputeWithoutNetworkBackend(t *testing.T) {
 	if zone := p.call(admin, http.MethodGet, projectAPI+"/zones/"+kubetest.Zone, nil); zone.status != http.StatusOK || zone.body["status"] != "UP" {
 		t.Errorf("zone: %d %v", zone.status, zone.body)
 	}
+	project := p.call(admin, http.MethodGet, crmAPI+"/projects/plain-project", nil)
+	number, _ := project.body["projectNumber"].(string)
+	connectionsAPI := "/servicenetworking/v1/services/servicenetworking.googleapis.com/connections"
+	network := "projects/" + number + "/global/networks/net-a"
 	for name, attempt := range map[string]response{
+		"reserve a peering range": p.call(admin, http.MethodPost, projectAPI+"/global/addresses", map[string]any{
+			"name": "psa", "purpose": "VPC_PEERING", "addressType": "INTERNAL", "prefixLength": 16, "network": "global/networks/net-a",
+		}),
+		"list global addresses": p.call(admin, http.MethodGet, projectAPI+"/global/addresses", nil),
+		"connect a network": p.call(admin, http.MethodPost, connectionsAPI, map[string]any{
+			"network": network, "reservedPeeringRanges": []string{"psa"},
+		}),
+		"list connections":   p.call(admin, http.MethodGet, connectionsAPI+"?network="+network, nil),
 		"insert a network":   p.call(admin, http.MethodPost, projectAPI+"/global/networks", map[string]any{"name": "net-a"}),
 		"list networks":      p.call(admin, http.MethodGet, projectAPI+"/global/networks", nil),
 		"list subnetworks":   p.call(admin, http.MethodGet, projectAPI+"/regions/"+kubetest.Region+"/subnetworks", nil),

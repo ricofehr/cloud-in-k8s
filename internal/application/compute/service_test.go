@@ -14,6 +14,7 @@ import (
 	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
 	domainiam "github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/operation"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/servicenetworking"
 )
 
 const project = "demo-project"
@@ -48,6 +49,9 @@ type fixture struct {
 	disks       *apptest.ComputeStore[domain.Disk]
 	instances   *apptest.ComputeStore[domain.Instance]
 	addresses   *apptest.ComputeStore[domain.Address]
+	ranges      *apptest.ComputeStore[domain.GlobalAddress]
+	connections *apptest.ComputeStore[servicenetworking.Connection]
+	producers   *apptest.ComputeStore[servicenetworking.ProducerSubnetwork]
 	images      apptest.ImageStatuses
 	serial      apptest.SerialOutputs
 }
@@ -70,6 +74,7 @@ func newFixture() *fixture {
 		firewalls: apptest.NewFirewallStore(), routers: apptest.NewRouterStore(),
 		disks: apptest.NewDiskStore(), images: apptest.ImageStatuses{},
 		instances: apptest.NewInstanceStore(), serial: apptest.SerialOutputs{}, addresses: apptest.NewAddressStore(),
+		ranges: apptest.NewGlobalAddressStore(), connections: apptest.NewConnectionStore(), producers: apptest.NewProducerSubnetworkStore(),
 	}
 	nextID := uint64(1000)
 	f.Service = &compute.Service{
@@ -84,6 +89,7 @@ func newFixture() *fixture {
 		},
 		Networks: f.networks, Subnetworks: f.subnetworks, Firewalls: f.firewalls, Routers: f.routers,
 		Disks: f.disks, Images: f.images, Instances: f.instances, Serial: f.serial, Addresses: f.addresses,
+		GlobalAddresses: f.ranges, Connections: f.connections, ProducerSubnetworks: f.producers,
 		Authorizer: &iam.Authorizer{Policies: memory.Policies, Hierarchy: memory.Hierarchy},
 		NewID:      func() (uint64, error) { nextID++; return nextID, nil },
 	}

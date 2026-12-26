@@ -13,6 +13,8 @@ const (
 	subnetworksPath = regionPath + "/subnetworks"
 	routersPath     = regionPath + "/routers"
 	addressesPath   = regionPath + "/addresses"
+	globalAddresses = projectPath + "/global/addresses"
+	networkPath     = networksPath + "/{network}"
 	zonePath        = projectPath + "/zones/{zone}"
 	imagesPath      = projectPath + "/global/images"
 	disksPath       = zonePath + "/disks"
@@ -41,6 +43,10 @@ func Routes() []httpapi.Route {
 		httpapi.Get(networksPath, "List the networks of a project", iam.PermNetworksList),
 		httpapi.Get(networksPath+"/{network}", "Get a network", iam.PermNetworksGet),
 		httpapi.Delete(networksPath+"/{network}", "Delete a network nothing depends on; returns an operation", iam.PermNetworksDelete),
+		httpapi.Post(networkPath+"/removePeering", "Remove the peering of the network's Service Networking connection, and the connection; returns an operation",
+			iam.PermNetworksRemovePeering),
+		httpapi.Post(networkPath+"/addPeering", "Answered UNIMPLEMENTED: peering between networks is not supported", iam.PermNetworksAddPeering),
+		httpapi.Patch(networkPath+"/updatePeering", "Answered UNIMPLEMENTED: custom route exchange is not supported", iam.PermNetworksUpdatePeering),
 
 		httpapi.Post(subnetworksPath, "Create a subnetwork; returns an operation", iam.PermSubnetworksCreate),
 		httpapi.Get(subnetworksPath, "List the subnetworks of a region", iam.PermSubnetworksList),
@@ -69,6 +75,12 @@ func Routes() []httpapi.Route {
 		httpapi.Delete(addressesPath+"/{address}", "Release a static address no instance uses; returns an operation", iam.PermAddressesDelete),
 		httpapi.Post(addressesPath+"/{address}/setLabels", "Replace the labels of an address; returns an operation", iam.PermAddressesSetLabels),
 		httpapi.Get(projectPath+"/aggregated/addresses", "List the addresses of a project per region", iam.PermAddressesList),
+
+		httpapi.Post(globalAddresses, "Reserve an internal range of a network for VPC peering; returns an operation", iam.PermGlobalAddressesCreate),
+		httpapi.Get(globalAddresses, "List the global addresses of a project", iam.PermGlobalAddressesList),
+		httpapi.Get(globalAddresses+"/{address}", "Get a global address", iam.PermGlobalAddressesGet),
+		httpapi.Delete(globalAddresses+"/{address}", "Release a global address no connection names; returns an operation", iam.PermGlobalAddressesDelete),
+		httpapi.Post(globalAddresses+"/{address}/setLabels", "Replace the labels of a global address; returns an operation", iam.PermGlobalAddressesSetLabels),
 
 		httpapi.Get(imagesPath, "List the images of an image project").Requiring(imagesReadable),
 		httpapi.Get(imagesPath+"/{image}", "Get an image").Requiring(imagesReadable),

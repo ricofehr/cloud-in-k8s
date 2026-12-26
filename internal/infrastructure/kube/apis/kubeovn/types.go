@@ -73,6 +73,16 @@ type VpcSpec struct {
 	StaticRoutes []StaticRoute `json:"staticRoutes,omitempty"`
 	// +optional
 	PolicyRoutes []PolicyRoute `json:"policyRoutes,omitempty"`
+	// VpcPeerings join the VPC to other custom VPCs, each side naming the other.
+	// +optional
+	VpcPeerings []VpcPeering `json:"vpcPeerings,omitempty"`
+}
+
+// VpcPeering joins a VPC to a remote one through a link of its own, LocalConnectIP being this
+// side's address on it, written with the link's prefix length ("169.254.128.1/30").
+type VpcPeering struct {
+	RemoteVpc      string `json:"remoteVpc"`
+	LocalConnectIP string `json:"localConnectIP"`
 }
 
 // VpcStatus is the observed state of a VPC.

@@ -59,6 +59,9 @@ compute:
     # (ephemeral ones of stopped instances excluded). Both come from the external network.
     staticAddresses: 8
     inUseAddresses: 8
+    # Internal ranges one project reserves for private services access (global addresses with
+    # purpose VPC_PEERING).
+    globalInternalAddresses: 10
   # DNS servers handed to instances, as IPv4 addresses. Instances sit on their VPC network,
   # outside the cluster network, and cannot use the cluster's own DNS.
   dnsServers:
@@ -142,6 +145,12 @@ networkBackend:
   # Name of the Kube-OVN Subnet Cloud NAT and the external addresses of instances take their
   # addresses from. Empty: no Cloud NAT and no external address.
   externalSubnet: ""
+  # Link-local block the peerings of private services access take their endpoints from, a /30
+  # each: one per Service Networking connection. Inside 169.254.0.0/16, /24 or larger. A /17
+  # holds 8192 links, less the one around the metadata address 169.254.169.254. Set it before the
+  # first connection: a change renumbers the links of existing connections, and fails those
+  # beyond a smaller block.
+  peeringEndpointRange: 169.254.128.0/17
 
 organization:
   # The one organization of the installation: every workforce pool belongs to it, and gcloud

@@ -169,7 +169,7 @@ func (h *Handler) matchCollection(method string, at scope, collection string, re
 	case collection == string(domain.Addresses) && regional:
 		return h.matchAddresses(method, at, rest)
 	case collection == string(domain.Addresses):
-		return unsupported("global addresses")
+		return h.matchGlobalAddresses(method, at, rest)
 	case collection == string(domain.Images) && !regional:
 		return h.matchImages(method, at, rest)
 	}
@@ -238,7 +238,7 @@ func (h *Handler) scopeURL(at scope) string {
 }
 
 func (h *Handler) collectionURL(at scope, collection domain.Collection) string {
-	return h.scopeURL(at) + "/" + string(collection)
+	return h.scopeURL(at) + "/" + collection.Segment()
 }
 
 func (h *Handler) resourceURL(at scope, collection domain.Collection, name string) string {

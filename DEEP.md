@@ -26,6 +26,7 @@ its endpoint override:
 | Cloud Resource Manager v1, v2, v3 | `/cloudresourcemanager/` | `CLOUDSDK_API_ENDPOINT_OVERRIDES_CLOUDRESOURCEMANAGER` | `resource_manager_custom_endpoint` (v1), `resource_manager_v3_custom_endpoint` (v3) |
 | IAM v1 | `/iam/` | `CLOUDSDK_API_ENDPOINT_OVERRIDES_IAM` | `iam_custom_endpoint`, `iam_beta_custom_endpoint` |
 | Compute Engine v1 | `/compute/` | `CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE` | `compute_custom_endpoint` |
+| Service Networking v1 | `/servicenetworking/` | none: `gcloud` has no override for it, so `gcloud services vpc-peerings` cannot be used | `service_networking_custom_endpoint` |
 
 Status of the Google services the platform aims at:
 
@@ -41,6 +42,8 @@ Status of the Google services the platform aims at:
 | Compute Engine: images, machine types, disk types, disks | implemented, optional | CDI (Containerized Data Importer) |
 | Compute Engine: instances | implemented, optional | KubeVirt, on top of the two backends above |
 | Compute Engine: external addresses of instances, ephemeral and static | implemented, optional | Kube-OVN floating addresses on the external network |
+| Private services access (global internal ranges, Service Networking connections) | implemented, optional | a Kube-OVN producer `Vpc` per connection, peered with the network's `Vpc` |
+| Private Service Connect | planned | |
 | Cloud SQL | planned | CloudNativePG |
 | Cloud Run | planned | Deployment, Service and HTTPRoute |
 | Pub/Sub | planned | NATS JetStream |
@@ -243,6 +246,9 @@ per region by itself. Details and differences:
 | `GET` | `/compute/v1/projects/{project}/global/networks` | List the networks of a project | compute.networks.list |
 | `GET` | `/compute/v1/projects/{project}/global/networks/{network}` | Get a network | compute.networks.get |
 | `DELETE` | `/compute/v1/projects/{project}/global/networks/{network}` | Delete a network nothing depends on; returns an operation | compute.networks.delete |
+| `POST` | `/compute/v1/projects/{project}/global/networks/{network}/removePeering` | Remove the peering of the network's Service Networking connection, and the connection; returns an operation | compute.networks.removePeering |
+| `POST` | `/compute/v1/projects/{project}/global/networks/{network}/addPeering` | Answered UNIMPLEMENTED: peering between networks is not supported | compute.networks.addPeering |
+| `PATCH` | `/compute/v1/projects/{project}/global/networks/{network}/updatePeering` | Answered UNIMPLEMENTED: custom route exchange is not supported | compute.networks.updatePeering |
 
 | Method | Path | What it does | Requires |
 |---|---|---|---|
@@ -299,8 +305,10 @@ External addresses are regional and `EXTERNAL` only. A static address is reserve
 it; an instance using it moves it to an `IptablesEIP` on the gateway of its network. An
 access configuration without `natIP` takes an ephemeral address, kept while the instance runs and
 released when it stops. Either way, an `IptablesFIPRule` maps the address to the instance.
-Internal and global addresses, the promotion of an ephemeral address and changing an access
-configuration in place are answered `UNIMPLEMENTED`.
+A global address is an internal range of a network with purpose `VPC_PEERING`, reserved for
+private services access (section 1.13): it holds no address of its own. Regional internal
+addresses, external global addresses, Private Service Connect addresses, the promotion of an
+ephemeral address and changing an access configuration in place are answered `UNIMPLEMENTED`.
 
 | Method | Path | What it does | Requires |
 |---|---|---|---|
@@ -310,6 +318,11 @@ configuration in place are answered `UNIMPLEMENTED`.
 | `DELETE` | `/compute/v1/projects/{project}/regions/{region}/addresses/{address}` | Release a static address no instance uses; returns an operation | compute.addresses.delete |
 | `POST` | `/compute/v1/projects/{project}/regions/{region}/addresses/{address}/setLabels` | Replace the labels of an address; returns an operation | compute.addresses.setLabels |
 | `GET` | `/compute/v1/projects/{project}/aggregated/addresses` | List the addresses of a project per region | compute.addresses.list |
+| `POST` | `/compute/v1/projects/{project}/global/addresses` | Reserve an internal range of a network for VPC peering; returns an operation | compute.globalAddresses.create |
+| `GET` | `/compute/v1/projects/{project}/global/addresses` | List the global addresses of a project | compute.globalAddresses.list |
+| `GET` | `/compute/v1/projects/{project}/global/addresses/{address}` | Get a global address | compute.globalAddresses.get |
+| `DELETE` | `/compute/v1/projects/{project}/global/addresses/{address}` | Release a global address no connection names; returns an operation | compute.globalAddresses.delete |
+| `POST` | `/compute/v1/projects/{project}/global/addresses/{address}/setLabels` | Replace the labels of a global address; returns an operation | compute.globalAddresses.setLabels |
 
 ### 1.8 Compute Engine: images
 
@@ -411,7 +424,30 @@ like its target. The client polls it, or waits on it, until its status is `DONE`
 | `GET` | `/compute/v1/projects/{project}/zones/{zone}/operations/{operation}` | Poll a zonal operation | read access to the resource the operation targets |
 | `POST` | `/compute/v1/projects/{project}/zones/{zone}/operations/{operation}/wait` | Wait for a zonal operation, for a bounded time | read access to the resource the operation targets |
 
-### 1.13 Endpoints outside the services
+### 1.13 Service Networking: private services access
+
+Private services access gives managed services, such as Cloud SQL instances with a private IP,
+addresses inside ranges the consumer reserved in its network. A connection peers the network
+with a producer network the platform owns: a Kube-OVN `Vpc` per connection, peered with the
+network's `Vpc` through a `/30` of `networkBackend.peeringEndpointRange`, with static routes both
+ways. Managed services take blocks of the reserved ranges as producer subnetworks. The network
+lists the peering `servicenetworking-googleapis-com`; `removePeering` on it deletes the
+connection. Networks are named `projects/{project number}/global/networks/{network}`. Refusals
+that Google reports as the outcome of an operation, such as changing the ranges with
+`connections.create`, end the operation with an error. Details and differences:
+[docs/services/service-networking.md](docs/services/service-networking.md).
+
+| Method | Path | What it does | Requires |
+|---|---|---|---|
+| `POST` | `/servicenetworking/v1/services/{service}/connections` | Connect a network to the service producer with reserved ranges; returns an operation | servicenetworking.services.addPeering, compute.globalAddresses.use |
+| `GET` | `/servicenetworking/v1/services/{service}/connections` | List the connections of the network named by the network query parameter: none or one | servicenetworking.services.get |
+| `PATCH` | `/servicenetworking/v1/services/{service}/connections/{connection}` | Replace the reserved ranges of the connection of the network in the body, whatever the connection name; removing a range needs force; returns an operation | servicenetworking.services.addPeering, compute.globalAddresses.use |
+| `POST` | `/servicenetworking/v1/services/{service}/connections/{connection}` | deleteConnection: delete the connection of the consumer network in the body, refused while producer services use it; the :deleteConnection suffix is accepted too; returns an operation | servicenetworking.services.deleteConnection |
+| `GET` | `/servicenetworking/v1/operations/{operation}` | Get an operation of a connection | servicenetworking.services.get |
+
+The only service is `servicenetworking.googleapis.com`.
+
+### 1.14 Endpoints outside the services
 
 | Method | Path | What it does | Requires |
 |---|---|---|---|
@@ -477,6 +513,9 @@ project (`Project` itself is cluster-scoped):
 | `ComputeNetwork`, `ComputeSubnetwork`, `ComputeFirewall`, `ComputeRouter` | the desired state as the API received it; status: what the backend made of it, the external gateway of a network included |
 | `ComputeAddress` | a static external address; status: the IP held, the instance using it |
 | `ComputeDisk` | size, type, source image and labels of a disk; status: the claim that holds its content |
+| `ComputeGlobalAddress` | a range of a network reserved for private services access; status: the block it holds |
+| `ServiceNetworkingConnection` | named after its network: the service and the reserved ranges; status: the peering link and the producer network |
+| `ProducerSubnetwork` | a block a managed service takes from the ranges of a connection, owned by that service's resource; status: the block, its gateway and attachment |
 
 Images, machine types and disk types are not stored: they are the installation's
 configuration, served from memory.
@@ -636,6 +675,19 @@ and gives additional interfaces through Multus. Three consequences shaped the de
 - **A static address moves.** While reserved it is a `Vip` on the external network, which holds
   the IP without a gateway; once an instance uses it, it becomes an `IptablesEIP` with that IP on
   the gateway of the instance's network, and back again when the instance lets it go.
+- **Private services access peers two VPCs without sharing a writer.** A connection owns a
+  producer `Vpc`, with its half of the peering and routes to the network's subnetworks; the
+  network reconciler, the only writer of the network's `Vpc`, adds the other half and routes to
+  the reserved ranges, and lists those ranges with the network itself in the policy routes of a
+  partial NAT, so traffic to the producer keeps its source address. Each connection takes the
+  lowest free `/30` of `networkBackend.peeringEndpointRange` (tenant end `.1`, producer end
+  `.2`), skipping the one around the metadata address; it is ready once the network's `Vpc`
+  routes each of its ranges to the producer, so a new range is reachable when the update's
+  operation ends. Its finalizer waits for the producer blocks to go and for the network to drop its half
+  before removing the producer `Vpc`. Ranges and blocks are picked one at a time by
+  single-worker reconcilers that read the API server directly, so two picks never take the same
+  block; a subnetwork that overlaps a range reserved before it fails, as a range that overlaps
+  an earlier subnetwork does.
 - **A security group does not say which version of its rules it applied.** A firewall rule is
   reported in force only when the group reports success with a result that differs from the one
   before the write and has stayed unchanged for a few seconds.
@@ -737,7 +789,7 @@ an admission policy keeps it from binding anything else, anywhere else.
 Projects share one controller, one API server and one external network. What one project can
 take from the others is bounded: firewall rules have size limits checked before they are stored,
 a project has quotas of networks, subnetworks, rules, routers, static addresses, external
-addresses in use, disks and total disk size, a disk
+addresses in use, ranges for private services access, disks and total disk size, a disk
 has a maximum size, `wait` spaces its looks at the
 API server and holds a bounded number of calls per caller, and a subnetwork range cannot overlap
 the ranges the cluster uses itself. Limits the API checks before writing are checked again by

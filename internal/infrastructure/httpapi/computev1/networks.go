@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	domain "github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/servicenetworking"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 )
 
@@ -27,9 +28,35 @@ type network struct {
 	RoutingConfig         routingConfig `json:"routingConfig"`
 	MTU                   int           `json:"mtu"`
 	EnforcementOrder      string        `json:"networkFirewallPolicyEnforcementOrder"`
+	Peerings              []peering     `json:"peerings,omitempty"`
 }
 
-func (h *Handler) renderNetwork(n domain.Network, subnetworks []domain.Subnetwork) network {
+// peering is the peering a Service Networking connection gives its network: subnet routes
+// are exchanged, custom routes are not.
+type peering struct {
+	Name                 string `json:"name"`
+	Network              string `json:"network"`
+	State                string `json:"state"`
+	StateDetails         string `json:"stateDetails"`
+	AutoCreateRoutes     bool   `json:"autoCreateRoutes"`
+	ExchangeSubnetRoutes bool   `json:"exchangeSubnetRoutes"`
+	ExportCustomRoutes   bool   `json:"exportCustomRoutes"`
+	ImportCustomRoutes   bool   `json:"importCustomRoutes"`
+	StackType            string `json:"stackType"`
+}
+
+func (h *Handler) renderPeering(connection servicenetworking.Connection) peering {
+	state, details := "INACTIVE", "Waiting for the producer network."
+	if connection.Ready {
+		state, details = "ACTIVE", "Connected."
+	}
+	return peering{
+		Name: servicenetworking.PeeringName, Network: h.ExternalURL + "/" + ServiceName + "/" + apiVersion + "/" + connection.ProducerNetwork(),
+		State: state, StateDetails: details, AutoCreateRoutes: true, ExchangeSubnetRoutes: true, StackType: "IPV4_ONLY",
+	}
+}
+
+func (h *Handler) renderNetwork(n domain.Network, subnetworks []domain.Subnetwork, connections map[string]servicenetworking.Connection) network {
 	at := scope{project: n.ProjectID}
 	rendered := network{
 		Kind: "compute#network", ID: formatID(n.ID), CreationTimestamp: formatTime(n.CreationTime), Name: n.Name,
@@ -40,6 +67,9 @@ func (h *Handler) renderNetwork(n domain.Network, subnetworks []domain.Subnetwor
 	for _, subnetwork := range subnetworks {
 		rendered.Subnetworks = append(rendered.Subnetworks,
 			h.resourceURL(scope{project: n.ProjectID, region: subnetwork.Region}, domain.Subnetworks, subnetwork.Name))
+	}
+	if connection, connected := connections[n.Name]; connected {
+		rendered.Peerings = []peering{h.renderPeering(connection)}
 	}
 	return rendered
 }
@@ -61,6 +91,16 @@ func (h *Handler) matchNetworks(method string, at scope, rest []string) endpoint
 		return unsupported("changing a network after its creation")
 	case len(rest) == 2 && rest[1] == "switchToCustomMode" && method == http.MethodPost:
 		return unsupported("switching a network to custom mode")
+	case len(rest) == 2 && rest[1] == "removePeering" && method == http.MethodPost:
+		return func(w http.ResponseWriter, r *http.Request) (any, error) { return h.removePeering(w, r, at, rest[0]) }
+	case len(rest) == 2 && rest[1] == "addPeering" && method == http.MethodPost:
+		return func(_ http.ResponseWriter, r *http.Request) (any, error) {
+			return nil, h.Compute.AddPeering(r.Context(), httpapi.Caller(r), at.project)
+		}
+	case len(rest) == 2 && rest[1] == "updatePeering" && method == http.MethodPatch:
+		return func(_ http.ResponseWriter, r *http.Request) (any, error) {
+			return nil, h.Compute.UpdatePeering(r.Context(), httpapi.Caller(r), at.project)
+		}
 	}
 	return nil
 }
@@ -74,7 +114,11 @@ func (h *Handler) listNetworks(r *http.Request, at scope) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	render := func(item domain.Network) network { return h.renderNetwork(item, byNetwork[item.Name]) }
+	connections, err := h.Compute.ConnectionsByNetwork(r.Context(), at.project)
+	if err != nil {
+		return nil, err
+	}
+	render := func(item domain.Network) network { return h.renderNetwork(item, byNetwork[item.Name], connections) }
 	return page(h, r, "compute#networkList", h.collectionURL(at, domain.Networks), networks, render)
 }
 
@@ -87,7 +131,22 @@ func (h *Handler) getNetwork(r *http.Request, at scope, name string) (any, error
 	if err != nil {
 		return nil, err
 	}
-	return h.renderNetwork(found, byNetwork[name]), nil
+	connections, err := h.Compute.ConnectionsByNetwork(r.Context(), at.project)
+	if err != nil {
+		return nil, err
+	}
+	return h.renderNetwork(found, byNetwork[name], connections), nil
+}
+
+func (h *Handler) removePeering(w http.ResponseWriter, r *http.Request, at scope, network string) (any, error) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := httpapi.DecodeJSON(w, r, &body); err != nil {
+		return nil, err
+	}
+	ref, err := h.Compute.RemovePeering(r.Context(), httpapi.Caller(r), at.project, network, body.Name)
+	return h.started(r, at, ref, err)
 }
 
 func (h *Handler) insertNetwork(w http.ResponseWriter, r *http.Request, at scope) (any, error) {
@@ -109,7 +168,7 @@ func (h *Handler) insertNetwork(w http.ResponseWriter, r *http.Request, at scope
 	created.RoutingMode = routing.RoutingMode
 	if err := body.refuse(map[string]string{
 		"IPv4Range": "legacy networks", "enableUlaInternalIpv6": "IPv6", "internalIpv6Range": "IPv6",
-		"networkProfile": "network profiles", "peerings": "VPC peering",
+		"networkProfile": "network profiles", "peerings": "VPC peering stated at insertion",
 	}); err != nil {
 		return nil, err
 	}

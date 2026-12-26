@@ -136,39 +136,62 @@ func (r *SubnetworkReconciler) provision(ctx context.Context, subnetwork *v1alph
 	if err := r.checkExternalOverlap(ctx, ipRange); err != nil {
 		return "", err
 	}
-	name := backendName(subnetwork)
-	provider := kubeovn.Provider(name, subnetwork.Namespace)
+	if err := r.checkEarlierRanges(ctx, subnetwork, ipRange); err != nil {
+		return "", err
+	}
+	subnet, err := ensureAttachedSubnet(ctx, r.Client, subnetwork, attachedSubnet{
+		vpc: backendName(network), block: ipRange, dhcpOptions: dhcpOptions(r.DNSServers),
+	})
+	if err != nil {
+		return "", err
+	}
+	subnetwork.Status.Attachment = subnet.Name
+	subnetwork.Status.AddressesInUse = int32(subnet.Status.V4UsingIPs) //nolint:gosec // A subnetwork holds far fewer addresses than an int32.
+	return subnetState(subnet)
+}
 
-	attachment := &nad.NetworkAttachmentDefinition{ObjectMeta: metav1.ObjectMeta{Namespace: subnetwork.Namespace, Name: name}}
+// attachedSubnet is a Kube-OVN subnet in a VPC, with the attachment through which the pods of
+// its owner's namespace get an interface on it. Both are named after the owner.
+type attachedSubnet struct {
+	vpc   string
+	block netip.Prefix
+	// dhcpOptions are handed to what attaches; empty for no DHCP.
+	dhcpOptions string
+}
+
+// ensureAttachedSubnet creates or updates the subnet and the attachment of a resource.
+func ensureAttachedSubnet(ctx context.Context, c client.Client, owner client.Object, want attachedSubnet) (*kubeovn.Subnet, error) {
+	name := backendName(owner)
+	provider := kubeovn.Provider(name, owner.GetNamespace())
+	attachment := &nad.NetworkAttachmentDefinition{ObjectMeta: metav1.ObjectMeta{Namespace: owner.GetNamespace(), Name: name}}
 	var ownershipErr error
-	err = ensure(ctx, r.Client, subnetwork, attachment, func() {
+	err := ensure(ctx, c, owner, attachment, func() {
 		attachment.Spec.Config = attachmentConfig(provider)
-		ownershipErr = controllerutil.SetControllerReference(subnetwork, attachment, r.Client.Scheme())
+		ownershipErr = controllerutil.SetControllerReference(owner, attachment, c.Scheme())
 	})
 	if err != nil || ownershipErr != nil {
-		return "", firstError(err, ownershipErr)
+		return nil, firstError(err, ownershipErr)
 	}
-
 	reserved := make([]string, 0, 3)
-	for _, address := range compute.ReservedAddresses(ipRange) {
+	for _, address := range compute.ReservedAddresses(want.block) {
 		reserved = append(reserved, address.String())
 	}
 	subnet := &kubeovn.Subnet{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	err = ensure(ctx, r.Client, subnetwork, subnet, func() {
-		subnet.Spec.Vpc, subnet.Spec.Protocol, subnet.Spec.Provider = backendName(network), kubeovn.ProtocolIPv4, provider
-		subnet.Spec.CIDRBlock, subnet.Spec.Gateway = ipRange.String(), reserved[0]
-		subnet.Spec.EnableDHCP, subnet.Spec.DHCPv4Options = true, dhcpOptions(r.DNSServers)
+	err = ensure(ctx, c, owner, subnet, func() {
+		subnet.Spec.Vpc, subnet.Spec.Protocol, subnet.Spec.Provider = want.vpc, kubeovn.ProtocolIPv4, provider
+		subnet.Spec.CIDRBlock, subnet.Spec.Gateway = want.block.String(), reserved[0]
+		subnet.Spec.EnableDHCP, subnet.Spec.DHCPv4Options = want.dhcpOptions != "", want.dhcpOptions
 		// The backend rewrites this list in its own form (order, ranges): it is only touched
 		// while one of the platform's addresses is missing from it.
 		if !containsAll(subnet.Spec.ExcludeIPs, reserved) {
 			subnet.Spec.ExcludeIPs = reserved
 		}
 	})
-	if err != nil {
-		return "", err
-	}
-	subnetwork.Status.Attachment = name
-	subnetwork.Status.AddressesInUse = int32(subnet.Status.V4UsingIPs) //nolint:gosec // A subnetwork holds far fewer addresses than an int32.
+	return subnet, err
+}
+
+// subnetState reports what a subnet is still waiting for, or the backend's refusal of it.
+func subnetState(subnet *kubeovn.Subnet) (waitingFor string, err error) {
 	for _, condition := range subnet.Status.Conditions {
 		switch {
 		case condition.Type == kubeovn.ConditionValidated && condition.Status == kubeovn.ConditionFalse:
@@ -183,16 +206,47 @@ func (r *SubnetworkReconciler) provision(ctx context.Context, subnetwork *v1alph
 // checkExternalOverlap refuses a range that overlaps the external network: a NAT gateway sits
 // on both, and could no longer tell them apart.
 func (r *SubnetworkReconciler) checkExternalOverlap(ctx context.Context, ipRange netip.Prefix) error {
-	if r.ExternalSubnet == "" {
-		return nil
+	externalRange, found, err := externalRangeOf(ctx, r.Client, r.ExternalSubnet)
+	if err != nil {
+		return err
+	}
+	if found && externalRange.Overlaps(ipRange) {
+		return failf("range %s overlaps the external network of the installation, %s", ipRange, externalRange)
+	}
+	return nil
+}
+
+// externalRangeOf reads the range of the installation's external network; found is false when
+// the installation names none, or the cluster does not have it.
+func externalRangeOf(ctx context.Context, reader client.Reader, name string) (block netip.Prefix, found bool, err error) {
+	if name == "" {
+		return netip.Prefix{}, false, nil
 	}
 	external := &kubeovn.Subnet{}
-	if err := r.Client.Get(ctx, client.ObjectKey{Name: r.ExternalSubnet}, external); err != nil {
-		return client.IgnoreNotFound(err)
+	if err := reader.Get(ctx, client.ObjectKey{Name: name}, external); err != nil {
+		return netip.Prefix{}, false, client.IgnoreNotFound(err)
 	}
-	externalRange, err := netip.ParsePrefix(external.Spec.CIDRBlock)
-	if err == nil && externalRange.Overlaps(ipRange) {
-		return failf("range %s overlaps the external network of the installation, %s", ipRange, externalRange)
+	block, err = netip.ParsePrefix(external.Spec.CIDRBlock)
+	return block, err == nil, nil
+}
+
+// checkEarlierRanges refuses a subnetwork that overlaps a range of its network reserved for
+// private services access before it: the API checks that too, but a range and a subnetwork
+// created at the same moment can both pass it.
+func (r *SubnetworkReconciler) checkEarlierRanges(ctx context.Context, subnetwork *v1alpha1.ComputeSubnetwork, ipRange netip.Prefix) error {
+	ranges := &v1alpha1.ComputeGlobalAddressList{}
+	if err := r.Client.List(ctx, ranges, client.InNamespace(subnetwork.Namespace)); err != nil {
+		return err
+	}
+	for i := range ranges.Items {
+		reserved := &ranges.Items[i]
+		first, err := netip.ParseAddr(reserved.Status.Address)
+		if err != nil || reserved.Spec.Network != subnetwork.Spec.Network || !reservedBefore(reserved, subnetwork) {
+			continue
+		}
+		if block := netip.PrefixFrom(first, int(reserved.Spec.PrefixLength)); block.Overlaps(ipRange) {
+			return failf("range %s overlaps global address %q (%s) of the same network", ipRange, reserved.Name, block)
+		}
 	}
 	return nil
 }

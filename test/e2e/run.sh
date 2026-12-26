@@ -613,6 +613,108 @@ check_networking() {
 }
 
 #######################################
+# Calls the Service Networking API of the gateway and, when the answer is an operation, waits for
+# it and fails on its error. gcloud's services vpc-peerings commands cannot be pointed at another
+# endpoint (gcloud has no Service Networking endpoint override), so the checks call the REST API
+# with gcloud's access token.
+# Globals:
+#   GATEWAY_URL
+# Arguments:
+#   HTTP method, path under /servicenetworking/v1/, optional JSON body.
+# Outputs:
+#   The answer, or the response of the operation.
+#######################################
+service_networking() {
+  local method="$1" path="$2" body="${3:-}" token answer attempt
+  token="$(gcloud auth print-access-token)"
+  local request=(curl --silent --show-error --fail-with-body -X "${method}" -H "Authorization: Bearer ${token}")
+  if [[ -n "${body}" ]]; then
+    request+=(-H 'Content-Type: application/json' --data "${body}")
+  fi
+  answer="$("${request[@]}" "${GATEWAY_URL}/servicenetworking/v1/${path}")"
+  if [[ "$(jq --raw-output '.name // "" | startswith("operations/")' <<<"${answer}")" != "true" ]]; then
+    echo "${answer}"
+    return
+  fi
+  for ((attempt = 0; attempt < 60; attempt++)); do
+    if [[ "$(jq --raw-output '.done // false' <<<"${answer}")" == "true" ]]; then
+      if jq --exit-status '.error' <<<"${answer}" >/dev/null; then
+        err "operation failed: $(jq --compact-output '.error' <<<"${answer}")"
+        return 1
+      fi
+      jq '.response // {}' <<<"${answer}"
+      return
+    fi
+    sleep 2
+    answer="$(curl --silent --show-error --fail-with-body -H "Authorization: Bearer ${token}" \
+      "${GATEWAY_URL}/servicenetworking/v1/$(jq --raw-output '.name' <<<"${answer}")")"
+  done
+  err "operation $(jq --raw-output '.name' <<<"${answer}") did not finish"
+  return 1
+}
+
+#######################################
+# Prints the reserved peering ranges of the Service Networking connection of a network, separated
+# by semicolons.
+# Arguments:
+#   Consumer network, as projects/<number>/global/networks/<name>.
+#######################################
+connection_ranges() {
+  service_networking GET "services/servicenetworking.googleapis.com/connections?network=$1" |
+    jq --raw-output '[.connections[]?.reservedPeeringRanges | join(";")] | join(",")'
+}
+
+#######################################
+# Checks private services access: ranges reserved for VPC peering with gcloud, picked or stated,
+# and the Service Networking connection of a network of its own, through which the producer
+# reaches them.
+# Arguments:
+#   Project.
+#######################################
+check_private_services_access() {
+  local project="$1" output network connection
+  step "gcloud and the Service Networking API: private services access"
+  gcloud compute networks create e2e-psa-net --project="${project}" --subnet-mode=custom
+  gcloud compute addresses create e2e-psa --project="${project}" --global --purpose=VPC_PEERING \
+    --addresses=10.60.0.0 --prefix-length=16 --network=e2e-psa-net
+  [[ "$(gcloud compute addresses describe e2e-psa --project="${project}" --global --format='value(status)')" == "RESERVED" ]] ||
+    fail "the range is not RESERVED"
+  gcloud compute addresses create e2e-psa-auto --project="${project}" --global --purpose=VPC_PEERING \
+    --prefix-length=20 --network=e2e-psa-net
+  grep -q . <<<"$(gcloud compute addresses describe e2e-psa-auto --project="${project}" --global --format='value(address)')" ||
+    fail "the range stated without an address holds no block"
+
+  network="projects/$(gcloud projects describe "${project}" --format='value(projectNumber)')/global/networks/e2e-psa-net"
+  connection="$(service_networking POST services/servicenetworking.googleapis.com/connections \
+    "$(jq --null-input --compact-output --arg network "${network}" '{network: $network, reservedPeeringRanges: ["e2e-psa"]}')")"
+  [[ "$(jq --raw-output '.peering' <<<"${connection}")" == "servicenetworking-googleapis-com" ]] ||
+    fail "the connection names no peering: ${connection}"
+  [[ "$(connection_ranges "${network}")" == "e2e-psa" ]] || fail "the connection is missing from the list"
+  [[ "$(gcloud compute networks describe e2e-psa-net --project="${project}" --format='value(peerings[0].name)')" == "servicenetworking-googleapis-com" ]] ||
+    fail "the network does not list the peering of its connection"
+  if output="$(service_networking PATCH 'services/servicenetworking.googleapis.com/connections/-?updateMask=reservedPeeringRanges' \
+    "$(jq --null-input --compact-output --arg network "${network}" '{network: $network, reservedPeeringRanges: ["e2e-psa-auto"]}')" 2>&1)"; then
+    fail "a range was dropped without force"
+  fi
+  service_networking PATCH 'services/servicenetworking.googleapis.com/connections/-?updateMask=reservedPeeringRanges&force=true' \
+    "$(jq --null-input --compact-output --arg network "${network}" '{network: $network, reservedPeeringRanges: ["e2e-psa", "e2e-psa-auto"]}')" >/dev/null
+  [[ "$(connection_ranges "${network}")" == "e2e-psa;e2e-psa-auto" ]] || fail "the ranges of the connection were not updated"
+  if output="$(gcloud compute addresses delete e2e-psa --project="${project}" --global 2>&1)"; then
+    fail "a range the connection names was deleted"
+  fi
+  if output="$(gcloud compute networks delete e2e-psa-net --project="${project}" 2>&1)"; then
+    fail "a connected network was deleted"
+  fi
+  grep -q 'peering' <<<"${output}" || fail "expected the refusal to name the peering, got: ${output}"
+
+  service_networking POST services/servicenetworking.googleapis.com/connections/servicenetworking-googleapis-com \
+    "$(jq --null-input --compact-output --arg network "${network}" '{consumerNetwork: $network}')" >/dev/null
+  [[ -z "$(connection_ranges "${network}")" ]] || fail "the connection remains after its deletion"
+  gcloud compute addresses delete e2e-psa e2e-psa-auto --project="${project}" --global
+  gcloud compute networks delete e2e-psa-net --project="${project}"
+}
+
+#######################################
 # Removes what check_networking created.
 # Globals:
 #   REGION
@@ -894,6 +996,8 @@ main() {
     exit 2
   fi
   local gateway_url="${1%/}"
+  GATEWAY_URL="${gateway_url}"
+  readonly GATEWAY_URL
   local admin_key
   admin_key="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
   local script_dir
@@ -941,6 +1045,7 @@ main() {
   check_locations "${project}"
   if [[ "${NETWORK_BACKEND}" == "true" ]]; then
     check_networking "${project}" "${owner_key}"
+    check_private_services_access "${project}"
   else
     check_networking_unsupported "${project}"
   fi
@@ -979,6 +1084,11 @@ main() {
     expect_empty_plan "the firewall rule was changed" -var web_port=8443
     [[ "$(gcloud compute firewall-rules describe tf-allow-web --project="${project}" --format='value(allowed[0].ports[0])')" == "8443" ]] ||
       fail "terraform did not change the firewall rule"
+    step "terraform: change the ranges of the Service Networking connection"
+    tf apply -input=false -auto-approve -no-color -var 'psa_ranges=["tf-psa","tf-psa-extra"]'
+    expect_empty_plan "the ranges of the connection were changed" -var 'psa_ranges=["tf-psa","tf-psa-extra"]'
+    [[ "$(connection_ranges "projects/$(gcloud projects describe "${project}" --format='value(projectNumber)')/global/networks/tf-net")" == "tf-psa;tf-psa-extra" ]] ||
+      fail "terraform did not change the ranges of the connection"
   fi
   if [[ "${COMPUTE_BACKEND}" == "true" ]]; then
     [[ "$(disk_field "${project}" tf-boot status)" == "READY" ]] || fail "terraform's disk is not READY"
