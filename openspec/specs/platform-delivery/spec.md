@@ -243,13 +243,18 @@ at install time a DNS server that is not an IPv4 address.
 - **THEN** rendering fails with a message naming the value
 
 ### Requirement: Organization of the installation
-The chart SHALL take the organization id of the installation as a value, with a default, and
-workforce pools SHALL belong to that organization.
+The chart SHALL take the organization id of the installation as a value, with a default, and an
+optional display name. Workforce pools, folders and projects SHALL belong to that organization,
+and the API SHALL serve it as `organizations/{id}`.
 
 #### Scenario: Default value
 - **WHEN** the chart is installed without an organization id
 - **THEN** workforce pools are created under the default organization, and the API reports it as
   their parent
+
+#### Scenario: Display name
+- **WHEN** the values set `organization.displayName` to `Example Corp`
+- **THEN** `gcloud organizations describe` reports that display name
 
 ### Requirement: Workforce pools declared through chart values
 The chart SHALL accept a list of workforce pools with their OIDC providers. The installation
@@ -300,10 +305,11 @@ declarations at install time.
 - **THEN** it fails without deleting any pool, provider or administrator
 
 ### Requirement: Federated platform administrators through chart values
-The chart SHALL accept a list of federated members that receive the platform-wide administrator
-rights, including the right to create projects and to manage workforce pools. Members removed
-from the list SHALL lose those rights at the next upgrade. The administrator service account
-SHALL keep its rights.
+The chart SHALL accept a list of federated members that receive the administrator roles on the
+organization, including the right to create projects and to manage workforce pools. Members
+removed from the list SHALL lose those roles at the next upgrade, and bindings made on the
+organization through the API SHALL be left as they are. The administrator service account SHALL
+keep its rights.
 
 #### Scenario: First person
 - **WHEN** the values name the group `admins` of a declared pool as administrator, and a person
@@ -312,7 +318,12 @@ SHALL keep its rights.
 
 #### Scenario: Administrator removed
 - **WHEN** a member is removed from the list and the chart is upgraded
-- **THEN** that member no longer holds platform-wide rights
+- **THEN** that member no longer holds the administrator roles on the organization
+
+#### Scenario: Federated member bound through the API
+- **WHEN** a federated member that the values never listed is bound on the organization through
+  the API and the chart is upgraded
+- **THEN** the binding is still there
 
 #### Scenario: Member of a pool that is not declared
 - **WHEN** the list names a member of a pool that the values do not declare
