@@ -1,0 +1,21 @@
+# Chart values of the `sql` CI job: the network and SQL backends on a kind cluster running
+# Kube-OVN, Multus, CloudNativePG, its Barman Cloud plugin and an S3 store, with a tier sized
+# for a single small node. Not a recommendation for a real cluster. The images, the network
+# backend and the reserved ranges are set by the job, which knows the cluster.
+sqlBackend:
+  enabled: true
+sql:
+  tiers:
+    - name: db-f1-micro
+      milliCpu: 250
+      ramBytes: 645922816
+      diskQuotaGb: 3070
+  # The S3 store the job runs in the cluster, which backups go to. The name of its Service is
+  # used rather than its address: a network policy matches the address of the pod behind a
+  # Service, not the Service's own, so the rule for a literal address would not let the servers
+  # through. A name opens the store's port to every address, which is what a name always does.
+  backupStore:
+    endpoint: http://object-store.object-store.svc.cluster.local:9000
+    bucket: sql-backups
+    region: us-east-1
+    credentialsSecret: sql-backup-credentials

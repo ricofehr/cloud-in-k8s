@@ -329,8 +329,58 @@ the install instead of crash-looping the workloads; the binary applies the same 
 {{- fail (printf "%s: the url must start with https://" $what) -}}
 {{- end -}}
 {{- end -}}
+{{- $store := .Values.sql.backupStore | default dict -}}
+{{- if .Values.sqlBackend.enabled -}}
+{{- $versions := dict -}}
+{{- range $version := .Values.sql.versions -}}
+{{- $name := $version.name | default "" | toString -}}
+{{- if hasKey $versions $name -}}
+{{- fail (printf "sql.versions: version %q is listed twice" $name) -}}
+{{- end -}}
+{{- $_ := set $versions $name true -}}
+{{- if and (regexMatch "^POSTGRES_[0-9]+$" $name) (lt (int (trimPrefix "POSTGRES_" $name)) 16) -}}
+{{- fail (printf "sql.versions: %q is older than POSTGRES_16, the oldest version the platform supports" $name) -}}
+{{- end -}}
+{{- if not (regexMatch "^[^\\s@]+@sha256:[0-9a-f]{64}$" ($version.image | default "" | toString)) -}}
+{{- fail (printf "sql.versions: the image of %q must be pinned by digest, written <repository>:<tag>@sha256:<hex>" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- $tiers := dict -}}
+{{- range $tier := .Values.sql.tiers -}}
+{{- $name := $tier.name | default "" | toString -}}
+{{- if hasKey $tiers $name -}}
+{{- fail (printf "sql.tiers: tier %q is listed twice" $name) -}}
+{{- end -}}
+{{- $_ := set $tiers $name true -}}
+{{- end -}}
+{{- $flags := dict -}}
+{{- range $flag := .Values.sql.flags -}}
+{{- $name := $flag.name | default "" | toString -}}
+{{- if hasKey $flags $name -}}
+{{- fail (printf "sql.flags: flag %q is listed twice" $name) -}}
+{{- end -}}
+{{- $_ := set $flags $name true -}}
+{{- end -}}
+{{- if or $store.endpoint $store.bucket $store.region $store.credentialsSecret -}}
+{{- if not $store.bucket -}}
+{{- fail "sql.backupStore: the bucket is missing; set it, or leave the whole store empty to run without backups" -}}
+{{- end -}}
+{{- if not $store.credentialsSecret -}}
+{{- fail "sql.backupStore: credentialsSecret is missing; name the Secret that holds the keys ACCESS_KEY_ID and ACCESS_SECRET_KEY" -}}
+{{- end -}}
+{{- end -}}
+{{- range $cidr := $store.egressCIDRs -}}
+{{- if not (regexMatch "^[0-9a-fA-F:.]+/[0-9]{1,3}$" ($cidr | toString)) -}}
+{{- fail (printf "sql.backupStore.egressCIDRs: %q is not a CIDR range" $cidr) -}}
+{{- end -}}
+{{- end -}}
+{{- $cnpgNamespace := .Values.sql.cnpgNamespace | default "" | toString -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $cnpgNamespace) -}}
+{{- fail (printf "sql.cnpgNamespace %q is not a namespace name" $cnpgNamespace) -}}
+{{- end -}}
+{{- end -}}
 {{- $federation := include "cloud-in-k8s.federation" . | fromJson -}}
-{{- dict "organization" $federation.organization "federation" $federation.federation "regions" .Values.compute.regions "reservedRanges" (.Values.compute.reservedRanges | default list) "networkBackend" (dict "enabled" .Values.networkBackend.enabled "externalSubnet" .Values.networkBackend.externalSubnet "peeringEndpointRange" $endpoints) "quotas" .Values.compute.quotas "computeBackend" (dict "enabled" .Values.computeBackend.enabled) "machineTypes" (.Values.compute.machineTypes | default list) "diskTypes" (.Values.compute.diskTypes | default list) "images" (.Values.compute.images | default list) "maxDiskSizeGb" .Values.compute.maxDiskSizeGb "compute" (dict "dnsServers" .Values.compute.dnsServers) | toJson -}}
+{{- dict "organization" $federation.organization "federation" $federation.federation "regions" .Values.compute.regions "reservedRanges" (.Values.compute.reservedRanges | default list) "networkBackend" (dict "enabled" .Values.networkBackend.enabled "externalSubnet" .Values.networkBackend.externalSubnet "peeringEndpointRange" $endpoints) "quotas" .Values.compute.quotas "computeBackend" (dict "enabled" .Values.computeBackend.enabled) "machineTypes" (.Values.compute.machineTypes | default list) "diskTypes" (.Values.compute.diskTypes | default list) "images" (.Values.compute.images | default list) "maxDiskSizeGb" .Values.compute.maxDiskSizeGb "compute" (dict "dnsServers" .Values.compute.dnsServers) "sqlBackend" (dict "enabled" .Values.sqlBackend.enabled) "sql" (dict "instanceQuota" .Values.sql.instanceQuota "storageClass" (.Values.sql.storageClass | default "") "cnpgNamespace" (.Values.sql.cnpgNamespace | default "cnpg-system") "backupStore" (dict "endpoint" ($store.endpoint | default "") "bucket" ($store.bucket | default "") "region" ($store.region | default "") "credentialsSecret" ($store.credentialsSecret | default "") "egressCIDRs" ($store.egressCIDRs | default list)) "versions" .Values.sql.versions "tiers" .Values.sql.tiers "flags" .Values.sql.flags) | toJson -}}
 {{- end }}
 
 {{/* Mount of the configuration file, shared by the workloads that read it. */}}

@@ -86,7 +86,7 @@ func (r *InstanceReconciler) holds(ctx context.Context, instance *v1alpha1.Compu
 
 // admitExternalIP refuses an external IP to an instance that would take its project past its
 // quota of addresses in use, counting the instances that hold one and those created before it,
-// or when the external network has none left.
+// and the public addresses of its SQL instances, or when the external network has none left.
 func (r *InstanceReconciler) admitExternalIP(ctx context.Context, instance *v1alpha1.ComputeInstance) error {
 	instances := &v1alpha1.ComputeInstanceList{}
 	if err := r.Client.List(ctx, instances, client.InNamespace(instance.Namespace)); err != nil {
@@ -99,7 +99,12 @@ func (r *InstanceReconciler) admitExternalIP(ctx context.Context, instance *v1al
 			others = append(others, store.InstanceFromObject(other))
 		}
 	}
-	if err := compute.CheckInUseAddressQuota(r.Topology.EffectiveQuotas(), others); err != nil {
+	project, _ := v1alpha1.ProjectOfNamespace(instance.Namespace)
+	sqlAddresses, err := sqlPublicAddresses(ctx, r.Client, project, "")
+	if err != nil {
+		return err
+	}
+	if err := compute.CheckInUseAddressQuota(r.Topology.EffectiveQuotas(), others, sqlAddresses); err != nil {
 		return failf("%s", err.Error())
 	}
 	return checkExternalSubnet(ctx, r.Client, r.ExternalSubnet, false, externalPurpose)

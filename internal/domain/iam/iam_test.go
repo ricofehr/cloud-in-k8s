@@ -380,3 +380,54 @@ func TestWorkforcePoolRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudSQLRoles(t *testing.T) {
+	var all []string
+	for _, permission := range allPermissions {
+		if strings.HasPrefix(permission, "cloudsql.") {
+			all = append(all, permission)
+		}
+	}
+	if len(all) != 22 {
+		t.Fatalf("the catalogue holds %d cloudsql permissions, want 22", len(all))
+	}
+	sameSet := func(roleName string, want []string) {
+		t.Helper()
+		role, ok := LookupRole(roleName)
+		if !ok {
+			t.Fatalf("role %s missing", roleName)
+		}
+		got := slices.Clone(role.Permissions)
+		want = slices.Clone(want)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s holds %v, want %v", roleName, got, want)
+		}
+	}
+	notDeleteOrUsers := slices.DeleteFunc(slices.Clone(all), func(p string) bool {
+		return p == PermSQLInstancesDelete || strings.HasPrefix(p, "cloudsql.users.")
+	})
+	readOnly := slices.DeleteFunc(slices.Clone(all), func(p string) bool {
+		return !isRead(p) || strings.HasPrefix(p, "cloudsql.users.")
+	})
+	sameSet("roles/cloudsql.admin", all)
+	sameSet("roles/cloudsql.editor", notDeleteOrUsers)
+	sameSet("roles/cloudsql.viewer", readOnly)
+	sameSet("roles/cloudsql.client", []string{PermSQLInstancesGet, PermSQLInstancesConnect})
+
+	holds := func(roleName, permission string) bool {
+		role, _ := LookupRole(roleName)
+		return slices.Contains(role.Permissions, permission)
+	}
+	for _, permission := range all {
+		for _, role := range []string{"roles/owner", "roles/editor"} {
+			if !holds(role, permission) {
+				t.Errorf("%s lacks %s", role, permission)
+			}
+		}
+		if holds("roles/viewer", permission) != isRead(permission) {
+			t.Errorf("viewer: unexpected grant state of %s", permission)
+		}
+	}
+}

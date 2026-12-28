@@ -298,6 +298,24 @@ func TestInstancesPastTheInUseQuota(t *testing.T) {
 	})
 }
 
+// TestInstancesCountThePublicAddressesOfSQLInstances checks that the public address an SQL instance
+// holds is one of the project's addresses in use: an instance asking for one past the quota is refused.
+func TestInstancesCountThePublicAddressesOfSQLInstances(t *testing.T) {
+	topology := kubetest.InstanceTopology()
+	topology.Quotas = compute.Quotas{InUseAddresses: 1}
+	b := startInstancesOn(t, topology)
+	b.create(&kubeovn.Vip{ObjectMeta: metav1.ObjectMeta{
+		Name: "db-1",
+		Labels: map[string]string{
+			v1alpha1.ProjectIDLabel: netProject, "cloudk8s.dev/owner-kind": "SQLInstance", v1alpha1.OwnerUIDLabel: "sql-instance-uid",
+		},
+	}})
+	refused := b.externalInstance("vm-1", "")
+	if message := b.failed(refused, v1alpha1.ReasonBackendFailed); !strings.Contains(message, "external addresses in use") {
+		t.Errorf("instance past the in-use quota held by an SQL instance: %s", message)
+	}
+}
+
 func TestAccessConfigurationsWithoutExternalNetwork(t *testing.T) {
 	topology := kubetest.InstanceTopology()
 	topology.ExternalSubnet = ""

@@ -35,6 +35,13 @@ spec:
             - --project-grant={{ .Release.Name }}-instance-workloads={{ .Release.Name }}-controller
             - --project-grant={{ .Release.Name }}-instance-console={{ .Release.Name }}-gateway
             {{- end }}
+            {{- if .Values.sqlBackend.enabled }}
+            - --project-grant={{ .Release.Name }}-sql-workloads={{ .Release.Name }}-controller
+            - --project-grant={{ .Release.Name }}-sql-backups={{ .Release.Name }}-gateway
+            # The front proxy of an instance is this image's sql-proxy command.
+            - --self-image={{ include "cloud-in-k8s.image" . }}
+            - --self-image-pull-policy={{ .Values.image.pullPolicy }}
+            {{- end }}
           env:
             {{- include "cloud-in-k8s.namespaceEnv" . | nindent 12 }}
           ports:

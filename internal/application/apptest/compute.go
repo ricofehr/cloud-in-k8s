@@ -215,3 +215,17 @@ func (s *ComputeStore[T]) Reconcile(projectID, region, name string, observe func
 	}
 	s.items[key] = resource
 }
+
+// ListIn lists the resources of a project in one location: the instance holding them, for what
+// an SQL instance holds.
+func (s *ComputeStore[T]) ListIn(_ context.Context, projectID, location string) ([]T, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	resources := []T{}
+	for _, resource := range s.items {
+		if s.Meta(&resource).ProjectID == projectID && s.Region(resource) == location {
+			resources = append(resources, resource)
+		}
+	}
+	return resources, nil
+}

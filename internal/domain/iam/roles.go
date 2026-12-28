@@ -143,6 +143,32 @@ const (
 	PermInstancesDetachDisk          = "compute.instances.detachDisk"
 	PermInstancesAddAccessConfig     = "compute.instances.addAccessConfig"
 	PermInstancesDeleteAccessConfig  = "compute.instances.deleteAccessConfig"
+
+	PermSQLInstancesCreate        = "cloudsql.instances.create"
+	PermSQLInstancesGet           = "cloudsql.instances.get"
+	PermSQLInstancesList          = "cloudsql.instances.list"
+	PermSQLInstancesUpdate        = "cloudsql.instances.update"
+	PermSQLInstancesDelete        = "cloudsql.instances.delete"
+	PermSQLInstancesRestart       = "cloudsql.instances.restart"
+	PermSQLInstancesClone         = "cloudsql.instances.clone"
+	PermSQLInstancesRestoreBackup = "cloudsql.instances.restoreBackup"
+	PermSQLInstancesConnect       = "cloudsql.instances.connect"
+
+	PermSQLDatabasesCreate = "cloudsql.databases.create"
+	PermSQLDatabasesGet    = "cloudsql.databases.get"
+	PermSQLDatabasesList   = "cloudsql.databases.list"
+	PermSQLDatabasesUpdate = "cloudsql.databases.update"
+	PermSQLDatabasesDelete = "cloudsql.databases.delete"
+
+	PermSQLUsersCreate = "cloudsql.users.create"
+	PermSQLUsersList   = "cloudsql.users.list"
+	PermSQLUsersUpdate = "cloudsql.users.update"
+	PermSQLUsersDelete = "cloudsql.users.delete"
+
+	PermSQLBackupRunsCreate = "cloudsql.backupRuns.create"
+	PermSQLBackupRunsGet    = "cloudsql.backupRuns.get"
+	PermSQLBackupRunsList   = "cloudsql.backupRuns.list"
+	PermSQLBackupRunsDelete = "cloudsql.backupRuns.delete"
 )
 
 var computeLocationRead = []string{PermRegionsGet, PermRegionsList, PermZonesGet, PermZonesList}
@@ -174,6 +200,21 @@ var computeInstances = []string{
 	PermInstancesReset, PermInstancesSetMetadata, PermInstancesSetLabels, PermInstancesSetTags,
 	PermInstancesGetSerialPortOutput, PermInstancesAttachDisk, PermInstancesDetachDisk,
 	PermInstancesAddAccessConfig, PermInstancesDeleteAccessConfig,
+}
+
+var sqlInstances = []string{
+	PermSQLInstancesCreate, PermSQLInstancesGet, PermSQLInstancesList, PermSQLInstancesUpdate, PermSQLInstancesDelete,
+	PermSQLInstancesRestart, PermSQLInstancesClone, PermSQLInstancesRestoreBackup, PermSQLInstancesConnect,
+}
+
+var sqlDatabases = []string{
+	PermSQLDatabasesCreate, PermSQLDatabasesGet, PermSQLDatabasesList, PermSQLDatabasesUpdate, PermSQLDatabasesDelete,
+}
+
+var sqlUsers = []string{PermSQLUsersCreate, PermSQLUsersList, PermSQLUsersUpdate, PermSQLUsersDelete}
+
+var sqlBackupRuns = []string{
+	PermSQLBackupRunsCreate, PermSQLBackupRunsGet, PermSQLBackupRunsList, PermSQLBackupRunsDelete,
 }
 
 var organizationPermissions = []string{PermOrganizationsGet, PermOrganizationsGetIAMPolicy, PermOrganizationsSetIAMPolicy}
@@ -232,6 +273,11 @@ var allPermissions = []string{
 	PermInstancesReset, PermInstancesSetMetadata, PermInstancesSetLabels, PermInstancesSetTags,
 	PermInstancesGetSerialPortOutput, PermInstancesAttachDisk, PermInstancesDetachDisk,
 	PermInstancesAddAccessConfig, PermInstancesDeleteAccessConfig,
+	PermSQLInstancesCreate, PermSQLInstancesGet, PermSQLInstancesList, PermSQLInstancesUpdate, PermSQLInstancesDelete,
+	PermSQLInstancesRestart, PermSQLInstancesClone, PermSQLInstancesRestoreBackup, PermSQLInstancesConnect,
+	PermSQLDatabasesCreate, PermSQLDatabasesGet, PermSQLDatabasesList, PermSQLDatabasesUpdate, PermSQLDatabasesDelete,
+	PermSQLUsersCreate, PermSQLUsersList, PermSQLUsersUpdate, PermSQLUsersDelete,
+	PermSQLBackupRunsCreate, PermSQLBackupRunsGet, PermSQLBackupRunsList, PermSQLBackupRunsDelete,
 }
 
 // Role is a named set of permissions.
@@ -389,6 +435,31 @@ var roles = []Role{
 			PermProjectsGet, PermComputeProjectsGet, PermImagesUseReadOnly, PermSubnetworksUse,
 			PermNetworksGet, PermNetworksList, PermSubnetworksGet, PermSubnetworksList,
 		}),
+	},
+	{
+		Name: "roles/cloudsql.admin", Title: "Cloud SQL Admin",
+		Description: "Create and manage Cloud SQL instances, databases, users and backups.",
+		Permissions: slices.Concat(sqlInstances, sqlDatabases, sqlUsers, sqlBackupRuns),
+	},
+	{
+		Name: "roles/cloudsql.editor", Title: "Cloud SQL Editor",
+		Description: "Create and manage Cloud SQL instances, databases and backups, without deleting instances or managing users.",
+		Permissions: slices.Concat(
+			slices.DeleteFunc(slices.Clone(sqlInstances), func(p string) bool { return p == PermSQLInstancesDelete }),
+			sqlDatabases, sqlBackupRuns),
+	},
+	{
+		Name: "roles/cloudsql.viewer", Title: "Cloud SQL Viewer",
+		Description: "Read Cloud SQL instances, databases and backup runs.",
+		Permissions: []string{
+			PermSQLInstancesGet, PermSQLInstancesList, PermSQLDatabasesGet, PermSQLDatabasesList,
+			PermSQLBackupRunsGet, PermSQLBackupRunsList,
+		},
+	},
+	{
+		Name: "roles/cloudsql.client", Title: "Cloud SQL Client",
+		Description: "Connect to Cloud SQL instances.",
+		Permissions: []string{PermSQLInstancesGet, PermSQLInstancesConnect},
 	},
 	{
 		Name: "roles/compute.networkUser", Title: "Compute Network User",

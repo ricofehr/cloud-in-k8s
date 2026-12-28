@@ -215,6 +215,24 @@ if grep --quiet --extended-regexp 'cdi\.kubevirt\.io|persistentvolumeclaims|comp
 fi
 echo "chart validation: the default installation grants no access right on the compute backend"
 
+# Without the SQL backend, which is the default, the workloads hold no access right on its kinds.
+rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
+  --set gateway.externalURL=https://cloud.example.test --show-only templates/rbac.yaml)"
+if grep --quiet --extended-regexp 'sql|cnpg' <<<"${rights}"; then
+  echo "chart validation: the default installation grants access rights on the SQL backend" >&2
+  exit 1
+fi
+echo "chart validation: the default installation grants no access right on the SQL backend"
+
+# With it, the gateway stores instances, databases and users.
+rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
+  --values "${chart}/ci/sql-values.yaml" --show-only templates/rbac.yaml)"
+if ! grep --quiet --fixed-strings 'resources: ["sqlinstances", "sqldatabases", "sqlusers", "sqlbackupruns"]' <<<"${rights}"; then
+  echo "chart validation: with the SQL backend, the gateway is not granted the SQL kinds" >&2
+  exit 1
+fi
+echo "chart validation: with the SQL backend, the gateway stores instances, databases, users and backup runs"
+
 # With it, the controller creates, patches and deletes DataVolumes, grows claims without being
 # able to create or delete them, and may clone the images of the platform namespace; the gateway
 # only reads DataVolumes, and only there.
@@ -239,6 +257,161 @@ if [[ "$(grep --count 'cdi\.kubevirt\.io' <<<"${rights}")" != 3 ]]; then
   exit 1
 fi
 echo "chart validation: with the compute backend, the workloads hold exactly the expected rights on its kinds"
+
+# With it, the controller reconciles the SQL kinds without watching CloudNativePG's, and holds
+# its rights on those, on Secrets, Deployments, network policies, pods and volume claims in a role the chart
+# binds nowhere: the controller binds it to itself in project namespaces, and an admission policy
+# holds it to that.
+rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
+  --values "${chart}/ci/sql-values.yaml" --show-only templates/rbac.yaml)"
+expect_rule "the controller reconciles SQL resources" '["sqlinstances", "sqldatabases", "sqlusers", "sqlbackupruns"]' '["get", "list", "watch", "update"]'
+expect_rule "the controller writes the status of SQL resources" '["sqlinstances/status", "sqldatabases/status", "sqlusers/status", "sqlbackupruns/status"]' '["update"]'
+expect_rule "the controller releases SQL resources" '["sqlinstances/finalizers", "sqldatabases/finalizers", "sqlusers/finalizers", "sqlbackupruns/finalizers"]' '["update"]'
+expect_rule "the controller gives a clone the users of its source" '["sqlusers"]' '["create"]'
+expect_rule "the controller removes clones it cannot recover and runs the store no longer holds" '["sqlinstances", "sqlbackupruns"]' '["delete"]'
+expect_rule "the controller binds its rights in project namespaces" '["rolebindings"]' '["get", "list", "watch", "create"]'
+expect_rule "the controller takes private blocks for instances" '["producersubnetworks"]' '["create"]'
+sql_role="$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-sql-workloads/,/^---$/p')"
+sql_controller_role="$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-controller$/,/^---$/p')"
+for kind in '"clusters", "databases", "backups", "scheduledbackups"' '"secrets"' '"pods", "persistentvolumeclaims"' '"deployments"' '"networkpolicies"'; do
+  if ! grep --quiet --fixed-strings "${kind}" <<<"${sql_role}"; then
+    echo "chart validation: the project role of the SQL backend lacks ${kind}" >&2
+    exit 1
+  fi
+  if grep --quiet --fixed-strings "${kind}" <<<"${sql_controller_role}"; then
+    echo "chart validation: the controller holds its rights on ${kind} in every namespace, rather than in project namespaces only" >&2
+    exit 1
+  fi
+done
+if grep --quiet --fixed-strings '"watch"' <<<"${sql_role}"; then
+  echo "chart validation: the project role of the SQL backend may watch" >&2
+  exit 1
+fi
+if grep --quiet --extended-regexp 'sql-workloads' <<<"$(grep --after-context=12 --extended-regexp '^kind: (Cluster)?RoleBinding$' <<<"${rights}")"; then
+  echo "chart validation: the chart binds the SQL role of project namespaces itself" >&2
+  exit 1
+fi
+if ! grep --quiet --fixed-strings 'object.roleRef.name == "check-sql-workloads" && object.subjects[0].name == "check-controller"' <<<"${rights}" ||
+  ! grep --quiet --fixed-strings 'kind: ValidatingAdmissionPolicy' <<<"${rights}"; then
+  echo "chart validation: with the SQL backend, the admission policy does not allow the controller to bind the SQL role" >&2
+  exit 1
+fi
+if grep --quiet --extended-regexp 'instance-(workloads|console)' <<<"${rights}"; then
+  echo "chart validation: with the SQL backend only, the chart renders the roles of instances" >&2
+  exit 1
+fi
+controller="$(helm template check "${chart}" --namespace cloud-in-k8s --values "${chart}/ci/sql-values.yaml" --show-only templates/controller.yaml)"
+if ! grep --quiet --fixed-strings -- '--project-grant=check-sql-workloads=check-controller' <<<"${controller}"; then
+  echo "chart validation: with the SQL backend, the controller is not told to bind its SQL role" >&2
+  exit 1
+fi
+if ! grep --quiet --fixed-strings -- '--self-image=ghcr.io/ricofehr/cloud-in-k8s:' <<<"${controller}" ||
+  ! grep --quiet --fixed-strings -- '--self-image-pull-policy=IfNotPresent' <<<"${controller}"; then
+  echo "chart validation: with the SQL backend, the controller is not told the image of the front proxies" >&2
+  exit 1
+fi
+echo "chart validation: with the SQL backend, the controller holds its SQL rights in project namespaces only"
+
+# Without a backup store the platform holds no right on the Barman Cloud plugin's kinds nor on the
+# credentials of a store. With one, the controller reads those credentials by name in its own
+# namespace, holds the ObjectStore kind in project namespaces only, and the gateway, which lists
+# the backups the schedule made, holds its right on them there too.
+if grep --quiet --extended-regexp 'barmancloud|objectstores|credentials of the backup store' <<<"${rights}"; then
+  echo "chart validation: without a backup store, the chart grants rights on backups' storage" >&2
+  exit 1
+fi
+rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
+  --values "${chart}/ci/sql-backup-values.yaml" --show-only templates/rbac.yaml)"
+sql_role="$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-sql-workloads/,/^---$/p')"
+sql_controller_role="$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-controller$/,/^---$/p')"
+backups_role="$(sed -n '/^kind: ClusterRole$/,/^---$/p' <<<"${rights}" | sed -n '/name: check-sql-backups/,/^---$/p')"
+if ! grep --quiet --fixed-strings '"objectstores"' <<<"${sql_role}" || grep --quiet --fixed-strings 'objectstores' <<<"${sql_controller_role}"; then
+  echo "chart validation: the ObjectStores of the backup store are not held in project namespaces only" >&2
+  exit 1
+fi
+if ! grep --quiet --fixed-strings 'resourceNames: ["sql-backup-credentials"]' <<<"${rights}"; then
+  echo "chart validation: the controller is not granted the credentials of the backup store by name" >&2
+  exit 1
+fi
+if ! grep --quiet --fixed-strings '"backups"' <<<"${backups_role}" || grep --quiet --fixed-strings '"watch"' <<<"${backups_role}"; then
+  echo "chart validation: the gateway role on backups is missing, or may watch" >&2
+  exit 1
+fi
+if ! grep --quiet --fixed-strings 'object.roleRef.name == "check-sql-backups" && object.subjects[0].name == "check-gateway"' <<<"${rights}"; then
+  echo "chart validation: the admission policy does not allow the controller to bind the gateway's backup role" >&2
+  exit 1
+fi
+controller="$(helm template check "${chart}" --namespace cloud-in-k8s --values "${chart}/ci/sql-backup-values.yaml" --show-only templates/controller.yaml)"
+if ! grep --quiet --fixed-strings -- '--project-grant=check-sql-backups=check-gateway' <<<"${controller}"; then
+  echo "chart validation: the controller is not told to bind the gateway's backup role in project namespaces" >&2
+  exit 1
+fi
+configured="$(helm template check "${chart}" --namespace cloud-in-k8s --values "${chart}/ci/sql-backup-values.yaml" --show-only templates/config.yaml)"
+for expected in 'bucket\":\"sql-backups\"' 'credentialsSecret\":\"sql-backup-credentials\"' 'region\":\"eu-test-1\"' 'egressCIDRs\":[\"192.0.2.0/24\"]'; do
+  if [[ "${configured}" != *"${expected}"* ]]; then
+    echo "chart validation: the backup store does not reach the configuration file: missing ${expected}" >&2
+    exit 1
+  fi
+done
+echo "chart validation: with a backup store, the SQL rights on it are held where they should be and it reaches the configuration file"
+
+# Without the network backend no instance has a private address, so the controller holds no
+# right on producer subnetworks.
+rights="$(helm template check "${chart}" --namespace cloud-in-k8s \
+  --set gateway.externalURL=https://cloud.example.test --set sqlBackend.enabled=true --show-only templates/rbac.yaml)"
+if grep --quiet --fixed-strings 'producersubnetworks' <<<"${rights}"; then
+  echo "chart validation: with the SQL backend only, the controller holds rights on producer subnetworks" >&2
+  exit 1
+fi
+echo "chart validation: with the SQL backend only, the controller holds no right on producer subnetworks"
+
+# The installation's own choices reach the configuration file, which the binary reads.
+configured="$(helm template check "${chart}" --namespace cloud-in-k8s --values "${chart}/ci/sql-values.yaml" \
+  --set sql.storageClass=fast --set sql.cnpgNamespace=databases --show-only templates/config.yaml)"
+for expected in 'cnpgNamespace\":\"databases\"' 'storageClass\":\"fast\"' 'image\":\"ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:'; do
+  if [[ "${configured}" != *"${expected}"* ]]; then
+    echo "chart validation: the SQL settings do not reach the configuration file: missing ${expected}" >&2
+    exit 1
+  fi
+done
+echo "chart validation: the SQL storage class, operator namespace and images reach the configuration file"
+
+# With the SQL backend, the chart refuses an image without a digest, a version, a tier or a flag
+# listed twice, and a namespace that is not one.
+expect_sql_refusal() {
+  local expected="$1" override="$2" output
+  if output="$(helm template check "${chart}" --namespace cloud-in-k8s \
+    --set gateway.externalURL=https://cloud.example.test --set sqlBackend.enabled=true --set-json "${override}" 2>&1)"; then
+    echo "chart validation: accepted ${override} with the SQL backend" >&2
+    return 1
+  fi
+  if [[ "${output}" != *"${expected}"* ]]; then
+    echo "chart validation: ${override} was refused without saying \"${expected}\":" >&2
+    echo "${output}" >&2
+    return 1
+  fi
+}
+pinned="ghcr.io/cloudnative-pg/postgresql:17@sha256:$(printf 'a%.0s' {1..64})"
+expect_sql_refusal 'the image of "POSTGRES_17" must be pinned by digest' \
+  'sql.versions=[{"name":"POSTGRES_17","image":"ghcr.io/cloudnative-pg/postgresql:17"}]'
+expect_sql_refusal 'the image of "POSTGRES_17" must be pinned by digest' 'sql.versions=[{"name":"POSTGRES_17"}]'
+expect_sql_refusal 'is older than POSTGRES_16, the oldest version the platform supports' \
+  "sql.versions=[{\"name\":\"POSTGRES_15\",\"image\":\"${pinned}\"}]"
+expect_sql_refusal 'version "POSTGRES_17" is listed twice' \
+  "sql.versions=[{\"name\":\"POSTGRES_17\",\"image\":\"${pinned}\"},{\"name\":\"POSTGRES_17\",\"image\":\"${pinned}\"}]"
+expect_sql_refusal 'tier "db-f1-micro" is listed twice' \
+  'sql.tiers=[{"name":"db-f1-micro","milliCpu":1000,"ramBytes":1,"diskQuotaGb":10},{"name":"db-f1-micro","milliCpu":1000,"ramBytes":1,"diskQuotaGb":10}]'
+expect_sql_refusal 'flag "timezone" is listed twice' 'sql.flags=[{"name":"timezone","type":"string"},{"name":"timezone","type":"string"}]'
+expect_sql_refusal 'sql.cnpgNamespace "Not A Namespace" is not a namespace name' 'sql.cnpgNamespace="Not A Namespace"'
+expect_sql_refusal 'sql.backupStore: the bucket is missing' 'sql.backupStore={"credentialsSecret":"sql-backup-credentials"}'
+expect_sql_refusal 'sql.backupStore: the bucket is missing' 'sql.backupStore={"endpoint":"https://s3.example.test"}'
+expect_sql_refusal 'sql.backupStore: credentialsSecret is missing' 'sql.backupStore={"bucket":"sql-backups"}'
+expect_sql_refusal 'sql.backupStore.egressCIDRs: "192.0.2.7" is not a CIDR range' \
+  'sql.backupStore={"bucket":"sql-backups","credentialsSecret":"sql-backup-credentials","egressCIDRs":["192.0.2.7"]}'
+# With the backend off, what the SQL values hold is not looked at.
+helm template check "${chart}" --namespace cloud-in-k8s --set gateway.externalURL=https://cloud.example.test \
+  --set-json 'sql.versions=[{"name":"POSTGRES_17"}]' >/dev/null
+echo "chart validation: with the SQL backend, the chart refuses an image without a digest, duplicates and a backup store that is not whole"
 
 # Instances need both backends. With one only, the workloads hold no access right on KubeVirt's
 # kinds, on pods or their logs, nor on Secrets outside the platform namespace.

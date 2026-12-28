@@ -5,7 +5,8 @@
 # them and roles inherited from the organization and from folders, then networks, subnetworks,
 # firewall rules, a router with Cloud NAT and a static external address, then disks from the
 # public images, then instances on those networks and disks, with external addresses; denied
-# calls are asserted, and everything is torn down.
+# calls are asserted, and everything is torn down. With the SQL backend, gcloud and Terraform
+# also create a PostgreSQL instance with its databases and users.
 #
 # Usage: run.sh <gateway-url> <admin-key-file>
 #
@@ -18,6 +19,12 @@
 #   E2E_REGION           Region of the installation to use (default: us-central1).
 #   E2E_COMPUTE_BACKEND  "true" when the installation has a compute backend. Otherwise the
 #                        suite checks that disk calls are answered as not supported.
+#   E2E_SQL_BACKEND      "true" when the installation has the SQL backend, which needs the network
+#                        backend for the public address of its instances. Otherwise the suite
+#                        checks that Cloud SQL calls are answered as not supported.
+#   E2E_SQL_BACKUPS      "true" when the installation has a backup store, which the SQL backend
+#                        needs for backups: the suite then also takes, restores, clones and
+#                        deletes backups of the instance it creates.
 #   E2E_IMAGE_PROJECT    Image project to create disks from (default: debian-cloud).
 #   E2E_IMAGE_FAMILY     Image family of that project to create disks from (default: debian-12).
 #   E2E_EXPANDABLE_DISK_TYPE
@@ -46,6 +53,8 @@ readonly TF_BIN="${TF_BIN:-terraform}"
 readonly NETWORK_BACKEND="${E2E_NETWORK_BACKEND:-false}"
 readonly REGION="${E2E_REGION:-us-central1}"
 readonly COMPUTE_BACKEND="${E2E_COMPUTE_BACKEND:-false}"
+readonly SQL_BACKEND="${E2E_SQL_BACKEND:-false}"
+readonly SQL_BACKUPS="${E2E_SQL_BACKUPS:-false}"
 readonly IMAGE_PROJECT="${E2E_IMAGE_PROJECT:-debian-cloud}"
 readonly IMAGE_FAMILY="${E2E_IMAGE_FAMILY:-debian-12}"
 readonly EXPANDABLE_DISK_TYPE="${E2E_EXPANDABLE_DISK_TYPE:-}"
@@ -736,6 +745,169 @@ remove_networking() {
 }
 
 #######################################
+# Without the SQL backend, Cloud SQL calls are refused as not supported.
+# Arguments:
+#   Project.
+#######################################
+check_sql_unsupported() {
+  local project="$1" output
+  step "gcloud: Cloud SQL is answered as not supported"
+  if output="$(gcloud sql instances create e2e-sql --project="${project}" --region="${REGION}" \
+    --database-version=POSTGRES_17 --tier=db-f1-micro 2>&1)"; then
+    fail "an instance was created on an installation without the SQL backend"
+  fi
+  grep -q 'no SQL backend' <<<"${output}" || fail "expected the missing backend to be named, got: ${output}"
+}
+
+#######################################
+# Prints a field of a Cloud SQL instance.
+# Arguments:
+#   Project, instance, gcloud format key.
+#######################################
+sql_field() {
+  gcloud sql instances describe "$2" --project="$1" --format="value($3)"
+}
+
+#######################################
+# Backups, restores and clones of the Cloud SQL instance e2e-sql, with gcloud.
+# Globals:
+#   None
+# Arguments:
+#   Project.
+#######################################
+check_sql_backups() {
+  local project="$1" output backup_id cloned_at
+
+  step "gcloud: Cloud SQL backups, restores and clones"
+  gcloud sql instances patch e2e-sql --project="${project}" --backup-start-time=03:00 \
+    --retained-backups-count=7 --enable-point-in-time-recovery
+  [[ "$(sql_field "${project}" e2e-sql settings.backupConfiguration.enabled)" == "True" ]] ||
+    fail "the backups were not turned on"
+  [[ "$(sql_field "${project}" e2e-sql settings.backupConfiguration.startTime)" == "03:00" ]] ||
+    fail "the backup start time was not set"
+
+  gcloud sql backups create --instance=e2e-sql --project="${project}" --description="before the change"
+  backup_id="$(gcloud sql backups list --instance=e2e-sql --project="${project}" --format='value(id)' --limit=1)"
+  [[ "${backup_id}" =~ ^[0-9]+$ ]] || fail "the backup run has no numeric id, got: ${backup_id}"
+  [[ "$(gcloud sql backups describe "${backup_id}" --instance=e2e-sql --project="${project}" --format='value(status)')" == "SUCCESSFUL" ]] ||
+    fail "the backup run did not succeed"
+  [[ "$(gcloud sql backups describe "${backup_id}" --instance=e2e-sql --project="${project}" --format='value(type)')" == "ON_DEMAND" ]] ||
+    fail "the backup run is not an on-demand one"
+
+  gcloud sql instances restore-backup e2e-sql --project="${project}" --backup-id="${backup_id}"
+  [[ "$(sql_field "${project}" e2e-sql state)" == "RUNNABLE" ]] || fail "the instance is not RUNNABLE after the restore"
+  if output="$(gcloud sql instances restore-backup e2e-sql --project="${project}" --backup-id=1 2>&1)"; then
+    fail "a backup run that does not exist was restored"
+  fi
+  grep -qi 'not found\|does not exist\|notFound' <<<"${output}" || fail "expected the missing run to be named, got: ${output}"
+
+  gcloud sql instances clone e2e-sql e2e-sql-clone --project="${project}"
+  [[ "$(sql_field "${project}" e2e-sql-clone state)" == "RUNNABLE" ]] || fail "the clone is not RUNNABLE"
+  cloned_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  gcloud sql instances clone e2e-sql e2e-sql-clone-pit --project="${project}" --point-in-time="${cloned_at}"
+  [[ "$(sql_field "${project}" e2e-sql-clone-pit state)" == "RUNNABLE" ]] || fail "the clone to a point in time is not RUNNABLE"
+  gcloud sql instances delete e2e-sql-clone --project="${project}"
+  gcloud sql instances delete e2e-sql-clone-pit --project="${project}"
+
+  gcloud sql backups delete "${backup_id}" --instance=e2e-sql --project="${project}"
+  if grep -qx "${backup_id}" <<<"$(gcloud sql backups list --instance=e2e-sql --project="${project}" --format='value(id)')"; then
+    fail "the deleted backup run is still listed"
+  fi
+}
+
+#######################################
+# Cloud SQL instances, databases and users, with gcloud.
+# Globals:
+#   REGION
+# Arguments:
+#   Project.
+#######################################
+check_sql() {
+  local project="$1" output
+
+  step "gcloud: create a Cloud SQL instance"
+  gcloud sql instances create e2e-sql --project="${project}" --region="${REGION}" \
+    --database-version=POSTGRES_17 --tier=db-f1-micro
+  [[ "$(sql_field "${project}" e2e-sql state)" == "RUNNABLE" ]] || fail "the instance is not RUNNABLE"
+  [[ "$(sql_field "${project}" e2e-sql databaseVersion)" == "POSTGRES_17" ]] || fail "the instance runs another version"
+  [[ "$(sql_field "${project}" e2e-sql 'ipAddresses[0].type')" == "PRIMARY" ]] || fail "the instance has no public address"
+  grep -qx e2e-sql <<<"$(gcloud sql instances list --project="${project}" --format='value(name)')" ||
+    fail "the instance is missing from the list"
+  if output="$(gcloud sql instances create e2e-sql --project="${project}" --region="${REGION}" \
+    --database-version=POSTGRES_17 --tier=db-f1-micro 2>&1)"; then
+    fail "an instance was created under a name that is taken"
+  fi
+  grep -q 'already exists' <<<"${output}" || fail "expected the refusal to say the name is taken, got: ${output}"
+
+  step "gcloud: patch the settings, restart"
+  gcloud sql instances patch e2e-sql --project="${project}" --database-flags=max_connections=100 \
+    --tier=db-g1-small --deletion-protection
+  [[ "$(sql_field "${project}" e2e-sql settings.tier)" == "db-g1-small" ]] || fail "the tier was not patched"
+  [[ "$(sql_field "${project}" e2e-sql 'settings.databaseFlags[0].value')" == "100" ]] || fail "the flag was not patched"
+  [[ "$(sql_field "${project}" e2e-sql settings.settingsVersion)" == "2" ]] || fail "the settings version did not advance"
+  gcloud sql instances restart e2e-sql --project="${project}"
+
+  step "gcloud: grow the disk, change the availability and stop and start the instance"
+  gcloud sql instances patch e2e-sql --project="${project}" --storage-size=20GB
+  [[ "$(sql_field "${project}" e2e-sql settings.dataDiskSizeGb)" == "20" ]] || fail "the disk was not grown"
+  if gcloud sql instances patch e2e-sql --project="${project}" --storage-size=10GB >/dev/null 2>&1; then
+    fail "the disk was shrunk"
+  fi
+  [[ "$(sql_field "${project}" e2e-sql settings.dataDiskSizeGb)" == "20" ]] || fail "a refused shrink changed the disk"
+  gcloud sql instances patch e2e-sql --project="${project}" --availability-type=REGIONAL
+  [[ "$(sql_field "${project}" e2e-sql settings.availabilityType)" == "REGIONAL" ]] || fail "the instance is not regional"
+  [[ -n "$(sql_field "${project}" e2e-sql secondaryGceZone)" ]] || fail "a regional instance reports no secondary zone"
+  gcloud sql instances patch e2e-sql --project="${project}" --availability-type=ZONAL
+  [[ -z "$(sql_field "${project}" e2e-sql secondaryGceZone)" ]] || fail "a zonal instance reports a secondary zone"
+  gcloud sql instances patch e2e-sql --project="${project}" --activation-policy=NEVER
+  [[ "$(sql_field "${project}" e2e-sql settings.activationPolicy)" == "NEVER" ]] || fail "the instance was not stopped"
+  gcloud sql instances patch e2e-sql --project="${project}" --activation-policy=ALWAYS
+  [[ "$(sql_field "${project}" e2e-sql settings.activationPolicy)" == "ALWAYS" ]] || fail "the instance was not started"
+  [[ "$(sql_field "${project}" e2e-sql state)" == "RUNNABLE" ]] || fail "the instance is not RUNNABLE after the changes"
+  if output="$(gcloud sql instances patch e2e-sql --project="${project}" --database-flags=shared_preload_libraries=x 2>&1)"; then
+    fail "a flag that is not offered was set"
+  fi
+  grep -q 'shared_preload_libraries' <<<"${output}" || fail "expected the refusal to name the flag, got: ${output}"
+
+  if output="$(gcloud sql instances delete e2e-sql --project="${project}" 2>&1)"; then
+    fail "an instance with deletion protection was deleted"
+  fi
+  grep -q 'deletion protection' <<<"${output}" || fail "expected the refusal to name deletion protection, got: ${output}"
+  gcloud sql instances patch e2e-sql --project="${project}" --no-deletion-protection
+
+  step "gcloud: databases and users"
+  gcloud sql databases create e2e-db --instance=e2e-sql --project="${project}"
+  grep -qx e2e-db <<<"$(gcloud sql databases list --instance=e2e-sql --project="${project}" --format='value(name)')" ||
+    fail "the database is missing from the list"
+  grep -qx postgres <<<"$(gcloud sql databases list --instance=e2e-sql --project="${project}" --format='value(name)')" ||
+    fail "the postgres database is missing from the list"
+  gcloud sql users create e2e-user --instance=e2e-sql --project="${project}" --password=e2e-passw0rd
+  gcloud sql users set-password e2e-user --instance=e2e-sql --project="${project}" --password=an0ther-passw0rd
+  grep -qx e2e-user <<<"$(gcloud sql users list --instance=e2e-sql --project="${project}" --format='value(name)')" ||
+    fail "the user is missing from the list"
+  if gcloud sql users create postgres --instance=e2e-sql --project="${project}" --password=x >/dev/null 2>&1; then
+    fail "the postgres user was created"
+  fi
+  gcloud sql users delete e2e-user --instance=e2e-sql --project="${project}"
+  gcloud sql databases delete e2e-db --instance=e2e-sql --project="${project}"
+
+  if [[ "${SQL_BACKUPS}" == "true" ]]; then
+    check_sql_backups "${project}"
+  fi
+
+  step "gcloud: tiers and flags"
+  grep -qx db-f1-micro <<<"$(gcloud sql tiers list --project="${project}" --format='value(tier)')" ||
+    fail "the tier is missing from the list"
+  grep -qx max_connections <<<"$(gcloud sql flags list --database-version=POSTGRES_17 --format='value(name)')" ||
+    fail "the flag is missing from the list"
+
+  step "gcloud: delete the Cloud SQL instance"
+  gcloud sql instances delete e2e-sql --project="${project}"
+  [[ -z "$(gcloud sql instances list --project="${project}" --format='value(name)')" ]] ||
+    fail "instances remain after deletion"
+}
+
+#######################################
 # Signs a person in with gcloud through a workforce credential configuration: the test issuer
 # mints their ID token into the file the configuration reads, and the configuration's token and
 # introspection addresses are rewritten to the platform's.
@@ -1016,6 +1188,8 @@ main() {
   export CLOUDSDK_API_ENDPOINT_OVERRIDES_IAM="${gateway_url}/iam/"
   export CLOUDSDK_API_ENDPOINT_OVERRIDES_CLOUDRESOURCEMANAGER="${gateway_url}/cloudresourcemanager/"
   export CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE="${gateway_url}/compute/v1/"
+  # gcloud appends sql/v1beta4/ to the override of the SQL API, unlike the others, which end the paths.
+  export CLOUDSDK_API_ENDPOINT_OVERRIDES_SQL="${gateway_url}/"
 
   local project
   project="e2e-$(date +%s)"
@@ -1059,6 +1233,11 @@ main() {
   else
     check_instances_unsupported "${project}"
   fi
+  if [[ "${SQL_BACKEND}" == "true" ]]; then
+    check_sql "${project}"
+  else
+    check_sql_unsupported "${project}"
+  fi
 
   step "terraform: create a viewer account, its key and its bindings as the owner"
   export TF_VAR_gateway_url="${gateway_url}"
@@ -1069,6 +1248,8 @@ main() {
   export TF_VAR_region="${REGION}"
   export TF_VAR_network_backend="${NETWORK_BACKEND}"
   export TF_VAR_compute_backend="${COMPUTE_BACKEND}"
+  export TF_VAR_sql_backend="${SQL_BACKEND}"
+  export TF_VAR_sql_backups="${SQL_BACKUPS}"
   export TF_VAR_zone="${ZONE}"
   export TF_VAR_image_project="${IMAGE_PROJECT}"
   export TF_VAR_image_family="${IMAGE_FAMILY}"
@@ -1113,6 +1294,34 @@ main() {
       fail "terraform did not change the tags and the labels of the instance"
     grep -q 'tf-started-db' <<<"$(instance_field "${project}" tf-vm 'metadata.items')" ||
       fail "terraform did not change the metadata of the instance"
+  fi
+  if [[ "${SQL_BACKEND}" == "true" ]]; then
+    [[ "$(sql_field "${project}" tf-sql state)" == "RUNNABLE" ]] || fail "terraform's Cloud SQL instance is not RUNNABLE"
+    grep -qx tf-db <<<"$(gcloud sql databases list --instance=tf-sql --project="${project}" --format='value(name)')" ||
+      fail "terraform's database is missing"
+    grep -qx tf-user <<<"$(gcloud sql users list --instance=tf-sql --project="${project}" --format='value(name)')" ||
+      fail "terraform's user is missing"
+    step "terraform: change the tier of a Cloud SQL instance in place"
+    tf apply -input=false -auto-approve -no-color -var sql_tier=db-g1-small
+    expect_empty_plan "the Cloud SQL instance was changed" -var sql_tier=db-g1-small
+    [[ "$(sql_field "${project}" tf-sql settings.tier)" == "db-g1-small" ]] || fail "terraform did not change the tier"
+    step "terraform: grow the disk, change the availability, the flags and the activation policy in place"
+    local sql_vars=(-var sql_tier=db-g1-small -var sql_disk_size=20 -var sql_availability_type=REGIONAL
+      -var sql_activation_policy=NEVER -var sql_max_connections=150)
+    tf apply -input=false -auto-approve -no-color "${sql_vars[@]}"
+    expect_empty_plan "the Cloud SQL instance was changed again" "${sql_vars[@]}"
+    [[ "$(sql_field "${project}" tf-sql settings.dataDiskSizeGb)" == "20" ]] || fail "terraform did not grow the disk"
+    [[ "$(sql_field "${project}" tf-sql settings.availabilityType)" == "REGIONAL" ]] || fail "terraform did not make the instance regional"
+    [[ "$(sql_field "${project}" tf-sql settings.activationPolicy)" == "NEVER" ]] || fail "terraform did not stop the instance"
+    [[ "$(sql_field "${project}" tf-sql 'settings.databaseFlags[0].value')" == "150" ]] || fail "terraform did not set the flag"
+    if [[ "${SQL_BACKUPS}" == "true" ]]; then
+      step "terraform: back up a Cloud SQL instance"
+      sql_vars+=(-var sql_backups=true)
+      tf apply -input=false -auto-approve -no-color "${sql_vars[@]}"
+      expect_empty_plan "the backup configuration of the Cloud SQL instance was changed again" "${sql_vars[@]}"
+      [[ "$(sql_field "${project}" tf-sql settings.backupConfiguration.enabled)" == "True" ]] || fail "terraform did not turn the backups on"
+      [[ "$(sql_field "${project}" tf-sql settings.backupConfiguration.startTime)" == "03:00" ]] || fail "terraform did not set the backup start time"
+    fi
   fi
   tf output -raw viewer_key | base64 --decode >"${viewer_key}"
   local viewer

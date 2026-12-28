@@ -200,7 +200,8 @@ kubectl -n cloud-<project> get virtualmachines,virtualmachineinstances
   an ephemeral address cannot be promoted to a static one. Where the installation has no
   external network, an access configuration is stored and gives no address.
 - **A project holds at most 8 external addresses in use** by default (`compute.quotas.inUseAddresses`),
-  ephemeral addresses of stopped instances excluded. Past it, the operation that needs one ends
+  ephemeral addresses of stopped instances excluded, and the public addresses of the project's
+  Cloud SQL instances included. Past it, the operation that needs one ends
   with the quota as its error and the instance runs without an external address.
 - **No metadata server**, hence no Google guest agent, no OS Login, no live metadata and no
   credential in the guest: `serviceAccounts` and `scheduling` are stored and returned, and

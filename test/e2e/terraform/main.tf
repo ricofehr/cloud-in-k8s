@@ -52,6 +52,48 @@ variable "compute_backend" {
   default     = false
 }
 
+variable "sql_backend" {
+  description = "Whether the installation has the SQL backend. Without one, no Cloud SQL resource is created."
+  type        = bool
+  default     = false
+}
+
+variable "sql_tier" {
+  description = "Tier of the Cloud SQL instance. Changing it updates the instance in place."
+  type        = string
+  default     = "db-f1-micro"
+}
+
+variable "sql_disk_size" {
+  description = "Size in GB of the data disk of the Cloud SQL instance. It can only grow, in place."
+  type        = number
+  default     = 10
+}
+
+variable "sql_availability_type" {
+  description = "Availability type of the Cloud SQL instance. Changing it updates the instance in place."
+  type        = string
+  default     = "ZONAL"
+}
+
+variable "sql_activation_policy" {
+  description = "Activation policy of the Cloud SQL instance. NEVER stops it."
+  type        = string
+  default     = "ALWAYS"
+}
+
+variable "sql_max_connections" {
+  description = "Value of the max_connections database flag of the Cloud SQL instance, none when empty."
+  type        = string
+  default     = ""
+}
+
+variable "sql_backups" {
+  description = "Whether the Cloud SQL instance is backed up daily and keeps its transaction log."
+  type        = bool
+  default     = false
+}
+
 variable "zone" {
   description = "Zone of the installation to create zonal resources in."
   type        = string
@@ -125,6 +167,7 @@ provider "google" {
   compute_custom_endpoint          = "${var.gateway_url}/compute/v1/"
   # The connection resolves the number of its project through Resource Manager v1.
   service_networking_custom_endpoint = "${var.gateway_url}/servicenetworking/v1/"
+  sql_custom_endpoint                = "${var.gateway_url}/sql/v1beta4/"
 }
 
 # The folders and the organization policy belong to the platform administrator, not to the owner
@@ -377,4 +420,58 @@ resource "google_compute_attached_disk" "data" {
   disk        = google_compute_disk.data[0].id
   instance    = google_compute_instance.main[0].id
   device_name = "data"
+}
+
+resource "google_sql_database_instance" "main" {
+  count               = var.sql_backend ? 1 : 0
+  name                = "tf-sql"
+  region              = var.region
+  database_version    = "POSTGRES_17"
+  deletion_protection = false
+
+  settings {
+    tier              = var.sql_tier
+    disk_size         = var.sql_disk_size
+    availability_type = var.sql_availability_type
+    activation_policy = var.sql_activation_policy
+
+    dynamic "database_flags" {
+      for_each = var.sql_max_connections == "" ? [] : [var.sql_max_connections]
+      content {
+        name  = "max_connections"
+        value = database_flags.value
+      }
+    }
+
+    dynamic "backup_configuration" {
+      for_each = var.sql_backups ? [1] : []
+      content {
+        enabled                        = true
+        start_time                     = "03:00"
+        point_in_time_recovery_enabled = true
+        transaction_log_retention_days = 7
+        backup_retention_settings {
+          retained_backups = 7
+          retention_unit   = "COUNT"
+        }
+      }
+    }
+
+    ip_configuration {
+      ipv4_enabled = true
+    }
+  }
+}
+
+resource "google_sql_database" "main" {
+  count    = var.sql_backend ? 1 : 0
+  name     = "tf-db"
+  instance = google_sql_database_instance.main[0].name
+}
+
+resource "google_sql_user" "main" {
+  count    = var.sql_backend ? 1 : 0
+  name     = "tf-user"
+  instance = google_sql_database_instance.main[0].name
+  password = "tf-passw0rd"
 }

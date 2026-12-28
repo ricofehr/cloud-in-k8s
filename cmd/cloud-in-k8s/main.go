@@ -9,17 +9,21 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/controller"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/sqlproxy"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/sqlroutes"
 	"github.com/ricofehr/cloud-in-k8s/internal/wiring"
 )
 
@@ -36,6 +40,9 @@ Commands:
   gateway     serve the Google-compatible REST API
   controller  run the reconcilers
   bootstrap   create the platform administrator, once, and keep the declared workforce pools
+  sql-proxy   forward TCP connections to the database servers of a Cloud SQL instance
+  sql-proxy-routes
+              give the pod of such a proxy its public address and the routes its replies take
 
 Run "cloud-in-k8s <command> -h" for the flags of a command.
 `
@@ -46,7 +53,7 @@ func main() {
 	ctrl.SetLogger(logr.FromSlogHandler(logHandler))
 
 	commands := map[string]func(context.Context, []string) error{
-		"gateway": runGateway, "controller": runController, "bootstrap": runBootstrap,
+		"gateway": runGateway, "controller": runController, "bootstrap": runBootstrap, "sql-proxy": runSQLProxy, "sql-proxy-routes": runSQLProxyRoutes,
 	}
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
 		fmt.Fprint(os.Stderr, usage)
@@ -106,6 +113,10 @@ func runGateway(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	sqlConfig, err := wiring.LoadSQL(*configPath)
+	if err != nil {
+		return err
+	}
 	restConfig, err := ctrl.GetConfig()
 	if err != nil {
 		return err
@@ -114,7 +125,7 @@ func runGateway(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	config := wiring.Config{ExternalURL: *externalURL, Namespace: *namespace, Topology: topology, Federation: federation}
+	config := wiring.Config{ExternalURL: *externalURL, Namespace: *namespace, Topology: topology, Federation: federation, SQL: sqlConfig}
 	if topology.InstancesServed() {
 		// The serial port of an instance is read from the log of its pod, which only an
 		// installation serving instances holds the right to read.
@@ -174,6 +185,8 @@ func runController(ctx context.Context, args []string) error {
 	leaderElect := flags.Bool("leader-elect", true, "elect a leader among replicas")
 	var grants projectGrants
 	flags.Var(&grants, "project-grant", "<ClusterRole>=<service account of the platform namespace>: a role to bind in each project namespace; repeat for each one")
+	selfImage := flags.String("self-image", "", "image the platform's own workloads of a project run, such as the front proxy of a SQL instance; required with the SQL backend")
+	selfImagePullPolicy := flags.String("self-image-pull-policy", "", "pull policy of that image; the cluster's default when empty")
 	namespace, configPath := namespaceFlag(flags), configFlag(flags)
 	_ = flags.Parse(args)
 	if err := requireFlags(map[string]string{"namespace": *namespace, "config": *configPath}); err != nil {
@@ -183,9 +196,16 @@ func runController(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if topology.InstancesServed() && len(grants) == 0 {
-		// Without them the platform would hold no right on what instances are made of.
-		return errors.New("this installation serves instances: flag --project-grant is required")
+	sqlConfig, err := wiring.LoadSQL(*configPath)
+	if err != nil {
+		return err
+	}
+	if (topology.InstancesServed() || sqlConfig.Enabled) && len(grants) == 0 {
+		// Without them the platform would hold no right on what instances and databases are made of.
+		return errors.New("this installation serves instances or SQL: flag --project-grant is required")
+	}
+	if sqlConfig.Enabled && *selfImage == "" {
+		return errors.New("this installation serves SQL: flag --self-image is required")
 	}
 	restConfig, err := ctrl.GetConfig()
 	if err != nil {
@@ -193,12 +213,71 @@ func runController(ctx context.Context, args []string) error {
 	}
 	manager, err := controller.NewManager(restConfig, controller.Options{
 		Scheme: kube.NewScheme(), Namespace: *namespace, HealthAddress: *healthAddress, LeaderElect: *leaderElect,
-		Topology: topology, ProjectGrants: grants.in(*namespace),
+		Topology: topology, SQL: sqlConfig, ProjectGrants: grants.in(*namespace),
+		SelfImage: *selfImage, SelfImagePullPolicy: corev1.PullPolicy(*selfImagePullPolicy),
 	})
 	if err != nil {
 		return err
 	}
 	return manager.Start(ctx)
+}
+
+// listeners collects the --listen flags of the SQL proxy.
+type listeners []sqlproxy.Listener
+
+func (l *listeners) String() string { return fmt.Sprint(*l) }
+
+// Set reads one "<address>[=<cidr>,...]" listener.
+func (l *listeners) Set(value string) error {
+	listener, err := sqlproxy.ParseListener(value)
+	if err != nil {
+		return err
+	}
+	*l = append(*l, listener)
+	return nil
+}
+
+func runSQLProxy(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("sql-proxy", flag.ExitOnError)
+	var listen listeners
+	flags.Var(&listen, "listen", "<address>[=<cidr>,...]: an address to accept connections on, with the source ranges allowed to use it (every source when none); repeat for each one")
+	target := flags.String("target", "", "host:port every connection is forwarded to, resolved for each connection")
+	health := flags.String("health", ":8081", "listen address of the readiness endpoint, which tells whether the target accepts connections")
+	drain := flags.Duration("drain-timeout", sqlproxy.DefaultDrainTimeout, "how long open connections may go on after the proxy was told to stop")
+	_ = flags.Parse(args)
+	if err := requireFlags(map[string]string{"target": *target}); err != nil {
+		return err
+	}
+	proxy, err := sqlproxy.Listen(sqlproxy.Config{Listeners: listen, Target: *target, Health: *health, DrainTimeout: *drain})
+	if err != nil {
+		return err
+	}
+	slog.Info("sql proxy forwarding", "target", *target, "listeners", len(listen))
+	return proxy.Serve(ctx)
+}
+
+func runSQLProxyRoutes(_ context.Context, args []string) error {
+	flags := flag.NewFlagSet("sql-proxy-routes", flag.ExitOnError)
+	iface := flags.String("interface", "", "the pod's interface on the external network")
+	address := flags.String("address", "", "the public address of the instance, with the prefix length of the external network")
+	gateway := flags.String("gateway", "", "the router of the external network")
+	_ = flags.Parse(args)
+	if err := requireFlags(map[string]string{"interface": *iface, "address": *address, "gateway": *gateway}); err != nil {
+		return err
+	}
+	plan := sqlroutes.Plan{Interface: *iface}
+	var err error
+	if plan.Address, err = netip.ParsePrefix(*address); err != nil {
+		return fmt.Errorf("--address: %w", err)
+	}
+	if plan.Gateway, err = netip.ParseAddr(*gateway); err != nil {
+		return fmt.Errorf("--gateway: %w", err)
+	}
+	if err := sqlroutes.Apply(sqlroutes.Kernel{}, plan); err != nil {
+		return err
+	}
+	slog.Info("public address in place", "interface", *iface, "address", *address)
+	return nil
 }
 
 // bootstrapConfig reads the configuration the bootstrap reconciles, with the loader that refuses

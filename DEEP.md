@@ -27,6 +27,7 @@ its endpoint override:
 | IAM v1 | `/iam/` | `CLOUDSDK_API_ENDPOINT_OVERRIDES_IAM` | `iam_custom_endpoint`, `iam_beta_custom_endpoint` |
 | Compute Engine v1 | `/compute/` | `CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE` | `compute_custom_endpoint` |
 | Service Networking v1 | `/servicenetworking/` | none: `gcloud` has no override for it, so `gcloud services vpc-peerings` cannot be used | `service_networking_custom_endpoint` |
+| Cloud SQL Admin v1beta4 | `/sql/` | `CLOUDSDK_API_ENDPOINT_OVERRIDES_SQL`, set to the gateway root: `gcloud` adds `sql/v1beta4/` itself | `sql_custom_endpoint`, ending in `/sql/v1beta4/` |
 
 Status of the Google services the platform aims at:
 
@@ -44,7 +45,7 @@ Status of the Google services the platform aims at:
 | Compute Engine: external addresses of instances, ephemeral and static | implemented, optional | Kube-OVN floating addresses on the external network |
 | Private services access (global internal ranges, Service Networking connections) | implemented, optional | a Kube-OVN producer `Vpc` per connection, peered with the network's `Vpc` |
 | Private Service Connect | planned | |
-| Cloud SQL | planned | CloudNativePG |
+| Cloud SQL (PostgreSQL instances, databases, users) | implemented, optional | CloudNativePG |
 | Cloud Run | planned | Deployment, Service and HTTPRoute |
 | Pub/Sub | planned | NATS JetStream |
 | Load balancers, Certificate Manager | planned | `LoadBalancer` Services, Gateway API, cert-manager |
@@ -447,7 +448,84 @@ that Google reports as the outcome of an operation, such as changing the ranges 
 
 The only service is `servicenetworking.googleapis.com`.
 
-### 1.14 Endpoints outside the services
+### 1.14 Cloud SQL
+
+Cloud SQL runs PostgreSQL instances, each a CloudNativePG cluster in the project's namespace,
+with its databases and users as custom resources of their own. The gateway computes nothing
+about the cluster: an instance insert only writes the `SQLInstance`, and the SQL controller
+turns it into a cluster, the databases and users it holds, and the status the API reports.
+Everything is a long-running operation named by the change it tracks; the platform keeps no
+operation records. The API is the Cloud SQL Admin API v1beta4, so int64 fields such as
+`settingsVersion` and `dataDiskSizeGb` are strings. A patch merges the settings it sends onto
+the current ones (RFC 7386), and every change of the settings is checked against
+`settingsVersion`. Settings the platform has no state for (`maintenanceWindow`, `diskAutoresize`
+and the like) are kept and returned as sent; features it cannot honour (private service
+connect, customer-managed keys, read replicas, password policies, connection pooling) are
+refused with 400, and the rest of the Admin API answers 501. Passwords are never returned:
+only a SCRAM-SHA-256 verifier is stored. The installation configures the database versions,
+the tiers, the flags callers may set and the instance quota; without `sqlBackend.enabled`
+every method answers 501 naming the SQL backend.
+
+An instance with a `privateNetwork` is reached on a private address of that network, through
+private services access: the controller takes a `/28` block of a reserved range of the network
+as a `ProducerSubnetwork` owned by the instance, and runs a front end, a one-pod Deployment
+attached to the block, that forwards port 5432 on the block's address to the cluster's service
+of the instance. A network without a Service Networking connection is refused with
+`FAILED_PRECONDITION`. An instance with `ipv4Enabled` is also reached on a public address, taken
+from the external network and reported with type `PRIMARY`: the same front end listens on it, and
+accepts only the sources of `authorizedNetworks`. An instance is `RUNNABLE` only when its servers
+are healthy and its front end is available.
+
+Backups need the installation to name a backup store (`sql.backupStore`, an S3-compatible bucket)
+and the Barman Cloud plugin of CloudNativePG; without one, turning backups on is refused with 400
+and so are the backup, restore and clone methods. An instance with backups archives its
+write-ahead log and takes a daily base backup at the hour of `backupConfiguration.startTime`,
+keeping `retainedBackups` days of them. A backup run is named by its id, its creation time in
+milliseconds; the on-demand ones are `SQLBackupRun` resources, the automated ones the CloudNativePG
+`Backup` objects the schedule makes, listed where they are. A restore replaces the data of an
+instance with a successful run of an instance of the project, in place: the addresses and the users
+stay, the servers are made again, and the archive continues under a new server name. A clone is a
+new instance made from the backups of another, as of its latest backup (taken first) or of a point
+in time. Both are operations that end with the new data in service.
+Details and differences: [docs/services/cloud-sql.md](docs/services/cloud-sql.md).
+
+| Method | Path | What it does | Requires |
+|---|---|---|---|
+| `POST` | `/sql/v1beta4/projects/{project}/instances` | Create a PostgreSQL instance; returns an operation | cloudsql.instances.create |
+| `GET` | `/sql/v1beta4/projects/{project}/instances` | List the instances of the project | cloudsql.instances.list |
+| `GET` | `/sql/v1beta4/projects/{project}/instances/{instance}` | Get an instance | cloudsql.instances.get |
+| `PATCH` | `/sql/v1beta4/projects/{project}/instances/{instance}` | Merge settings onto the current ones of an instance, checked against the settings version; returns an operation | cloudsql.instances.update |
+| `PUT` | `/sql/v1beta4/projects/{project}/instances/{instance}` | Replace the settings of an instance, checked against the settings version; returns an operation | cloudsql.instances.update |
+| `DELETE` | `/sql/v1beta4/projects/{project}/instances/{instance}` | Delete an instance, refused while deletion protection is on; returns an operation | cloudsql.instances.delete |
+| `POST` | `/sql/v1beta4/projects/{project}/instances/{instance}/restart` | Restart the servers of an instance; returns an operation | cloudsql.instances.restart |
+| `GET` | `/sql/v1beta4/projects/{project}/instances/{instance}/connectSettings` | Get what a client needs to connect to an instance: addresses and server certificate | cloudsql.instances.connect |
+| `POST` | `/sql/v1beta4/projects/{project}/instances/{instance}/restoreBackup` | Replace the data of an instance with a backup run of an instance of the project; returns an operation | cloudsql.instances.restoreBackup |
+| `POST` | `/sql/v1beta4/projects/{project}/instances/{instance}/clone` | Create an instance from the backups of another, as it was at a point in time; returns an operation | cloudsql.instances.clone |
+| `POST` | `/sql/v1beta4/projects/{project}/instances/{instance}/backupRuns` | Take an on-demand backup of an instance; returns an operation | cloudsql.backupRuns.create |
+| `GET` | `/sql/v1beta4/projects/{project}/instances/{instance}/backupRuns` | List the backup runs of an instance, the newest first | cloudsql.backupRuns.list |
+| `GET` | `/sql/v1beta4/projects/{project}/instances/{instance}/backupRuns/{id}` | Get a backup run | cloudsql.backupRuns.get |
+| `DELETE` | `/sql/v1beta4/projects/{project}/instances/{instance}/backupRuns/{id}` | Delete a backup run, which can then no longer be restored; returns an operation | cloudsql.backupRuns.delete |
+| `POST` | `/sql/v1beta4/projects/{project}/instances/{instance}/databases` | Create a database in an instance; returns an operation | cloudsql.databases.create |
+| `GET` | `/sql/v1beta4/projects/{project}/instances/{instance}/databases` | List the databases of an instance, the built-in ones included | cloudsql.databases.list |
+| `GET` | `/sql/v1beta4/projects/{project}/instances/{instance}/databases/{database}` | Get a database | cloudsql.databases.get |
+| `PATCH` | `/sql/v1beta4/projects/{project}/instances/{instance}/databases/{database}` | Patch a database; its charset and collation cannot change; returns an operation | cloudsql.databases.update |
+| `PUT` | `/sql/v1beta4/projects/{project}/instances/{instance}/databases/{database}` | Update a database; its charset and collation cannot change; returns an operation | cloudsql.databases.update |
+| `DELETE` | `/sql/v1beta4/projects/{project}/instances/{instance}/databases/{database}` | Delete a database; returns an operation | cloudsql.databases.delete |
+| `POST` | `/sql/v1beta4/projects/{project}/instances/{instance}/users` | Create a user with an optional password; returns an operation | cloudsql.users.create |
+| `GET` | `/sql/v1beta4/projects/{project}/instances/{instance}/users` | List the users of an instance, without passwords | cloudsql.users.list |
+| `GET` | `/sql/v1beta4/projects/{project}/instances/{instance}/users/{name}` | Get a user, without its password | cloudsql.users.list |
+| `PUT` | `/sql/v1beta4/projects/{project}/instances/{instance}/users` | Update the password of the user named by the name query parameter; returns an operation | cloudsql.users.update |
+| `DELETE` | `/sql/v1beta4/projects/{project}/instances/{instance}/users` | Delete the user named by the name query parameter; returns an operation | cloudsql.users.delete |
+| `GET` | `/sql/v1beta4/projects/{project}/operations` | List the operations of the instance named by the instance query parameter | cloudsql.instances.list |
+| `GET` | `/sql/v1beta4/projects/{project}/operations/{operation}` | Get an operation | cloudsql.instances.get |
+| `GET` | `/sql/v1beta4/projects/{project}/tiers` | List the machine tiers instances can take | cloudsql.instances.list |
+| `GET` | `/sql/v1beta4/flags` | List the database flags callers may set, of one database version with databaseVersion | any authenticated caller |
+
+Not served, and answering 501: replicas,
+failover, switchover, import and export, SSL certificates, `:start` and `:stop` (stop an
+instance with `activationPolicy` `NEVER`), and the other methods of the API.
+
+### 1.15 Endpoints outside the services
 
 | Method | Path | What it does | Requires |
 |---|---|---|---|
@@ -494,9 +572,11 @@ Nothing is emulated: a network is a real isolated network, a project a real name
  +----------------------------------------------------------------+
 ```
 
-One binary runs as three commands: `gateway`, `controller` and `bootstrap` (a job that creates
+One binary runs as four commands: `gateway`, `controller`, `bootstrap` (a job that creates
 the platform administrator once, and keeps the declared workforce pools and administrators at
-every upgrade). One image to build, scan and pin.
+every upgrade) and `sql-proxy` (the front end of Cloud SQL addresses, started by the
+controller; its init container runs `sql-proxy-routes`, which sets up the public address). One
+image to build, scan and pin.
 
 ### 2.2 Custom resources are the datastore
 
@@ -809,6 +889,71 @@ is enabled, and rights on KubeVirt's kinds, on pods and on the Secrets of projec
 only when both are, the last two confined to project namespaces. See
 [docs/install.md](docs/install.md).
 
+### 2.12 The SQL backend
+
+A `SQLInstance` becomes a CloudNativePG `Cluster` in the project namespace, with the databases
+and users it holds as `Database` objects and managed roles. CloudNativePG's kinds are namespaced
+and the controller's rights on them are bound per project namespace, so it cannot watch them
+cluster-wide: it reads them without a cache and looks at them again after a pause, and the
+workloads of an instance are a Deployment and a network policy it owns. The databases belong to
+the role `cloudsqlsuperuser`, which every user created through the API joins (each of them also
+holds `CREATEDB` and `CREATEROLE` itself, since PostgreSQL does not pass those on through
+membership); `postgres` is refused by `pg_hba.conf` from the network, and no role of the platform is
+a superuser. CloudNativePG ignores a role the managed roles do not name, so the instance keeps the
+names of the users deleted through the API in `status.deletedUsers` and declares each of them
+absent: data recovered from an older backup would otherwise bring the role back with its old
+password. A clone copies the users of its source as `SQLUser` objects of its own, and the names.
+
+Private addresses reuse private services access. The front end is a pod of the platform's own
+image (`cloud-in-k8s sql-proxy`, the same binary, run as non-root with no capability) with an
+interface on the instance's producer block. It listens on the block's address only, so the
+cluster-network interface exposes nothing, and forwards to the cluster's read-write service,
+resolving it again for every connection. Each listener is bound to the interface of its network
+(`--listen=<address>@<interface>`, `SO_BINDTODEVICE`), the private one to `priv0` and the public
+one to `ext0`: the pod is a host of both networks, and would otherwise take a connection to the
+private address from the external one. A listener may carry a list of source ranges, which is
+checked before the target is dialed; a listener given an empty list refuses every source, so a
+public address with no authorized network is closed, not open. Its health endpoint listens on the
+pod's cluster address, and its readiness is that of the target.
+
+Backups go through the Barman Cloud plugin. For each instance with backups the controller copies
+the credentials of the store from the platform namespace into the project namespace, and makes an
+`ObjectStore` (path `<bucket>/<project number>/<instance uid>/`, retention in days), a
+`ScheduledBackup` (minute 0 of the start hour) and the plugin entry on the `Cluster`, which also
+archives the log; the network policy of the servers gains a rule to the port of the store. The
+plugin does not say which server name took a backup, so the controller stamps the name on each
+`Backup` (`cloudk8s.dev/server-name`). A restore deletes the `Cluster` and waits for its volumes to
+go, then creates it again with a `bootstrap.recovery` from the backup (`recoveryTarget.backupID`,
+immediate) read from an external cluster that names the source's `ObjectStore` and server; the
+`cloudk8s.dev/restore-sequence` annotation counts the restores, and the archive of the new data
+goes under `<uid>-<n>` so that it never mixes with the old history. A clone does the same on a new
+`Cluster`, from the source's store: with a `targetTime` when asked for a point in time (refused if
+older than the recovery window the plugin reports), else from a backup of the source made first
+for the clone (a `Backup` owned by the clone, hidden from the source's runs). A clone whose data
+cannot be recovered is deleted by the controller and its operation ends with an error. The
+controller deletes the runs (and their `Backup`s) the plugin's recovery window no longer covers,
+and a restore refuses a run outside the window before it deletes the `Cluster`. A flag that only
+a restart applies puts a digest of its value into the restart annotation of the `Cluster`, which
+the servers carry once restarted: the operation waits for it, since `Cluster` shows no sign of a
+pending restart.
+
+Public addresses are reserved by the controller as a Kube-OVN `Vip` on the external subnet,
+admitted against the project's quota of addresses in use (which the Compute instances count them in too), and kept while `ipv4Enabled` is true,
+so that no other pod of the external subnet is handed the address when the front end is
+recreated; the `Vip` is deleted once the front end has rolled out without the public side, or
+with the instance. Kube-OVN gives an attachment an address only when the NAD has kube-ovn IPAM,
+which the shared external NAD cannot have (Cloud NAT gateways take no address of their own on
+it), so the front end joins the NAD as a plain `ext0` interface and an init container sets the
+address up: `cloud-in-k8s sql-proxy-routes` (`internal/infrastructure/sqlroutes`, netlink) adds the
+address, a routing table with the external gateway selected by the source address, and announces
+the address with a gratuitous ARP, since a recreated pod has a new MAC for the same address. It
+is the only container of the pod that runs as root, with `NET_ADMIN` and `NET_RAW` and nothing
+else, which the `baseline` and `restricted` Pod Security Standards refuse: a cluster that enforces
+a level on project namespaces must leave them `privileged` where public instances run. The pod holds the routes of the network's subnetworks, taken from their ranges: a change
+of subnetworks changes the pod template, so the pod is replaced and takes the new routes.
+Because it is the source of every connection, the server sees the front end's address, not the
+client's.
+
 ---
 
 ## 3. Code
@@ -816,7 +961,7 @@ only when both are, the last two confined to project namespaces. See
 ### 3.1 Map
 
 ```
-cmd/cloud-in-k8s/                 main: the gateway, controller and bootstrap commands
+cmd/cloud-in-k8s/                 main: the gateway, controller, bootstrap, sql-proxy and sql-proxy-routes commands
 internal/domain/
   apierror/                     the canonical error model (status, HTTP code, reason)
   operation/                    operation names and how state is derived from a target
@@ -829,6 +974,8 @@ internal/domain/
                                 static addresses and access configurations,
                                 the catalogue (images, machine and disk types), disks,
                                 instances and what cloud-init reads in their guest
+  sql/                          Cloud SQL: instances, settings, tiers, versions, users and
+                                their password verifiers
 internal/application/
   auth/                         token exchange and authentication of a bearer, of both kinds
   iam/                          IAM and workforce pool use cases, and the authorizer
@@ -836,19 +983,22 @@ internal/application/
   resourcemanager/              project, organization and folder use cases; the hierarchy
                                 the authorizer walks
   compute/                      Compute use cases
+  sql/                          Cloud SQL use cases
   bootstrap/                    creation of the platform administrator, declared federation
   apptest/                      in-memory ports for tests
 internal/infrastructure/
   httpapi/                      router, batch, API description, shared conventions
-    iamv1/ crmv1/ crmfolders/ computev1/ stsv1/
+    iamv1/ crmv1/ crmfolders/ computev1/ stsv1/ sqlv1beta4/
                                 one package per Google service (crmfolders: Resource Manager
                                 folders, v2 and v3): handler and route catalogue
   kube/apis/v1alpha1/           the platform's custom resource types (CRDs are generated)
-  kube/apis/kubeovn/, nad/, cdi/, kubevirt/
+  kube/apis/kubeovn/, nad/, cdi/, kubevirt/, cnpg/
                                 minimal mirrors of the third-party kinds
   kube/store/                   the ports, implemented on the Kubernetes API
   kube/controller/              the reconcilers and the manager
   kube/kubetest/                test API server, and simulators of the two backends and of KubeVirt
+  sqlproxy/                     the front end of Cloud SQL addresses: a TCP forwarder
+  sqlroutes/                    the init step of a front end with a public address: address, routes, ARP
   token/                        signing and verifying tokens, generating keys
   oidcverify/                   verifying ID tokens of identity providers (go-oidc)
   oidcverify/oidctest/          an identity provider for tests
@@ -859,6 +1009,7 @@ test/e2e/issuer/                the suite's identity provider: signing key, key 
 test/e2e/network/               packet-level checks with probe pods
 test/e2e/storage/               content checks of images and disks with pods reading volumes
 test/e2e/instances/             checks of a booted guest, from its serial console and a probe pod
+test/e2e/sql/                   checks of a private Cloud SQL instance, with a client pod
 test/crds/                      third-party CRDs, for tests only
 ```
 
@@ -1037,6 +1188,7 @@ file and calls one of the two.
 | Dataplane | what packets actually do: firewall rules, isolation, NAT, with probe pods on real Kube-OVN | `make e2e-network`, in CI |
 | Storage | what volumes actually hold: an image imported and verified, a disk holding its content, a tampered image refused, with pods reading volumes on real CDI | `make e2e-storage`, in CI |
 | Instances | what a guest actually sees: it boots, takes its address by DHCP, obeys the rules of its tags, reaches outside through Cloud NAT, gets and loses a disk while it runs, on real KubeVirt | `make e2e-instances`, in CI |
+| Cloud SQL | what a tenant reaches: a private instance answers over verified TLS to its user from its subnetwork and to nobody else, `postgres` and server programs are refused, with a client pod on real CloudNativePG | `make e2e-sql`, in CI |
 
 The simulators (`kubetest/simulator.go`, `kubetest/volumes.go`, `kubetest/machines.go`) report
 backend objects as realised and rewrite them the way Kube-OVN, CDI and KubeVirt do; they move
