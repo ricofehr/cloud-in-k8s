@@ -567,6 +567,16 @@ Start a task with `/new-task <what you want>` (Claude Code) or by asking the age
 `openspec-archive` workflow archives a merged change by itself; it needs the
 `OPENSPEC_ARCHIVE_TOKEN` repository secret.
 
+## Releases
+
+Every merged pull request whose title is `feat` (minor), `fix` (patch) or `<type>!` (breaking) is
+tagged `vX.Y.Z` on its merge commit and released by `.github/workflows/release.yml`, from the
+one-line bullets it adds to `CHANGELOG/unreleased.md` (the `release-notes` check fails such a PR
+without them). The notes then move to `CHANGELOG/CHANGELOG-X.Y.md`. The PR title's type picks the
+bump; any other type (`chore`, `ci`, `docs`, …) cuts no release. The history is backfilled from
+`v0.1.0`. The project is pre-1.0: the major version stays 0, so avoid `!` titles until it is
+declared stable.
+
 ## Roadmap
 
 | Service | Backing |

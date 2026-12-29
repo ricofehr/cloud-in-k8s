@@ -48,6 +48,12 @@ commands, they run the same skills. The chain skills (`new-task`, `post-impl-che
 7. **Push** — `push-pr`: commit, push with `--force-with-lease`, open or update the PR.
 8. **Archive** — automatic: when the PR merges, `.github/workflows/openspec-archive.yml` archives
    every complete change onto the rolling `chore/openspec-archive` PR and merges it.
+9. **Release** — automatic: when a `feat`, `fix` or `<type>!` PR merges,
+   `.github/workflows/release.yml` tags the merge commit `vX.Y.Z`, publishes its GitHub release from
+   the notes the PR added to `CHANGELOG/unreleased.md`, and merges a `chore(release)` PR that moves
+   them into `CHANGELOG/CHANGELOG-X.Y.md`. After each merge, check that the tag, the release and the
+   notes PR came out (`gh run list --workflow release`, `gh release view`); report a red run, and
+   never tag or release by hand on top of it.
 
 Phases 4 → 7 run as one automatic chain after gate 2. If a step fails, stop: report what failed
 and what was skipped, and wait for the user. A halt is a stop, not a retry. The user can opt out
@@ -99,6 +105,13 @@ Code), `.opencode/agents/` (opencode) and `.agents/agents/` (agy).
 - Update the commit message and PR description from the full diff on every push.
 - Refresh README / docs in the same commit when a public interface, flag or config changes.
 - Force-push only with `--force-with-lease`. No PR labels unless asked.
+- The PR title's conventional type sets the release: `feat` → minor, `fix` → patch, `<type>!` →
+  major (breaking), anything else → none. Choose it deliberately. While the major version is 0,
+  never use a `!` title.
+- A `feat`, `fix` or breaking PR adds its release notes as one-line bullets under `### Improvement`
+  or `### Bug Fix` in `CHANGELOG/unreleased.md`. Never write a version number.
+- `.github/workflows/release*.yml` and `.github/scripts/release*.sh` are verbatim copies of a shared
+  source: don't edit them here.
 
 ## No personal or sensitive data — ever
 
