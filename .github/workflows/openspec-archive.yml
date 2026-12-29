@@ -8,11 +8,15 @@
 # from the default branch with every complete one archived, so a skipped or
 # cancelled run is made good by the next one. Its PR is merged without review.
 #
-# Two jobs on two runners. `archive` has a read-only token and no secret; npm
-# and the OpenSpec CLI run only in locked-down containers (the CLI without
-# network, on a copy of openspec/), so they reach no runner token, cache or
-# .git. It hands over a patch. `publish` holds the secret, runs no third-party
-# code, checks every commit of the patch, and pushes.
+# Two jobs, both on the self-hosted `yakir` runners (never GitHub-hosted ones).
+# `archive` has a read-only token and no secret, and runs in a container: a
+# pod of its own in the repository's job namespace, with no runner token and
+# internet-only egress. It checks out openspec/ alone (plus the root
+# .gitignore and .gitattributes git needs); npm and the OpenSpec CLI run there
+# as an unprivileged user with an emptied environment, the CLI on a copy of
+# openspec/ (it has network: accepted risk).
+# It hands over a patch. `publish` holds the secret, runs no third-party code,
+# checks every commit of the patch, and pushes.
 name: openspec-archive
 
 on:
@@ -33,7 +37,15 @@ env:
 jobs:
   archive:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ubuntu-latest
+    runs-on: yakir
+    # The runners have no Docker daemon: ARC runs the whole job in this image
+    # (it carries git), as a pod of its own.
+    container:
+      image: node:22-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63
+    # A container job's steps default to sh; the script is bash.
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 15
     permissions:
       contents: read
@@ -41,34 +53,49 @@ jobs:
       ids: ${{ steps.archive.outputs.ids }}
       failed: ${{ steps.archive.outputs.failed }}
     steps:
+      # openspec/ alone, plus the root ignore and attributes files git reads
+      # from the index when they are not checked out (a blob-less clone with
+      # no credentials could not fetch them): no other file reaches the pod.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /openspec/
+            /.gitignore
+            /.gitattributes
+          sparse-checkout-cone-mode: false
 
       - name: Archive every complete change
         id: archive
         env:
           OPENSPEC_VERSION: 1.14.3
-          NODE_IMAGE: node:22-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d
         run: |
           set -euo pipefail
           shopt -s nullglob
-          # npm and the OpenSpec CLI only ever run in containers: never on this
-          # runner, never next to .git. The CLI works on a copy of openspec/ with
-          # no network; the copy comes back only if it holds plain files and dirs.
-          box() {
-            docker run --rm --cap-drop=ALL --security-opt=no-new-privileges --read-only \
-              --tmpfs /tmp --user "$(id -u):$(id -g)" -e HOME=/tmp -e CI=1 -e DO_NOT_TRACK=1 "$@"
+          # npm and the OpenSpec CLI run as the image's unprivileged `node` user,
+          # with an emptied environment (no token, no runner variable), outside
+          # the checkout: they can't write the job's actions, command files or
+          # .git. The CLI works on a copy of openspec/ that comes back only if
+          # it holds plain files and dirs.
+          if [[ "$(id -u)" != 0 ]]; then
+            echo "::error::the archive container must start as root to drop to the node user"
+            exit 1
+          fi
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          box="$(mktemp -d /tmp/openspec.XXXXXX)"
+          cli="${box}/cli"
+          work="${box}/work"
+          mkdir -p "${cli}" "${box}/home"
+          chown -R node:node "${box}"
+          sandbox() {
+            setpriv --reuid=node --regid=node --clear-groups --no-new-privs \
+              env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="${box}/home" CI=1 DO_NOT_TRACK=1 "$@"
           }
-          mkdir -p "${RUNNER_TEMP}/openspec-cli"
-          box -v "${RUNNER_TEMP}/openspec-cli:/opt/openspec" "${NODE_IMAGE}" \
-            npm install --prefix /opt/openspec --ignore-scripts --no-fund --no-audit \
+          sandbox npm install --prefix "${cli}" --ignore-scripts --no-fund --no-audit \
             "@fission-ai/openspec@${OPENSPEC_VERSION}"
-          work="${RUNNER_TEMP}/work"
           openspec() {
-            box --network none -v "${RUNNER_TEMP}/openspec-cli:/opt/openspec:ro" \
-              -v "${work}/openspec:/work/openspec" -w /work \
-              "${NODE_IMAGE}" node /opt/openspec/node_modules/@fission-ai/openspec/bin/openspec.js "$@"
+            (cd "${work}" && sandbox node "${cli}/node_modules/@fission-ai/openspec/bin/openspec.js" "$@")
           }
           plain_tree() {
             [[ -z "$(find "${work}/openspec" \( -name .git -o ! -type f ! -type d \) -print -quit)" ]]
@@ -94,13 +121,15 @@ jobs:
             rm -rf "${work}"
             mkdir -p "${work}"
             cp -R openspec "${work}/"
+            chown -R node:node "${work}"
             # One failing change must not hold back the others.
             if openspec archive "${id}" --yes && openspec validate --specs --strict; then
               if ! plain_tree; then
                 echo "::error::the OpenSpec CLI left a .git entry or a non-regular file; stopping"
                 exit 1
               fi
-              rsync -a --delete "${work}/openspec/" openspec/
+              rm -rf openspec
+              cp -R "${work}/openspec" openspec
               git add --all openspec
               git commit --quiet -m "chore(openspec): archive ${id}"
               ids+=("${id}")
@@ -123,7 +152,7 @@ jobs:
 
   publish:
     needs: archive
-    runs-on: ubuntu-latest
+    runs-on: yakir
     timeout-minutes: 15
     permissions:
       contents: write
@@ -140,6 +169,20 @@ jobs:
         with:
           name: openspec-archive-patch
           path: ${{ runner.temp }}/patch
+
+      - name: Install the GitHub CLI
+        # The yakir runner image has no gh: a pinned release, checked before use.
+        env:
+          GH_CLI_VERSION: 2.108.0
+          GH_CLI_SHA256: 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+        run: |
+          set -euo pipefail
+          archive="gh_${GH_CLI_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLo "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/cli/cli/releases/download/v${GH_CLI_VERSION}/${archive}"
+          echo "${GH_CLI_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c --quiet
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/gh_${GH_CLI_VERSION}_linux_amd64/bin" >>"${GITHUB_PATH}"
 
       - name: Check the patch, push, open or update the archive PR
         env:
@@ -158,6 +201,16 @@ jobs:
             exit 0
           fi
 
+          # The job outputs come from the job that ran third-party code: each id
+          # must name a change folder of the commit this run checked out.
+          read -r -a want <<<"${IDS}"
+          for id in "${want[@]}"; do
+            if [[ ! "${id}" =~ ^[a-z0-9][a-z0-9._-]*$ || "${id}" == archive || ! -d "openspec/changes/${id}" ]]; then
+              echo "::error::refusing the archive patch: ${id} is not a change of ${GITHUB_SHA::7}"
+              exit 1
+            fi
+          done
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --quiet -B "${BRANCH}"
@@ -170,7 +223,6 @@ jobs:
           # delete files of openspec/changes/<id>/ and add the very same blobs
           # under openspec/changes/archive/[<date>-]<id>/. Plain files only.
           mapfile -t commits < <(git rev-list --reverse "${GITHUB_SHA}..HEAD")
-          read -r -a want <<<"${IDS}"
           if ((${#commits[@]} != ${#want[@]})); then
             echo "::error::refusing the archive patch: ${#commits[@]} commits for ${#want[@]} changes"
             exit 1

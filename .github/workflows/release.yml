@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: yakir
     timeout-minutes: 15
     permissions:
       contents: write
@@ -48,6 +48,20 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Install the GitHub CLI
+        # The yakir runner image has no gh: a pinned release, checked before use.
+        env:
+          GH_CLI_VERSION: 2.108.0
+          GH_CLI_SHA256: 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+        run: |
+          set -euo pipefail
+          archive="gh_${GH_CLI_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLo "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/cli/cli/releases/download/v${GH_CLI_VERSION}/${archive}"
+          echo "${GH_CLI_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c --quiet
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/gh_${GH_CLI_VERSION}_linux_amd64/bin" >>"${GITHUB_PATH}"
 
       - name: Release every merged feat/fix commit not released yet
         env:
