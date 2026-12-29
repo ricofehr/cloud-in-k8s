@@ -49,6 +49,8 @@ jobs:
         run: |
           git ls-files -z '*.sh' '*.bash' | xargs -0 -r shellcheck
           shellcheck .claude/scripts/base-ref
+      - name: Release script test
+        run: .github/scripts/release-test.sh
       - name: Tests
         run: make test
       - name: Chart

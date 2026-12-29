@@ -30,6 +30,15 @@ If the diff changes a CLI flag, an API, a config option or an infrastructure res
 README or `docs/` page describes, update that page in the same commit. Don't invent docs for
 undocumented code.
 
+## Step 3b — Release notes
+
+When the repository has `.github/workflows/release.yml`, choose the PR title's conventional type
+for the release it cuts: `feat` → minor, `fix` → patch, `<type>!` → major, anything else → none
+(a fix that only touches CI is `ci:`). While the major version is 0, never use a `!` title. A
+`feat`, `fix` or breaking PR adds one-line bullets under `### Improvement` or `### Bug Fix` in
+`CHANGELOG/unreleased.md`, in the same commit. Never write a version number, never tag or release
+by hand.
+
 ## Step 4 — Commit
 
 Match the style of `git log -10`. Write the message from the full branch diff: an imperative
@@ -46,7 +55,8 @@ A rejected push → report and stop. Never `--force`.
 
 ## Step 6 — PR
 
-- No PR yet → `gh pr create --draft --base "$(.claude/scripts/base-ref --name)" --head <branch>`.
+- No PR yet → `gh pr create --draft --base "$(.claude/scripts/base-ref --name)" --head <branch> --title "<type>(<scope>): <summary>"`.
+  Keep the title's type in step with Step 3b on later pushes (`gh pr edit <number> --title`).
 - Then rewrite the body from the full diff with `gh pr edit <number> --body`:
 
   ```
@@ -60,7 +70,8 @@ A rejected push → report and stop. Never `--force`.
   - <commands or checks>
   ```
 
-No labels unless the user asks. Print the PR URL and the commit subject last.
+No labels unless the user asks. Say which release the merge cuts (minor, patch, major or none):
+the `release` workflow tags and publishes it by itself. Print the PR URL and the commit subject last.
 
 ## Step 7 — Archive pointer
 

@@ -1,0 +1,66 @@
+---
+# Refuses a feat, fix or breaking PR that adds no release note bullet to
+# CHANGELOG/unreleased.md (spec: release-on-merge). Read-only token, no
+# secret. The bump rule comes from the base branch's release.sh, so a PR cannot
+# change the rule that judges it; the diff comes from the PR files API.
+#
+# Verbatim copy of ~/.claude/.github/workflows/release-notes.yml: never edit a copy.
+name: release-notes
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  release-notes:
+    runs-on: yakir
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+
+      - name: Install the GitHub CLI
+        # The yakir runner image has no gh: a pinned release, checked before use.
+        env:
+          GH_CLI_VERSION: 2.108.0
+          GH_CLI_SHA256: 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+        run: |
+          set -euo pipefail
+          archive="gh_${GH_CLI_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLo "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/cli/cli/releases/download/v${GH_CLI_VERSION}/${archive}"
+          echo "${GH_CLI_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c --quiet
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}"
+          echo "${RUNNER_TEMP}/gh_${GH_CLI_VERSION}_linux_amd64/bin" >>"${GITHUB_PATH}"
+
+      - name: Check the PR's release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ github.event.pull_request.title }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [[ ! -x .github/scripts/release.sh ]]; then
+            echo "The base branch has no release rules yet; nothing to check."
+            exit 0
+          fi
+          kind="$(.github/scripts/release.sh bump "${TITLE}")"
+          if [[ "${kind}" == none ]]; then
+            echo "No release for this title; release notes are optional."
+            exit 0
+          fi
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${NUMBER}/files" \
+            --jq '.[] | select(.filename == "CHANGELOG/unreleased.md") | .patch // ""' >"${RUNNER_TEMP}/notes.patch"
+          if .github/scripts/release.sh has-notes "${RUNNER_TEMP}/notes.patch"; then
+            echo "Release notes found for this ${kind} release."
+          else
+            echo "::error::a ${kind} release needs its notes: add '- ...' bullets under '### Improvement' or '### Bug Fix' in CHANGELOG/unreleased.md"
+            exit 1
+          fi
