@@ -19,17 +19,20 @@ import (
 	appiam "github.com/ricofehr/cloud-in-k8s/internal/application/iam"
 	"github.com/ricofehr/cloud-in-k8s/internal/application/resourcemanager"
 	appservicenetworking "github.com/ricofehr/cloud-in-k8s/internal/application/servicenetworking"
+	appsql "github.com/ricofehr/cloud-in-k8s/internal/application/sql"
 	"github.com/ricofehr/cloud-in-k8s/internal/application/sts"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/iam"
 	rmdomain "github.com/ricofehr/cloud-in-k8s/internal/domain/resourcemanager"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/servicenetworking"
+	sqldomain "github.com/ricofehr/cloud-in-k8s/internal/domain/sql"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/computev1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/crmfolders"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/crmv1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/iamv1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/servicenetworkingv1"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/sqlv1beta4"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi/stsv1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/store"
@@ -57,6 +60,9 @@ type Config struct {
 	// Federation is the organization workforce pools belong to and the issuers whose keys the
 	// gateway may fetch.
 	Federation iam.Federation
+	// SQL is the Cloud SQL part of the configuration: whether the installation has the SQL
+	// backend, and what it offers.
+	SQL sqldomain.Config
 }
 
 // LoadFederation reads the federation settings of the installation's configuration file: the
@@ -89,6 +95,19 @@ func LoadDeclaredFederation(path string) (iam.Federation, error) {
 	return federation, nil
 }
 
+// LoadSQL reads the Cloud SQL settings of the installation's configuration file.
+func LoadSQL(path string) (sqldomain.Config, error) {
+	raw, err := os.ReadFile(path) //nolint:gosec // G304: the path comes from the operator's command line.
+	if err != nil {
+		return sqldomain.Config{}, fmt.Errorf("read the configuration file: %w", err)
+	}
+	config, err := sqldomain.ParseConfig(raw)
+	if err != nil {
+		return sqldomain.Config{}, fmt.Errorf("configuration file %s: %w", path, err)
+	}
+	return config, nil
+}
+
 // LoadTopology reads the installation's configuration file.
 func LoadTopology(path string) (compute.Topology, error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // G304: the path comes from the operator's command line.
@@ -105,6 +124,8 @@ func LoadTopology(path string) (compute.Topology, error) {
 const networkBackendMissing = "this installation has no network backend: networks, subnetworks, firewall rules, routers and addresses"
 
 const computeBackendMissing = "this installation has no compute backend: disks"
+
+const sqlBackendMissing = "this installation has no SQL backend: Cloud SQL instances, databases and users"
 
 // instancesMissing says which backend an installation lacks to serve instances.
 func instancesMissing(topology compute.Topology) string {
@@ -150,6 +171,27 @@ func newCompute(kubeClient client.Client, config Config, authorizer appcompute.A
 		service.Instances, service.Serial = store.NewInstances(kubeClient), config.Console
 	}
 	return service, nil
+}
+
+// newSQL builds the Cloud SQL use cases. Without the SQL backend every call answers
+// UNIMPLEMENTED. What instances can be reached on depends on the other backends: a private
+// address needs the network backend, a public one an external network.
+func newSQL(kubeClient client.Client, config Config, authorizer appsql.Authorizer) *appsql.Service {
+	catalog := config.SQL.Catalog
+	catalog.Capabilities = sqldomain.Capabilities{
+		PrivateIP: config.Topology.NetworkBackend, PublicIP: config.Topology.ExternalSubnet != "",
+		Backups: config.SQL.BackupStore.Configured(),
+	}
+	service := &appsql.Service{
+		Instances: store.NewSQLInstances(kubeClient), Databases: store.NewSQLDatabases(kubeClient), Users: store.NewSQLUsers(kubeClient),
+		BackupRuns: store.NewSQLBackupRuns(kubeClient), Now: time.Now,
+		Catalog: catalog, InstanceQuota: config.SQL.InstanceQuota, Topology: config.Topology,
+		Authorizer: authorizer, NewID: appcompute.RandomID,
+	}
+	if !config.SQL.Enabled {
+		service.Unavailable = sqlBackendMissing
+	}
+	return service
 }
 
 type stores struct {
@@ -255,6 +297,9 @@ func NewGateway(ctx context.Context, kubeClient client.Client, config Config) (h
 			servicenetworkingv1.ServiceName: &servicenetworkingv1.Handler{ServiceNetworking: &appservicenetworking.Service{
 				Compute: computeService, Projects: s.projects, Authorizer: iamService.Authorizer,
 			}},
+			sqlv1beta4.ServiceName: &sqlv1beta4.Handler{
+				SQL: newSQL(kubeClient, config, iamService.Authorizer), ExternalURL: externalURL,
+			},
 		},
 		Public:        tokenService.Public(),
 		Authenticator: authentication,
@@ -276,6 +321,7 @@ func Routes() map[string][]httpapi.Route {
 		computev1.ServiceName:           computev1.Routes(),
 		stsv1.ServiceName:               stsv1.Routes(),
 		servicenetworkingv1.ServiceName: servicenetworkingv1.Routes(),
+		sqlv1beta4.ServiceName:          sqlv1beta4.Routes(),
 	}
 }
 

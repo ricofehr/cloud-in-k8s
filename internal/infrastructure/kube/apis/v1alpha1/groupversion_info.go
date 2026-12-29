@@ -40,6 +40,10 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&ComputeGlobalAddress{}, &ComputeGlobalAddressList{},
 		&ServiceNetworkingConnection{}, &ServiceNetworkingConnectionList{},
 		&ProducerSubnetwork{}, &ProducerSubnetworkList{},
+		&SQLInstance{}, &SQLInstanceList{},
+		&SQLDatabase{}, &SQLDatabaseList{},
+		&SQLUser{}, &SQLUserList{},
+		&SQLBackupRun{}, &SQLBackupRunList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

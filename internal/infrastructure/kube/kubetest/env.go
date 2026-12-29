@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/sql"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/controller"
 )
@@ -31,6 +32,9 @@ const (
 	// WorkloadRole is the role the test controllers bind to themselves in project namespaces
 	// when the topology serves instances.
 	WorkloadRole = "test-instance-workloads"
+	// PlatformImage is the image the test controllers run the platform's own workloads with, such
+	// as the front proxies of SQL instances.
+	PlatformImage = "registry.example.test/cloud-in-k8s:test"
 	// ImageSyncInterval is how often the test controllers compare the image catalogue with
 	// the cluster.
 	ImageSyncInterval = 200 * time.Millisecond
@@ -45,6 +49,15 @@ type Env struct {
 	// simulatorPaused stops the simulated backend from answering, as a backend that is slow
 	// or down would.
 	simulatorPaused atomic.Bool
+	// cnpgPaused stops the simulated CloudNativePG from acting.
+	cnpgPaused atomic.Bool
+	// backupsPaused stops the simulated CloudNativePG from running the backups it was asked for,
+	// and backupsFail makes it end them in failure.
+	backupsPaused atomic.Bool
+	backupsFail   atomic.Bool
+	// proxiesPaused stops the simulated Deployment controller from reporting the front proxies of
+	// SQL instances as available.
+	proxiesPaused atomic.Bool
 	// unschedulable makes the simulated cluster unable to place the pod of a machine.
 	unschedulable atomic.Bool
 }
@@ -71,6 +84,23 @@ func WithMachines() Option {
 	return func(environment *envtest.Environment) {
 		withBackendCRDs(environment)
 		environment.CRDDirectoryPaths = append(environment.CRDDirectoryPaths, repoPath("test", "crds", "kubevirt"))
+	}
+}
+
+// WithSQLBackend installs the CRDs of CloudNativePG as well, as a cluster running its operator
+// has them: the real ones, so that the API server prunes whatever the platform's mirror of them
+// names wrongly. Nothing acts on them unless the test starts the CNPG simulator.
+func WithSQLBackend() Option {
+	return func(environment *envtest.Environment) {
+		environment.CRDDirectoryPaths = append(environment.CRDDirectoryPaths, repoPath("test", "crds", "cnpg"))
+	}
+}
+
+// WithBackupPlugin installs the CRD of the Barman Cloud plugin as well, as a cluster that has the
+// plugin does: the real one, as for CloudNativePG. It needs WithSQLBackend.
+func WithBackupPlugin() Option {
+	return func(environment *envtest.Environment) {
+		environment.CRDDirectoryPaths = append(environment.CRDDirectoryPaths, repoPath("test", "crds", "barman"))
 	}
 }
 
@@ -115,9 +145,17 @@ func Start(t testing.TB, options ...Option) *Env {
 // ends. The networking reconcilers run when the topology says the installation has a backend.
 func (e *Env) StartControllers(t testing.TB, topology compute.Topology) {
 	t.Helper()
+	e.StartControllersFor(t, topology, sql.Config{})
+}
+
+// StartControllersFor is StartControllers for an installation that may also serve Cloud SQL:
+// the SQL reconcilers run when the configuration enables the backend, and need WithSQLBackend.
+func (e *Env) StartControllersFor(t testing.TB, topology compute.Topology, config sql.Config) {
+	t.Helper()
 	manager, err := controller.NewManager(e.Config, controller.Options{
-		Scheme: e.Scheme, AllowDuplicateNames: true, Topology: topology, SecurityGroupSettle: SecurityGroupSettle,
+		Scheme: e.Scheme, AllowDuplicateNames: true, Topology: topology, SQL: config, SecurityGroupSettle: SecurityGroupSettle,
 		Namespace: PlatformNamespace, ImageSyncInterval: ImageSyncInterval,
+		SelfImage: PlatformImage, SelfImagePullPolicy: corev1.PullIfNotPresent,
 		ProjectGrants: []controller.RoleGrant{{Role: WorkloadRole, ServiceAccount: "controller", Namespace: PlatformNamespace}},
 	})
 	if err != nil {

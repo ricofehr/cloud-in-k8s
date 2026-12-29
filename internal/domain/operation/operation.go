@@ -28,6 +28,10 @@ type Ref struct {
 	UID string `json:"u"`
 	// Generation is the version of the target an update produced; zero for other verbs.
 	Generation int64 `json:"g,omitempty"`
+	// Sequence numbers the request of an update for the targets that count them, such as the
+	// restores of an instance: the outcome of the request is told by the sequence, which later
+	// changes of the target do not move.
+	Sequence int64 `json:"s,omitempty"`
 }
 
 // Encode returns the opaque identifier of the operation.

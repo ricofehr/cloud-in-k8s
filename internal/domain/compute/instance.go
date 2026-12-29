@@ -299,9 +299,10 @@ func ExternalAddressUser(instances []Instance, ip string) (Instance, bool) {
 }
 
 // CheckInUseAddressQuota refuses one more external address in use when the other instances of
-// a project hold their quota of them.
-func CheckInUseAddressQuota(quotas Quotas, others []Instance) error {
-	held := 0
+// a project, and the addresses that foreign holders such as its SQL instances keep, hold their
+// quota of them.
+func CheckInUseAddressQuota(quotas Quotas, others []Instance, foreign int) error {
+	held := foreign
 	for _, other := range others {
 		if other.HoldsExternalAddress() {
 			held++

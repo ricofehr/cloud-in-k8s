@@ -1,4 +1,6 @@
 {{- $labels := include "cloud-in-k8s.labels" . }}
+{{- $instances := and .Values.computeBackend.enabled .Values.networkBackend.enabled }}
+{{- $projectRights := or $instances .Values.sqlBackend.enabled }}
 {{- range $component := list "gateway" "controller" "bootstrap" }}
 ---
 apiVersion: v1
@@ -68,6 +70,11 @@ rules:
   {{- if .Values.networkBackend.enabled }}
   - apiGroups: ["cloudk8s.dev"]
     resources: ["computenetworks", "computesubnetworks", "computefirewalls", "computerouters", "computeaddresses", "computeglobaladdresses", "servicenetworkingconnections", "producersubnetworks"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  {{- end }}
+  {{- if .Values.sqlBackend.enabled }}
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["sqlinstances", "sqldatabases", "sqlusers", "sqlbackupruns"]
     verbs: ["get", "list", "create", "update", "delete"]
   {{- end }}
   {{- if .Values.computeBackend.enabled }}
@@ -228,20 +235,58 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["list", "watch"]
-  # What it writes for an instance outside the platform's own kinds, it may write in project
-  # namespaces only, and the gateway reads pod logs there only: it binds the two roles below, to
-  # itself and to the gateway, in each project namespace it creates, and an admission policy
-  # lets it bind nothing else, nowhere else. It watches the bindings it made, to make again one
-  # that is removed.
+  {{- end }}
+  {{- if and .Values.sqlBackend.enabled .Values.networkBackend.enabled }}
+  # An instance with a private address takes a block of its network's connection, as a producer
+  # subnetwork it owns.
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["producersubnetworks"]
+    verbs: ["create"]
+  {{- end }}
+  {{- if .Values.sqlBackend.enabled }}
+  # With a SQL backend it also turns instances, databases, users and backup runs into
+  # CloudNativePG objects, and only ever changes those it made itself. It watches none of them: what it writes for them
+  # outside the platform's own kinds, it may write in project namespaces only, as below.
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["sqlinstances", "sqldatabases", "sqlusers", "sqlbackupruns"]
+    verbs: ["get", "list", "watch", "update"]
+  # A clone gets the users of its source; a clone whose data cannot be recovered is removed, and
+  # so are the backup runs the store no longer holds.
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["sqlusers"]
+    verbs: ["create"]
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["sqlinstances", "sqlbackupruns"]
+    verbs: ["delete"]
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["sqlinstances/status", "sqldatabases/status", "sqlusers/status", "sqlbackupruns/status"]
+    verbs: ["update"]
+  - apiGroups: ["cloudk8s.dev"]
+    resources: ["sqlinstances/finalizers", "sqldatabases/finalizers", "sqlusers/finalizers", "sqlbackupruns/finalizers"]
+    verbs: ["update"]
+  {{- end }}
+  {{- if $projectRights }}
+  # What it writes outside the platform's own kinds, it may write in project namespaces only, and
+  # the gateway reads pod logs there only: it binds the roles below, to itself and to the gateway,
+  # in each project namespace it creates, and an admission policy lets it bind nothing else,
+  # nowhere else. It watches the bindings it made, to make again one that is removed.
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["rolebindings"]
     verbs: ["get", "list", "watch", "create"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
-    resourceNames: ["{{ .Release.Name }}-instance-workloads", "{{ .Release.Name }}-instance-console"]
+    resourceNames:
+      {{- if $instances }}
+      - "{{ .Release.Name }}-instance-workloads"
+      - "{{ .Release.Name }}-instance-console"
+      {{- end }}
+      {{- if .Values.sqlBackend.enabled }}
+      - "{{ .Release.Name }}-sql-workloads"
+      - "{{ .Release.Name }}-sql-backups"
+      {{- end }}
     verbs: ["bind"]
   {{- end }}
-{{- if and .Values.computeBackend.enabled .Values.networkBackend.enabled }}
+{{- if $instances }}
 ---
 # What the controller may do inside a project namespace to run instances there. The chart binds
 # this role nowhere: the controller binds it to itself, one project namespace at a time.
@@ -276,14 +321,69 @@ rules:
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
+{{- end }}
+{{- if .Values.sqlBackend.enabled }}
 ---
-# The controller may create role bindings only to give itself and the gateway their role above,
+# What the controller may do inside a project namespace to run SQL instances there: make the
+# CloudNativePG objects of an instance, the Secrets of its users, the policy that contains its
+# pods and the proxy in front of them, and read its pods and their volumes to see that a restart,
+# a tier or a larger disk reached them. It lists and gets, and never watches. The chart binds
+# this role nowhere: the controller binds it to itself, one project namespace at a time.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-sql-workloads
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters", "databases", "backups", "scheduledbackups"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  # The CA of a server is read, and the password of a user written, by name, never watched.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "persistentvolumeclaims"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  {{- if .Values.sql.backupStore.bucket }}
+  # The place of an instance in the backup store, and the copy of the credentials of the store
+  # (a Secret, above) that its servers read.
+  - apiGroups: ["barmancloud.cnpg.io"]
+    resources: ["objectstores"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  {{- end }}
+---
+# What the gateway may do inside a project namespace to list and delete the backups of the
+# instances there: the scheduled ones are CloudNativePG objects it reads where they are. The
+# chart binds this role nowhere: the controller binds it to the gateway, one project namespace at
+# a time.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-sql-backups
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["backups"]
+    verbs: ["get", "list", "delete"]
+{{- end }}
+{{- if $projectRights }}
+---
+# The controller may create role bindings only to give itself and the gateway their roles above,
 # and only in the namespace of a project: holding the right to bind must not become a way to
 # act elsewhere.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: {{ .Release.Name }}-instance-workloads
+  name: {{ .Release.Name }}-project-bindings
   labels:
     {{- $labels | nindent 4 }}
 spec:
@@ -303,18 +403,20 @@ spec:
     - expression: >-
         object.roleRef.kind == "ClusterRole" && has(object.subjects) && object.subjects.size() == 1
         && object.subjects[0].kind == "ServiceAccount" && object.subjects[0].namespace == "{{ .Release.Namespace }}"
-        && ((object.roleRef.name == "{{ .Release.Name }}-instance-workloads" && object.subjects[0].name == "{{ .Release.Name }}-controller")
-        || (object.roleRef.name == "{{ .Release.Name }}-instance-console" && object.subjects[0].name == "{{ .Release.Name }}-gateway"))
-      message: the controller binds its own project role to itself and the console role to the gateway, and nothing else
+        && ({{ if $instances }}(object.roleRef.name == "{{ .Release.Name }}-instance-workloads" && object.subjects[0].name == "{{ .Release.Name }}-controller")
+        || (object.roleRef.name == "{{ .Release.Name }}-instance-console" && object.subjects[0].name == "{{ .Release.Name }}-gateway"){{ end }}{{ if and $instances .Values.sqlBackend.enabled }}
+        || {{ end }}{{ if .Values.sqlBackend.enabled }}(object.roleRef.name == "{{ .Release.Name }}-sql-workloads" && object.subjects[0].name == "{{ .Release.Name }}-controller")
+        || (object.roleRef.name == "{{ .Release.Name }}-sql-backups" && object.subjects[0].name == "{{ .Release.Name }}-gateway"){{ end }})
+      message: the controller binds the roles of its own work in project namespaces to itself, and the console and backup roles to the gateway, and nothing else
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: {{ .Release.Name }}-instance-workloads
+  name: {{ .Release.Name }}-project-bindings
   labels:
     {{- $labels | nindent 4 }}
 spec:
-  policyName: {{ .Release.Name }}-instance-workloads
+  policyName: {{ .Release.Name }}-project-bindings
   validationActions: ["Deny"]
 {{- end }}
 ---
@@ -332,6 +434,14 @@ rules:
   - apiGroups: ["", "events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]
+  {{- if and .Values.sqlBackend.enabled .Values.sql.backupStore.credentialsSecret }}
+  # The credentials of the backup store, which it copies into the namespaces of the projects
+  # with an instance that is backed up.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["{{ .Values.sql.backupStore.credentialsSecret }}"]
+    verbs: ["get"]
+  {{- end }}
   {{- if .Values.computeBackend.enabled }}
   # CDI copies an image into a project namespace only for a requester allowed to use the
   # volumes of this namespace as a source.

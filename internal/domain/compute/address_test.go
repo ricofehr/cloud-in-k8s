@@ -122,10 +122,13 @@ func TestExternalAddressesInUse(t *testing.T) {
 	}
 	quotas := Quotas{InUseAddresses: 2}
 	held := []Instance{with(true, AccessConfig{}), with(false, AccessConfig{}), with(false, AccessConfig{NatIP: "203.0.113.10"})}
-	if err := CheckInUseAddressQuota(quotas, held); !apierror.Is(err, apierror.ResourceExhausted) {
+	if err := CheckInUseAddressQuota(quotas, held, 0); !apierror.Is(err, apierror.ResourceExhausted) {
 		t.Errorf("at the quota: %v", err)
 	}
-	if err := CheckInUseAddressQuota(quotas, held[:2]); err != nil {
+	if err := CheckInUseAddressQuota(quotas, held[:2], 0); err != nil {
 		t.Errorf("below the quota, stopped ephemeral not counted: %v", err)
+	}
+	if err := CheckInUseAddressQuota(quotas, held[:2], 1); !apierror.Is(err, apierror.ResourceExhausted) {
+		t.Errorf("an address of another holder counts: %v", err)
 	}
 }

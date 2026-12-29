@@ -1,7 +1,7 @@
 //go:build e2e
 
 // Package e2e runs the end-to-end suite without a cluster: the gateway and the controllers run
-// in this process against a local test API server, with simulated network and compute
+// in this process against a local test API server, with simulated network, compute and SQL
 // backends and a simulated KubeVirt, and run.sh drives them with the real gcloud and Terraform. Run it with
 // `make e2e-local`.
 package e2e
@@ -54,6 +54,9 @@ func TestWithRealClients(t *testing.T) {
 	networkBackend := os.Getenv("E2E_LOCAL_NETWORK_BACKEND") != "false"
 	// E2E_LOCAL_COMPUTE_BACKEND=false does the same for the compute backend.
 	computeBackend := os.Getenv("E2E_LOCAL_COMPUTE_BACKEND") != "false"
+	// E2E_LOCAL_SQL_BACKEND=false does the same for the SQL backend, which needs the network
+	// backend for the public address of its instances.
+	sqlBackend := networkBackend && os.Getenv("E2E_LOCAL_SQL_BACKEND") != "false"
 	var options []kubetest.Option
 	if networkBackend {
 		options = append(options, kubetest.WithNetworkBackend())
@@ -63,6 +66,11 @@ func TestWithRealClients(t *testing.T) {
 	}
 	if networkBackend && computeBackend {
 		options = append(options, kubetest.WithMachines())
+	}
+	if sqlBackend {
+		// The gateway lists the backups the schedule of a database cluster made, which are
+		// CloudNativePG's objects; nothing makes any here.
+		options = append(options, kubetest.WithSQLBackend())
 	}
 	env := kubetest.Start(t, options...)
 	topology := kubetest.Topology(networkBackend)
@@ -76,6 +84,9 @@ func TestWithRealClients(t *testing.T) {
 	if topology.InstancesServed() {
 		env.StartMachineSimulator(t)
 	}
+	if sqlBackend {
+		env.StartSQLSimulator(t)
+	}
 	env.StartControllers(t, topology)
 	go finalizeNamespaces(ctx, env)
 
@@ -88,6 +99,9 @@ func TestWithRealClients(t *testing.T) {
 	config := wiring.Config{
 		ExternalURL: gatewayURL, Namespace: kubetest.PlatformNamespace, Topology: topology, Console: simulatedConsole{},
 		Federation: federation,
+	}
+	if sqlBackend {
+		config.SQL = kubetest.SQLBackupConfig()
 	}
 	handler, err := wiring.NewGateway(ctx, env.Client, config)
 	if err != nil {
@@ -113,6 +127,7 @@ func TestWithRealClients(t *testing.T) {
 	suite := exec.CommandContext(ctx, "./run.sh", gatewayURL, adminKeyPath)
 	suite.Env = append(os.Environ(), "GATEWAY_LOG_CMD=cat "+logPath, "E2E_REGION="+kubetest.Region,
 		"E2E_NETWORK_BACKEND="+strconv.FormatBool(networkBackend), "E2E_COMPUTE_BACKEND="+strconv.FormatBool(computeBackend),
+		"E2E_SQL_BACKEND="+strconv.FormatBool(sqlBackend), "E2E_SQL_BACKUPS="+strconv.FormatBool(sqlBackend),
 		"E2E_IMAGE_PROJECT=debian-cloud", "E2E_IMAGE_FAMILY=debian-12", "E2E_EXPANDABLE_DISK_TYPE=pd-ssd",
 		"E2E_ISSUER_KEY="+issuerKeyPath, "E2E_ISSUER_URI="+issuerURI, "E2E_ORGANIZATION_DISPLAY_NAME="+organizationDisplayName)
 	suite.Stdout, suite.Stderr = os.Stdout, os.Stderr

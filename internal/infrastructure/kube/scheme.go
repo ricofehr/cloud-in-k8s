@@ -6,6 +6,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/cdi"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/cnpg"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubeovn"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubevirt"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/nad"
@@ -13,7 +14,7 @@ import (
 )
 
 // NewScheme returns a scheme knowing the built-in resources, the platform's own and the
-// third-party kinds of the network and compute backends.
+// third-party kinds of the network, compute and SQL backends.
 func NewScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	// Registering built-in and generated types cannot fail.
@@ -22,6 +23,7 @@ func NewScheme() *runtime.Scheme {
 	_ = kubeovn.AddToScheme(scheme)
 	_ = nad.AddToScheme(scheme)
 	_ = cdi.AddToScheme(scheme)
+	_ = cnpg.AddToScheme(scheme)
 	_ = kubevirt.AddToScheme(scheme)
 	return scheme
 }

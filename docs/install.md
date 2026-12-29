@@ -89,6 +89,18 @@ deletes the namespace and that workload with it.
 | `compute.diskTypes` | `pd-standard` on the default StorageClass, not expandable | Disk types the Compute API offers, each with the StorageClass that backs it and whether that class can grow a volume. |
 | `compute.images` | one Debian 12 and one Ubuntu 24.04 build, `amd64` | Public images: image project, name, family, size, HTTPS URL and checksum. |
 | `computeBackend.enabled` | `false` | Back images and disks with CDI. See [Compute backend](#compute-backend). |
+| `sqlBackend.enabled` | `false` | Serve Cloud SQL (PostgreSQL instances, databases and users), backed by CloudNativePG. See [SQL backend](#sql-backend). |
+| `sql.instanceQuota` | `4` | How many instances one project may hold. |
+| `sql.storageClass` | `""` | StorageClass of the volumes of instances. Empty: the cluster's default one. It must allow volume expansion for the disk of an instance to grow. |
+| `sql.cnpgNamespace` | `cnpg-system` | Namespace the CloudNativePG operator runs in. The pods of an instance accept the operator's requests from there and from nowhere else outside their project. |
+| `sql.versions` | `POSTGRES_16`, `POSTGRES_17`, `POSTGRES_18`, on the CloudNativePG `standard` images | The database versions instances can run, by Google's name, each with its container `image`. No version older than `POSTGRES_16` is accepted. Every image must be pinned by digest: `<repository>:<tag>@sha256:<hex>`. |
+| `sql.tiers` | `db-f1-micro`, `db-g1-small` | The tiers instances can take: `milliCpu` and `ramBytes` of each server, and the largest data disk (`diskQuotaGb`). |
+| `sql.backupStore.endpoint` | `""` | URL of the S3-compatible store the backups go to, such as `http://store.example.com:9000`. Empty: the provider's own endpoint. See [Backups](#backups). |
+| `sql.backupStore.bucket` | `""` | Bucket the backups and the archived log go to. It must exist. Empty, with the other `sql.backupStore` values: backups are off, and asking for them is refused. |
+| `sql.backupStore.region` | `""` | Region of the bucket, when the store needs one. |
+| `sql.backupStore.credentialsSecret` | `""` | Name of a Secret of the release namespace that holds the keys `ACCESS_KEY_ID` and `ACCESS_SECRET_KEY`. Required with a bucket. |
+| `sql.backupStore.egressCIDRs` | `[]` | CIDR ranges the servers of an instance may reach the store at, on the port of its endpoint. Empty: see [Backups](#backups). |
+| `sql.flags` | `max_connections`, `work_mem`, `maintenance_work_mem`, `log_min_duration_statement`, `log_connections`, `log_disconnections`, `statement_timeout`, `idle_in_transaction_session_timeout`, `timezone` | The database flags callers may set: name, type (`integer` with `min` and `max`, `boolean`, `string`, `enum` with `allowed`), whether the server restarts to apply it, and the `versions` it exists in. |
 | `networkBackend.enabled` | `false` | Back networks, subnetworks, firewall rules and Cloud NAT with Kube-OVN and Multus. See [Network backend](#network-backend). |
 | `networkBackend.externalSubnet` | `""` | Kube-OVN Subnet that Cloud NAT and the external addresses of instances take their addresses from. Empty: neither. |
 | `networkBackend.peeringEndpointRange` | `169.254.128.0/17` | Link-local block the peerings of [private services access](services/service-networking.md) take their endpoints from, a `/30` per connection. Inside `169.254.0.0/16`, `/24` or larger. The default holds 8192 links, less the one around the metadata address `169.254.169.254`. Set it before the first connection: a change renumbers the links of existing connections, and fails those beyond a smaller block. |
@@ -98,6 +110,8 @@ invalid or overlapping range, or the network backend enabled without reserved ra
 refuses an image without a checksum or whose URL is not HTTPS, an image, machine type or disk
 type listed twice, a disk type that names no `storageClass`, the compute backend enabled
 without a disk type or without a machine type, and a DNS server that is not an IPv4 address.
+With the SQL backend enabled it refuses a database version whose image has no digest, a version,
+a tier or a flag listed twice, and an operator namespace that is not a namespace name.
 For workforce identity federation, it refuses an organization id that is not 1 to 19 digits, an
 issuer (declared or allowed) that is not HTTPS, a pool or provider id that breaks Google's id
 rules or is listed twice, a session duration outside 900s to 43200s, a provider without an issuer
@@ -310,6 +324,13 @@ else can create pods on the cluster is not held by project networks:
   annotations it carries (see [services/compute-networking.md](services/compute-networking.md)).
   A pod attached without them is not firewalled, and one that names the security group of
   another network joins it.
+- With the SQL backend, a project namespace holding a Cloud SQL instance with a public address
+  gets a pod that names the external network's attachment, which is in another namespace, as its
+  second interface (`<namespace>/<attachment>@ext0`). Its init container runs as root with the
+  capabilities `NET_ADMIN` and `NET_RAW` and no other, to set the address and its routes up.
+  Keep the attachment **without an `ipam` section** (see above): the platform reserves the
+  address itself and the pod configures it, because Kube-OVN gives an attachment an address only
+  when its IPAM is on.
 
 If project networks must be closed to other users of the cluster, restrict, with an admission
 policy, who may set the `k8s.v1.cni.cncf.io/networks` annotation to an attachment of a `cloud-*`
@@ -318,7 +339,11 @@ but **it is not compatible with Cloud NAT**: a NAT gateway pod runs in Kube-OVN'
 attaches to the subnetwork of a project, which is a cross-namespace attachment that
 `namespaceIsolation` refuses. Turn it on only on an installation without Cloud NAT. For the same
 reason, an admission policy on those annotations must let through the pods of Kube-OVN's NAT
-gateways (`vpc-nat-gw-*`, in Kube-OVN's namespace).
+gateways (`vpc-nat-gw-*`, in Kube-OVN's namespace) and the pods named `sql-*-proxy` of the
+project namespaces, which attach to the external network the same way. The platform sets no Pod
+Security label on project namespaces; if the cluster enforces a level on them by default, it must
+be `privileged` for the namespaces of projects with public Cloud SQL addresses, because that init
+container runs as root and `baseline` and `restricted` refuse `NET_ADMIN` and `NET_RAW`.
 
 **NAT gateways created before the attachment was named.** Up to and including the first release
 with Cloud NAT, the platform did not tell Kube-OVN through which attachment a NAT gateway joins
@@ -475,6 +500,115 @@ backend you disable serves.
 What the API does and how it differs from Google Cloud is in
 [services/compute-instances.md](services/compute-instances.md).
 
+## SQL backend
+
+What the API does and how it differs from Google Cloud is in
+[services/cloud-sql.md](services/cloud-sql.md).
+
+Cloud SQL is served when `sqlBackend.enabled` is true. With it off, every Cloud SQL method
+answers `501 UNIMPLEMENTED` naming the missing backend, and the platform holds no right on
+CloudNativePG's kinds. The cluster must run, before the controller starts:
+
+- **CloudNativePG 1.26 or later**, with the kinds `clusters`, `databases`, `backups` and
+  `scheduledbackups` of `postgresql.cnpg.io/v1`. The controller refuses to start without them,
+  and its log names the missing kinds, as it does for the other backends. Install the operator
+  in the namespace named by `sql.cnpgNamespace`.
+- **Kubernetes 1.30 or later**, for the admission policy that keeps the controller's rights
+  inside project namespaces (see [What runs with which rights](#what-runs-with-which-rights)).
+- A **StorageClass** for the volumes of instances: `sql.storageClass`, or the cluster's default
+  one. Growing the disk of an instance is a volume expansion, so the class must allow it.
+- For backups only, the **Barman Cloud plugin** and an S3 bucket: see [Backups](#backups).
+
+Every instance runs on the container image the catalogue (`sql.versions`) gives its database
+version. The images are pinned by digest; move to a newer build of a version by changing its
+digest, which restarts the servers of the instances that run it.
+
+**Private addresses.** An instance with a `privateNetwork` needs the network backend too, and a
+private services connection on its network (see
+[services/service-networking.md](services/service-networking.md)). The controller takes a
+`/28` block of a reserved range for each such instance and runs a front end for it: a
+Deployment `sql-<instance>-proxy` in the project namespace, with an interface on that block,
+running **the platform's own image** as `cloud-in-k8s sql-proxy`. The chart gives the controller
+that image and its pull policy (`--self-image`, `--self-image-pull-policy`) from `image.*`; the
+controller refuses to start with the SQL backend and no image. The nodes must be able to pull it
+under that policy: the pull secrets of the platform's namespace are not copied to project
+namespaces, so use a public registry, or a registry the nodes are configured for. The
+instance's address and the `serverCaCert` that signs its server certificate are in
+`gcloud sql instances describe`; connect with `sslmode=verify-ca`.
+
+**Pods of an instance.** The servers run in the instance's project namespace and accept
+connections from each other, from the platform's front end of the instance and from the operator
+namespace only. They reach the cluster DNS, each other and the cluster API: a network policy
+cannot name the API server's address, so the policy lets them out to any address on ports 443 and
+6443, which also lets them reach any HTTPS service outside the cluster.
+
+**Disabling the backend again.** Delete the instances of every project first. With the backend
+off nothing removes their CloudNativePG objects, and their projects could no longer be deleted.
+
+### Backups
+
+Backups, restores and clones of instances (see [services/cloud-sql.md](services/cloud-sql.md#backups))
+are on when `sql.backupStore` is set. Until then, asking for them is refused with `400`, and the
+platform needs nothing of what follows. Before the controller starts with a store configured, the
+cluster must run:
+
+- **The Barman Cloud plugin of CloudNativePG, version 0.16.0**, installed in the namespace of
+  the CloudNativePG operator (`sql.cnpgNamespace`), with its `ObjectStore` kind
+  (`barmancloud.cnpg.io/v1`). The controller refuses to start without that kind, and its log says
+  so. Install it from the release manifest of its version, after checking that the file is the
+  one you reviewed (`sha256sum`):
+
+  ```sh
+  kubectl apply -f https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v0.16.0/manifest.yaml
+  kubectl -n cnpg-system rollout status deployment/barman-cloud
+  ```
+
+  The plugin **needs cert-manager** (it ships an `Issuer` and two `Certificate`s that the operator
+  and the plugin authenticate each other with), installed first and running, with its webhook
+  ready. Any cert-manager that serves `cert-manager.io/v1` does; the plugin does not use the
+  `ClusterIssuer`s you may have.
+- **An S3-compatible bucket**, and a key pair that can list, read, write and delete in it.
+  Create the Secret in the namespace of the release **before** installing the chart, and name it
+  in `sql.backupStore.credentialsSecret`:
+
+  ```sh
+  kubectl -n cloud-in-k8s create secret generic sql-backup-credentials \
+    --from-literal ACCESS_KEY_ID=... --from-literal ACCESS_SECRET_KEY=...
+  ```
+
+  ```yaml
+  sqlBackend:
+    enabled: true
+  sql:
+    backupStore:
+      endpoint: https://s3.example.com
+      bucket: sql-backups
+      region: us-east-1
+      credentialsSecret: sql-backup-credentials
+  ```
+
+  The controller reads that Secret, and only that one, and copies it into the namespace of each
+  project that has an instance with backups, adding the `REGION` key from `sql.backupStore.region`.
+  The servers of an instance read the copy through the plugin: **a database user cannot reach
+  it**, but the key pair is on the same pods as the data, so give it rights on that bucket only.
+  The chart refuses a bucket with no `credentialsSecret`.
+
+Each instance writes below `<bucket>/<project number>/<instance uid>/` and nothing deletes those
+files, when the instance is deleted or not: the recovery window of its settings drops old backups
+while it exists, and the files of a deleted instance are the bucket's to expire (a lifecycle
+rule). The bucket therefore holds the data of every project: give it the protection that implies.
+
+**The pods' route to the store.** The network policy of an instance lets its servers out to the
+port of `sql.backupStore.endpoint` (443 for `https`, 80 for `http`, unless the URL gives one). With
+an endpoint that is an **IP address**, the rule names that address and no other. With a **host
+name**, which a policy cannot name, it opens that port to every address, unless
+`sql.backupStore.egressCIDRs` lists the ranges the store is reachable at: the rule then allows
+those ranges and no other, whatever the endpoint is. Setting it is the hardening of a store reached
+by name, since a compromised server could otherwise send data to any address on that port. For a store inside the
+cluster use its Service name, not its cluster IP: many network policy implementations match the
+address of the pod behind a Service, not the Service's own, and would not let the servers
+through to a cluster IP.
+
 ## Folders: upgrading and rolling back
 
 An installation upgraded to a release with folders keeps its projects where they were: a project
@@ -501,6 +635,7 @@ and renders them at `/swagger`; [DEEP.md](../DEEP.md) explains how the platform 
 |---|---|
 | gateway | reads and writes the platform's custom resources in every namespace (the networking ones only with the network backend, disks only with the compute backend, instances only with both); creates and reads its signing-key Secret. With the compute backend: reads the DataVolumes of the platform namespace, to tell whether each image is imported. With both backends: **in project namespaces only**, reads the log of pods, which is where the serial port of an instance is read. Reads and writes the cluster-scoped Folders; in the platform namespace, creates, lists and deletes the policies of folders and holds the Lease `hierarchy` that serializes changes to the folder tree |
 | controller | reads Projects; creates and deletes namespaces (it only deletes a namespace it owns); creates each project's initial IAM policy. With the network backend: reads the networking resources and the instances, and creates, updates and deletes Kube-OVN objects and Multus attachments (it only changes those it made). With the compute backend: reads disks; creates, patches and deletes CDI DataVolumes (only those it made) in the platform namespace and in project namespaces; reads and patches claims, to grow a disk; may use the volumes of the platform namespace as the source of a copy. With both backends: updates instances and deletes the disks an instance takes with it; creates, patches and deletes KubeVirt virtual machines (only those it made) and deletes their running instance, to reset one; lists and watches pods, of which it only follows those that run an instance; **in project namespaces only**, patches pods and reads, creates, patches and deletes Secrets by name |
+| controller, with the SQL backend | reads and updates the SQL resources (instances, databases, users) and their status. **In project namespaces only**: gets, lists, creates, patches and deletes CloudNativePG Clusters, Databases, Backups and ScheduledBackups, Secrets (by name), Deployments and NetworkPolicies, and gets and lists pods. It never watches those kinds: it looks at them again after a short pause. With a backup store, it also gets the one Secret of `sql.backupStore.credentialsSecret` in the platform namespace, and, in project namespaces, handles the Barman Cloud plugin's `ObjectStore`s |
 | bootstrap | creates the system project, the administrator account, its key and the admin Secret; creates, updates and deletes workforce pools and providers (only those it declared); reads and updates the organization policy (the `platform` IAMPolicy), and no other |
 
 All pods of the platform run as non-root with a read-only root filesystem and satisfy the
@@ -523,6 +658,16 @@ gateway's binding, only the serial port of the instances of that project cannot 
 controller watches the bindings it made, and makes again one that is removed; one that is
 changed in place it leaves as it is. Removing a binding therefore does not withdraw the rights
 of the platform from a project: deleting the project does, and removes everything made for it.
+
+**Rights that come with the SQL backend.** The controller makes the CloudNativePG objects of an
+instance, the Secrets that carry the password verifiers of its users, a network policy and a
+Deployment in the project namespace of the instance. These rights too are in a role the chart
+binds nowhere, which the controller binds to itself in each project namespace it creates, under
+the same admission policy: the controller cannot read a Secret in `kube-system`, nor watch any of
+these kinds, nor bind the role anywhere else.
+
+With both backends on, the controller also creates `ProducerSubnetwork` objects, the private
+blocks of instances, which it otherwise only reads.
 
 One right does span the cluster, read-only: the controller lists and watches pods, of which it
 keeps those that run an instance. An installation with one backend, or none, holds none of the
@@ -574,7 +719,7 @@ the cluster, not of this chart:
 
 | Service | Needs |
 |---|---|
-| Cloud SQL | CloudNativePG |
+| Cloud SQL | CloudNativePG (see [SQL backend](#sql-backend)); for backups also the Barman Cloud plugin and cert-manager (see [Backups](#backups)) |
 | Pub/Sub | NATS with JetStream |
 | Load balancers | a `LoadBalancer` implementation (for example Cilium LB-IPAM with L2 announcements) and Gateway API |
 | Certificate Manager | cert-manager |

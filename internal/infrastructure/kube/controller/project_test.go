@@ -28,7 +28,14 @@ var ctx = context.Background()
 
 func eventually(t *testing.T, what string, condition func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	eventuallyWithin(t, 20*time.Second, what, condition)
+}
+
+// eventuallyWithin waits for a condition as long as given: what a reconciler only sees on its
+// periodic resync takes up to that period.
+func eventuallyWithin(t *testing.T, wait time.Duration, what string, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		if condition() {
 			return

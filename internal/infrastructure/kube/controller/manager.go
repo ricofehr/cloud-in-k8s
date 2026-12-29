@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,7 +25,9 @@ import (
 
 	appcompute "github.com/ricofehr/cloud-in-k8s/internal/application/compute"
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	"github.com/ricofehr/cloud-in-k8s/internal/domain/sql"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/cdi"
+	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/cnpg"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubeovn"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/kubevirt"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/nad"
@@ -54,10 +58,18 @@ type Options struct {
 	// SecurityGroupSettle is how long a security group's report must stay unchanged before its
 	// rules count as in force; zero means the default.
 	SecurityGroupSettle time.Duration
+	// SQL is the Cloud SQL configuration; when it enables the backend, the reconcilers of
+	// instances, databases and users run, and the cluster must serve the kinds of CloudNativePG.
+	SQL sql.Config
+	// SelfImage is the image of the platform's own workloads in project namespaces, which the
+	// front proxies of SQL instances run; required with the SQL backend. SelfImagePullPolicy is
+	// its pull policy, the cluster's default when empty.
+	SelfImage           string
+	SelfImagePullPolicy corev1.PullPolicy
 	// ProjectGrants are the rights the controller binds in project namespaces on an installation
-	// that serves instances: its own, to write what an instance is made of, and the gateway's,
-	// to read the serial port of instances. Without them the two must hold those rights some
-	// other way, as the administrator the tests run as does.
+	// that serves instances or Cloud SQL: its own, to write what an instance is made of, and the
+	// gateway's, to read the serial port of instances. Without them the two must hold those
+	// rights some other way, as the administrator the tests run as does.
 	ProjectGrants []RoleGrant
 	// AllowDuplicateNames lets several managers run in one process, which only tests do.
 	AllowDuplicateNames bool
@@ -93,7 +105,7 @@ func NewManager(restConfig *rest.Config, options Options) (ctrl.Manager, error) 
 		return nil, err
 	}
 	projects := &ProjectReconciler{Client: manager.GetClient(), APIReader: manager.GetAPIReader()}
-	if options.Topology.InstancesServed() {
+	if options.Topology.InstancesServed() || options.SQL.Enabled {
 		projects.Grants = options.ProjectGrants
 	}
 	if err := projects.SetupWithManager(manager); err != nil {
@@ -111,6 +123,11 @@ func NewManager(restConfig *rest.Config, options Options) (ctrl.Manager, error) 
 	}
 	if options.Topology.InstancesServed() {
 		if err := addInstanceReconciler(manager, options); err != nil {
+			return nil, err
+		}
+	}
+	if options.SQL.Enabled {
+		if err := addSQLReconcilers(manager, options); err != nil {
 			return nil, err
 		}
 	}
@@ -183,6 +200,53 @@ func addInstanceReconciler(manager ctrl.Manager, options Options) error {
 		ExternalSubnet: options.Topology.ExternalSubnet,
 	}
 	return reconciler.SetupWithManager(manager)
+}
+
+// sqlBackendKinds are the kinds of CloudNativePG the SQL reconcilers drive.
+var sqlBackendKinds = []schema.GroupVersionKind{
+	cnpg.GroupVersion.WithKind("Cluster"), cnpg.GroupVersion.WithKind("Database"),
+	cnpg.GroupVersion.WithKind("Backup"), cnpg.GroupVersion.WithKind("ScheduledBackup"),
+}
+
+// sqlKindsOf are the kinds the SQL reconcilers need: those of the Barman Cloud plugin too, when
+// the installation has a backup store.
+func sqlKindsOf(config sql.Config) []schema.GroupVersionKind {
+	if !config.BackupStore.Configured() {
+		return sqlBackendKinds
+	}
+	return append(slices.Clone(sqlBackendKinds), cnpg.BarmanGroupVersion.WithKind("ObjectStore"))
+}
+
+// addSQLReconcilers registers the reconcilers of instances, databases and users. It fails, naming
+// them, when the cluster lacks the kinds of CloudNativePG.
+func addSQLReconcilers(manager ctrl.Manager, options Options) error {
+	missing, err := missingKinds(manager, sqlKindsOf(options.SQL))
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the SQL backend is enabled but the cluster lacks these kinds, which CloudNativePG installs: %s",
+			strings.Join(missing, ", "))
+	}
+	if options.SelfImage == "" {
+		return errors.New("the SQL backend is enabled but the controller does not know the image of the front proxies")
+	}
+	kubeClient, apiReader := manager.GetClient(), manager.GetAPIReader()
+	instances := &SQLInstanceReconciler{
+		Client: kubeClient, APIReader: apiReader, Topology: options.Topology, SQL: options.SQL, RightsGrace: rightsGrace,
+		SelfImage: options.SelfImage, SelfImagePullPolicy: options.SelfImagePullPolicy, PlatformNamespace: options.Namespace,
+	}
+	if err := instances.SetupWithManager(manager); err != nil {
+		return err
+	}
+	runs := &SQLBackupRunReconciler{Client: kubeClient, APIReader: apiReader, SQL: options.SQL, RightsGrace: rightsGrace}
+	if err := runs.SetupWithManager(manager); err != nil {
+		return err
+	}
+	if err := (&SQLDatabaseReconciler{Client: kubeClient, APIReader: apiReader, RightsGrace: rightsGrace}).SetupWithManager(manager); err != nil {
+		return err
+	}
+	return (&SQLUserReconciler{Client: kubeClient, APIReader: apiReader, RightsGrace: rightsGrace}).SetupWithManager(manager)
 }
 
 // backendKinds are the third-party kinds the networking reconcilers drive.

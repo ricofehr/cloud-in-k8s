@@ -35,6 +35,28 @@ type Compute[T any, O client.Object] struct {
 	read  func(O) T
 	// status returns the status every Compute custom resource shares.
 	status func(O) v1alpha1.ComputeStatus
+	// naming tells how names become object names; nil for the rules of Compute resources.
+	naming *naming
+}
+
+// naming says how the name of a resource, and its location, become the name of its custom
+// resource and back, and which names and locations a store looks up at all.
+type naming struct {
+	validName     func(string) bool
+	validLocation func(string) bool
+	key           func(location, name string) string
+	split         func(key string) (location, name string)
+}
+
+var computeNaming = naming{
+	validName: domain.ValidName, validLocation: domain.ValidName, key: domain.ObjectKey, split: domain.SplitObjectKey,
+}
+
+func (s *Compute[T, O]) names() naming {
+	if s.naming == nil {
+		return computeNaming
+	}
+	return *s.naming
 }
 
 func (s *Compute[T, O]) resourceLabel(name string) string { return fmt.Sprintf("%s %q", s.label, name) }
@@ -47,7 +69,7 @@ func (s *Compute[T, O]) Create(ctx context.Context, resource T) (T, error) {
 	}
 	object := s.newObject()
 	object.SetNamespace(v1alpha1.ProjectNamespace(meta.ProjectID))
-	object.SetName(domain.ObjectKey(s.region(resource), meta.Name))
+	object.SetName(s.names().key(s.region(resource), meta.Name))
 	s.write(resource, object)
 	if err := s.client.Create(ctx, object); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -69,6 +91,19 @@ func (s *Compute[T, O]) Get(ctx context.Context, projectID, region, name string)
 }
 
 func (s *Compute[T, O]) List(ctx context.Context, projectID string) ([]T, error) {
+	return s.list(ctx, projectID, func(O) bool { return true })
+}
+
+// ListIn lists the resources of a project that live in one location, a region, a zone, or the
+// instance holding them.
+func (s *Compute[T, O]) ListIn(ctx context.Context, projectID, location string) ([]T, error) {
+	return s.list(ctx, projectID, func(object O) bool {
+		found, _ := s.names().split(object.GetName())
+		return found == location
+	})
+}
+
+func (s *Compute[T, O]) list(ctx context.Context, projectID string, keep func(O) bool) ([]T, error) {
 	if !validNames(projectID) {
 		return []T{}, nil
 	}
@@ -79,7 +114,9 @@ func (s *Compute[T, O]) List(ctx context.Context, projectID string) ([]T, error)
 	resources := make([]T, 0, apimeta.LenList(list))
 	// The callback never fails, so neither does the iteration.
 	_ = apimeta.EachListItem(list, func(item runtime.Object) error {
-		resources = append(resources, s.fromObject(projectID, item.(O)))
+		if object := item.(O); keep(object) {
+			resources = append(resources, s.fromObject(projectID, object))
+		}
 		return nil
 	})
 	return resources, nil
@@ -112,10 +149,11 @@ func (s *Compute[T, O]) Delete(ctx context.Context, projectID, region, name stri
 
 func (s *Compute[T, O]) get(ctx context.Context, projectID, region, name string) (O, error) {
 	object := s.newObject()
-	if !validNames(projectID) || !domain.ValidName(name) || (region != "" && !domain.ValidName(region)) {
+	names := s.names()
+	if !validNames(projectID) || !names.validName(name) || (region != "" && !names.validLocation(region)) {
 		return object, notFound(s.resourceLabel(name))
 	}
-	key := client.ObjectKey{Namespace: v1alpha1.ProjectNamespace(projectID), Name: domain.ObjectKey(region, name)}
+	key := client.ObjectKey{Namespace: v1alpha1.ProjectNamespace(projectID), Name: names.key(region, name)}
 	if err := s.client.Get(ctx, key, object); err != nil {
 		return object, mapError(err, s.resourceLabel(name))
 	}
@@ -128,7 +166,7 @@ func (s *Compute[T, O]) fromObject(projectID string, object O) T {
 	resource := s.read(object)
 	status := s.status(object)
 	meta := s.meta(&resource)
-	_, meta.Name = domain.SplitObjectKey(object.GetName())
+	_, meta.Name = s.names().split(object.GetName())
 	meta.ProjectID = projectID
 	meta.CreationTime = object.GetCreationTimestamp().Time
 	meta.UID = string(object.GetUID())

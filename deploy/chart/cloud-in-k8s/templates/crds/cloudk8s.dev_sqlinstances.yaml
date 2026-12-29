@@ -1,0 +1,448 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: sqlinstances.cloudk8s.dev
+spec:
+  group: cloudk8s.dev
+  names:
+    kind: SQLInstance
+    listKind: SQLInstanceList
+    plural: sqlinstances
+    singular: sqlinstance
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.databaseVersion
+      name: Version
+      type: string
+    - jsonPath: .spec.settings.tier
+      name: Tier
+      type: string
+    - jsonPath: .spec.settings.availabilityType
+      name: Availability
+      type: string
+    - jsonPath: .status.state
+      name: State
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: SQLInstance is a Cloud SQL instance.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              SQLInstanceSpec is the desired state of a Cloud SQL instance. The instance name is the object
+              name.
+            properties:
+              backendName:
+                description: |-
+                  BackendName names what runs the instance in the cluster: the object names of its
+                  database cluster and front proxy derive from it.
+                pattern: ^[a-z]([-a-z0-9]{0,30}[a-z0-9])?$
+                type: string
+                x-kubernetes-validations:
+                - message: backendName is immutable
+                  rule: self == oldSelf
+              clone:
+                description: SQLCloneSource says an instance was cloned from another
+                  one of the project.
+                properties:
+                  pointInTime:
+                    description: |-
+                      PointInTime is the time the clone is made as of; when empty the clone takes a backup of
+                      the source first.
+                    format: date-time
+                    type: string
+                  sourceInstance:
+                    maxLength: 98
+                    type: string
+                  sourceUid:
+                    description: SourceUID names the incarnation of the source instance.
+                    type: string
+                required:
+                - sourceInstance
+                - sourceUid
+                type: object
+              databaseVersion:
+                maxLength: 64
+                type: string
+                x-kubernetes-validations:
+                - message: databaseVersion is immutable
+                  rule: self == oldSelf
+              id:
+                description: ID is the numeric id of the resource, as a decimal string.
+                pattern: ^[0-9]{1,20}$
+                type: string
+                x-kubernetes-validations:
+                - message: id is immutable
+                  rule: self == oldSelf
+              region:
+                type: string
+                x-kubernetes-validations:
+                - message: region is immutable
+                  rule: self == oldSelf
+              restartSequence:
+                description: RestartSequence counts the restarts asked for, so that
+                  each is acted on once.
+                format: int64
+                minimum: 0
+                type: integer
+              restore:
+                description: SQLRestoreRequest asks an instance to replace its data
+                  with a backup run.
+                properties:
+                  backupRunId:
+                    description: BackupRunID is the id of the backup run, as a decimal
+                      string.
+                    pattern: ^[0-9]{1,19}$
+                    type: string
+                  sequence:
+                    description: Sequence counts the restores asked for, so that each
+                      is acted on once.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  sourceInstance:
+                    maxLength: 98
+                    type: string
+                  sourceUid:
+                    type: string
+                required:
+                - backupRunId
+                - sequence
+                - sourceInstance
+                - sourceUid
+                type: object
+              settings:
+                description: SQLSettings are the settings of an instance, as Google's
+                  API carries them.
+                properties:
+                  activationPolicy:
+                    enum:
+                    - ALWAYS
+                    - NEVER
+                    type: string
+                  availabilityType:
+                    enum:
+                    - ZONAL
+                    - REGIONAL
+                    type: string
+                  backupConfiguration:
+                    description: SQLBackupConfiguration says when an instance is backed
+                      up and how long its history is kept.
+                    properties:
+                      enabled:
+                        type: boolean
+                      pointInTimeRecoveryEnabled:
+                        type: boolean
+                      retainedBackups:
+                        format: int64
+                        minimum: 0
+                        type: integer
+                      startTime:
+                        description: StartTime is the hour, UTC, the daily backup
+                          starts in, written HH:MM.
+                        maxLength: 5
+                        type: string
+                      transactionLogRetentionDays:
+                        format: int64
+                        minimum: 0
+                        type: integer
+                    type: object
+                  dataDiskSizeGb:
+                    format: int64
+                    minimum: 1
+                    type: integer
+                    x-kubernetes-validations:
+                    - message: dataDiskSizeGb cannot shrink
+                      rule: self >= oldSelf
+                  databaseFlags:
+                    items:
+                      description: SQLDatabaseFlag is a database flag set on an instance.
+                      properties:
+                        name:
+                          maxLength: 128
+                          type: string
+                        value:
+                          maxLength: 256
+                          type: string
+                      required:
+                      - name
+                      - value
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  deletionProtectionEnabled:
+                    type: boolean
+                  ipConfiguration:
+                    description: SQLIPConfiguration says how clients reach an instance.
+                    properties:
+                      allocatedIpRange:
+                        description: AllocatedIPRange names the reserved range the
+                          private block comes from.
+                        maxLength: 63
+                        type: string
+                      authorizedNetworks:
+                        items:
+                          description: SQLAuthorizedNetwork is a source range allowed
+                            to connect to the public address.
+                          properties:
+                            name:
+                              maxLength: 128
+                              type: string
+                            value:
+                              description: Value is an IPv4 address or range.
+                              maxLength: 64
+                              type: string
+                          required:
+                          - value
+                          type: object
+                        maxItems: 64
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      ipv4Enabled:
+                        type: boolean
+                      privateNetwork:
+                        description: PrivateNetwork is the network of the instance's
+                          private address, as the caller wrote it.
+                        maxLength: 512
+                        type: string
+                      requireSsl:
+                        type: boolean
+                      sslMode:
+                        maxLength: 64
+                        type: string
+                    type: object
+                  settingsVersion:
+                    description: SettingsVersion counts the changes of the settings.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  tier:
+                    maxLength: 64
+                    type: string
+                  unused:
+                    description: |-
+                      Unused holds, as the JSON the caller sent, the settings that mean nothing on this
+                      platform; they are returned as sent.
+                    maxLength: 16384
+                    type: string
+                  userLabels:
+                    additionalProperties:
+                      type: string
+                    maxProperties: 64
+                    type: object
+                required:
+                - activationPolicy
+                - availabilityType
+                - dataDiskSizeGb
+                - ipConfiguration
+                - settingsVersion
+                - tier
+                type: object
+            required:
+            - backendName
+            - databaseVersion
+            - id
+            - region
+            - settings
+            type: object
+            x-kubernetes-validations:
+            - message: clone is immutable
+              rule: has(self.clone) == has(oldSelf.clone) && (!has(self.clone) ||
+                self.clone == oldSelf.clone)
+            - message: restore sequence cannot decrease
+              rule: '!has(oldSelf.restore) || has(self.restore) && self.restore.sequence
+                >= oldSelf.restore.sequence'
+          status:
+            description: SQLInstanceStatus is the observed state of an instance.
+            properties:
+              cloneMade:
+                description: |-
+                  CloneMade tells that the Cluster of a clone was made once. From then on the clone is an
+                  instance of its own: it inherits no users again, and is not discarded when the instance it
+                  was cloned from, or its own Cluster, is gone.
+                type: boolean
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              deletedUsers:
+                description: |-
+                  DeletedUsers names the users deleted through the API, newest last. Data recovered from a
+                  backup taken before a deletion holds the role again, which the instance declares absent
+                  for as long as the name is here; a user created again under the name takes it off.
+                items:
+                  maxLength: 63
+                  type: string
+                maxItems: 1000
+                type: array
+                x-kubernetes-list-type: atomic
+              gceZone:
+                description: GCEZone and SecondaryGCEZone are the zones of the primary
+                  and of the standby.
+                type: string
+              ipAddresses:
+                items:
+                  description: SQLIPAddress is an address an instance can be reached
+                    on.
+                  properties:
+                    ipAddress:
+                      type: string
+                    type:
+                      enum:
+                      - PRIMARY
+                      - PRIVATE
+                      type: string
+                  required:
+                  - ipAddress
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              observedGeneration:
+                description: ObservedGeneration is the newest generation the controller
+                  has acted on.
+                format: int64
+                type: integer
+              producerSubnetwork:
+                description: ProducerSubnetwork names the ProducerSubnetwork holding
+                  the private block, once taken.
+                type: string
+                x-kubernetes-validations:
+                - message: an instance keeps its private block
+                  rule: oldSelf == '' || self == oldSelf
+              refusedRestore:
+                description: |-
+                  RefusedRestore is the newest restore request the controller refused, because the backup it
+                  names cannot be recovered from. The instance goes on with its data as it was, and the
+                  operation of the restore ends with the message.
+                properties:
+                  message:
+                    type: string
+                  sequence:
+                    format: int64
+                    type: integer
+                required:
+                - message
+                - sequence
+                type: object
+              restoredSequence:
+                description: RestoredSequence is the newest restore, by sequence,
+                  the controller completed.
+                format: int64
+                type: integer
+              secondaryGceZone:
+                type: string
+              serverCaCert:
+                description: SQLServerCACert is the certificate that signs the certificate
+                  of an instance's server.
+                properties:
+                  cert:
+                    type: string
+                  certSerialNumber:
+                    type: string
+                  commonName:
+                    type: string
+                  expirationTime:
+                    format: date-time
+                    type: string
+                  sha1Fingerprint:
+                    type: string
+                required:
+                - cert
+                type: object
+              state:
+                description: State is the Google state of the instance.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

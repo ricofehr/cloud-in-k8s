@@ -4,12 +4,13 @@ A private cloud that speaks the **Google Cloud API** on top of a Kubernetes clus
 `gcloud` or the Terraform Google provider at it with endpoint overrides and they work
 unmodified; behind the API, resources become Kubernetes objects.
 
-**Status: foundation, resource hierarchy, networking, disks, instances and workforce identity
-federation.** An organization with nested folders, projects, IAM inherited down that tree, authentication of service accounts and of people federated from an OpenID Connect
+**Status: foundation, resource hierarchy, networking, disks, instances, Cloud SQL and workforce
+identity federation.** An organization with nested folders, projects, IAM inherited down that tree, authentication of service accounts and of people federated from an OpenID Connect
 identity provider, VPC networks, firewall rules, Cloud NAT, external addresses, private services
 access, public images,
-persistent disks and virtual machine instances are implemented. Browser sign-in for people
-(`gcloud auth login --login-config`) is next. Cloud SQL, Cloud Run, Pub/Sub, load balancers and
+persistent disks, virtual machine instances and Cloud SQL (PostgreSQL, on a private address) are
+implemented. Browser sign-in for people
+(`gcloud auth login --login-config`) is next. Cloud Run, Pub/Sub, load balancers and
 Certificate Manager are on the [roadmap](#roadmap).
 
 Not affiliated with or endorsed by Google. Google Cloud, GCP and Compute Engine are trademarks
@@ -27,6 +28,7 @@ of Google LLC; they are named here only to say which API the platform is compati
  |                /cloudresourcemanager/v1/...      |
  |                /compute/v1/...                   |
  |                /servicenetworking/v1/...         |
+ |                /sql/v1beta4/...                  |
  |  authenticate -> authorize (IAM) -> use case     |
  +--------------------------------------------------+
               |  custom resources (the only datastore)
@@ -37,10 +39,11 @@ of Google LLC; they are named here only to say which API the platform is compati
  |                networks, subnetworks, firewall   |
  |                rules, routers -> Kube-OVN        |
  |                images, disks -> CDI volumes      |
+ |                SQL instances -> CloudNativePG    |
  +--------------------------------------------------+
 ```
 
-- One binary, three commands: `gateway`, `controller`, `bootstrap`.
+- One binary, four commands: `gateway`, `controller`, `bootstrap`, `sql-proxy`.
 - State lives in custom resources of group `cloudk8s.dev` (`Project`, `IAMServiceAccount`,
   `IAMServiceAccountKey`, `IAMPolicy`, `IAMWorkforcePool`, `IAMWorkforcePoolProvider`,
   `ComputeNetwork`, `ComputeSubnetwork`, `ComputeFirewall`, `ComputeRouter`, `ComputeDisk`,
@@ -60,7 +63,8 @@ Supported APIs and their differences from Google Cloud:
 [IAM](docs/services/iam.md), [Security Token Service](docs/services/sts.md),
 [Resource Manager](docs/services/resource-manager.md),
 [Compute Engine networking](docs/services/compute-networking.md),
-[Compute Engine images and disks](docs/services/compute-disks.md). How the platform is designed
+[Compute Engine images and disks](docs/services/compute-disks.md),
+[Cloud SQL](docs/services/cloud-sql.md). How the platform is designed
 and how the code implements it: [DEEP.md](DEEP.md).
 
 ## Quick start on kind
@@ -102,6 +106,8 @@ export CLOUDSDK_CONFIG="$PWD/.gcloud"
 export CLOUDSDK_API_ENDPOINT_OVERRIDES_CLOUDRESOURCEMANAGER=http://127.0.0.1:8080/cloudresourcemanager/
 export CLOUDSDK_API_ENDPOINT_OVERRIDES_IAM=http://127.0.0.1:8080/iam/
 export CLOUDSDK_API_ENDPOINT_OVERRIDES_COMPUTE=http://127.0.0.1:8080/compute/v1/
+# gcloud adds sql/v1beta4/ to this one itself: it is the gateway root.
+export CLOUDSDK_API_ENDPOINT_OVERRIDES_SQL=http://127.0.0.1:8080/
 
 gcloud auth activate-service-account --key-file=admin.json
 ```
@@ -322,6 +328,24 @@ gcloud compute instances add-access-config demo-vm --project=demo-project --zone
 What the firewall rules of its network let in reaches an instance on its external address, and
 its connections leave from it. See [docs/services/compute-instances.md](docs/services/compute-instances.md).
 
+### Cloud SQL
+
+Cloud SQL needs the [SQL backend](docs/install.md#sql-backend) and CloudNativePG on the cluster;
+an instance with a private address also needs the network backend and a private services
+connection of its network (see [docs/services/service-networking.md](docs/services/service-networking.md)).
+
+```sh
+gcloud sql instances create demo-db --project=demo-project --region=us-central1 \
+  --database-version=POSTGRES_17 --tier=db-f1-micro --network=demo-net --no-assign-ip
+gcloud sql databases create app --instance=demo-db --project=demo-project
+gcloud sql users create app-user --instance=demo-db --project=demo-project --password='s3cret-passw0rd'
+gcloud sql instances describe demo-db --project=demo-project \
+  --format='value(ipAddresses[0].ipAddress, serverCaCert.cert)'
+```
+
+Workloads of the network connect to that address, port 5432, with `sslmode=verify-ca` and the
+instance's `serverCaCert` as the root certificate. See [docs/services/cloud-sql.md](docs/services/cloud-sql.md).
+
 ### Clean up
 
 Resources are deleted before what they depend on. A command may name several resources:
@@ -360,6 +384,7 @@ provider "google" {
   resource_manager_custom_endpoint   = "http://127.0.0.1:8080/cloudresourcemanager/v1/"
   compute_custom_endpoint            = "http://127.0.0.1:8080/compute/v1/"
   service_networking_custom_endpoint = "http://127.0.0.1:8080/servicenetworking/v1/"
+  sql_custom_endpoint                = "http://127.0.0.1:8080/sql/v1beta4/"
 }
 
 resource "google_service_account" "app" {
@@ -506,6 +531,7 @@ make e2e-local    # real gcloud and Terraform against an in-process gateway and 
 make e2e-network  # packet-level checks with probe pods; needs a cluster with Kube-OVN and Multus
 make e2e-storage  # content checks of images and disks; needs a cluster with CDI
 make e2e-instances  # checks of a booted guest; needs a cluster with all of the above and KubeVirt
+make e2e-sql  # a private Cloud SQL instance reached by a client pod; needs a cluster with Kube-OVN, Multus and CloudNativePG
 make generate     # after changing the custom resource types
 ```
 
@@ -545,7 +571,6 @@ Start a task with `/new-task <what you want>` (Claude Code) or by asking the age
 
 | Service | Backing |
 |---|---|
-| Cloud SQL | CloudNativePG, PostgreSQL only, private IP through private services access |
 | Cloud Run | Deployment, Service and HTTPRoute |
 | Pub/Sub | NATS JetStream |
 | Load balancers and Certificate Manager | `LoadBalancer` Services and Gateway API; cert-manager |

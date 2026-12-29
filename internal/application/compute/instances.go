@@ -368,7 +368,7 @@ func (s *Service) checkExternalAccess(ctx context.Context, instance domain.Insta
 			return err
 		}
 	}
-	return domain.CheckInUseAddressQuota(s.Topology.EffectiveQuotas(), others)
+	return domain.CheckInUseAddressQuota(s.Topology.EffectiveQuotas(), others, 0)
 }
 
 // AddAccessConfig starts giving the interface of an instance, running or not, an access

@@ -83,26 +83,33 @@ func ensure(ctx context.Context, kubeClient client.Client, owner, object client.
 // ensureFrom is ensure for a kind read through another reader than the client that writes it:
 // the cluster itself, for a kind the reconcilers keep no cache of.
 func ensureFrom(ctx context.Context, reader client.Reader, kubeClient client.Client, owner, object client.Object, mutate func()) error {
-	err := reader.Get(ctx, client.ObjectKeyFromObject(object), object)
+	_, err := ensureChanged(ctx, reader, kubeClient, owner, object, mutate)
+	return err
+}
+
+// ensureChanged is ensureFrom that also reports whether it wrote the object, for a backend that
+// takes a moment to notice a change to what it runs.
+func ensureChanged(ctx context.Context, reader client.Reader, kubeClient client.Client, owner, object client.Object, mutate func()) (written bool, err error) {
+	err = reader.Get(ctx, client.ObjectKeyFromObject(object), object)
 	if apierrors.IsNotFound(err) {
 		markOwned(owner, object)
 		mutate()
-		return kubeClient.Create(ctx, object)
+		return true, kubeClient.Create(ctx, object)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if object.GetLabels()[ownerUIDLabel] != string(owner.GetUID()) {
-		return fmt.Errorf("%w: %T %s exists and was not made for %s %s/%s",
+		return false, fmt.Errorf("%w: %T %s exists and was not made for %s %s/%s",
 			errBackendConflict, object, object.GetName(), ownerKind(owner), owner.GetNamespace(), owner.GetName())
 	}
 	before := object.DeepCopyObject().(client.Object)
 	markOwned(owner, object)
 	mutate()
 	if equality.Semantic.DeepEqual(before, object) {
-		return nil
+		return false, nil
 	}
-	return kubeClient.Patch(ctx, object, client.MergeFrom(before))
+	return true, kubeClient.Patch(ctx, object, client.MergeFrom(before))
 }
 
 // ownerMarks returns the labels and the annotations that tie a backend object to the resource
@@ -151,7 +158,14 @@ func ownerRequest(kind string) func(context.Context, client.Object) []reconcile.
 // removeOwned deletes the backend objects of the listed kind made for a resource, and reports
 // whether none is left.
 func removeOwned(ctx context.Context, kubeClient client.Client, owner client.Object, list client.ObjectList, keep func(client.Object) bool) (gone bool, err error) {
-	if err := kubeClient.List(ctx, list, ownerSelector(owner)); err != nil {
+	return removeOwnedFrom(ctx, kubeClient, kubeClient, owner, list, keep)
+}
+
+// removeOwnedFrom is removeOwned for a kind read through another reader than the client that
+// deletes it: the cluster itself, for a kind the reconcilers keep no cache of. The options narrow
+// the listing, to the namespace of the resource where the platform may read nothing wider.
+func removeOwnedFrom(ctx context.Context, reader client.Reader, kubeClient client.Client, owner client.Object, list client.ObjectList, keep func(client.Object) bool, options ...client.ListOption) (gone bool, err error) {
+	if err := reader.List(ctx, list, append([]client.ListOption{ownerSelector(owner)}, options...)...); err != nil {
 		return false, err
 	}
 	gone = true

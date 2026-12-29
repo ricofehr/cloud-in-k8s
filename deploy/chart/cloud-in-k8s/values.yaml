@@ -137,6 +137,77 @@ computeBackend:
   # types, disk types and disks, and the platform holds no access right on CDI's kinds.
   enabled: false
 
+sqlBackend:
+  # Serves Cloud SQL: PostgreSQL instances, databases and users, backed by CloudNativePG, which
+  # must be installed on the cluster first; see docs/install.md. When false, every Cloud SQL
+  # method answers UNIMPLEMENTED, and the platform holds no access right on the SQL kinds.
+  enabled: false
+
+sql:
+  # How many instances one project may hold.
+  instanceQuota: 4
+  # StorageClass of the volumes of the instances. Empty: the cluster's default one. It must allow
+  # volume expansion for an instance's disk to grow.
+  storageClass: ""
+  # Namespace the CloudNativePG operator runs in: the pods of the instances accept its status
+  # requests from there.
+  cnpgNamespace: cnpg-system
+  # Where the backups and the archived write-ahead log of the instances go: an S3-compatible
+  # store, written to through the Barman Cloud plugin of CloudNativePG, which must be installed
+  # on the cluster too; see docs/install.md. Leave it empty and instances cannot be backed up:
+  # asking for backups is refused. Each instance keeps its files below
+  # <bucket>/<project number>/<instance uid>/.
+  backupStore:
+    # URL of the store. Empty: the provider's own endpoint.
+    endpoint: ""
+    # Bucket the files go to. It must exist.
+    bucket: ""
+    # Region of the bucket, when the store needs one.
+    region: ""
+    # Name of a Secret of this release's namespace holding the keys ACCESS_KEY_ID and
+    # ACCESS_SECRET_KEY, which a copy is made of in the namespace of each project with an
+    # instance that is backed up.
+    credentialsSecret: ""
+    # Address ranges, in CIDR notation, the servers of an instance may reach the store at, on the
+    # port of its endpoint. Empty: the address of the endpoint when it is an IP address, and every
+    # address when it is a host name, which a network policy cannot name. Set it to the ranges of
+    # the store to close that.
+    egressCIDRs: []
+  # Database versions instances can run, by Google's name, each with the CloudNativePG image that
+  # runs it. The image must be pinned by digest: <repository>:<tag>@sha256:<hex>.
+  versions:
+    - name: POSTGRES_16
+      image: ghcr.io/cloudnative-pg/postgresql:16-standard-trixie@sha256:d113a4d06ea216c8a52a971f538f73008a94c5ddcc717617c5496b3ea6501264
+    - name: POSTGRES_17
+      image: ghcr.io/cloudnative-pg/postgresql:17-standard-trixie@sha256:dc2d793bc3dcadc6b956ebe666f0f16e56e8112feda6d3940b9f7d6f37cd7e8b
+    - name: POSTGRES_18
+      image: ghcr.io/cloudnative-pg/postgresql:18-standard-trixie@sha256:098d55e73d851849dc7eb0cc4d7f2c93c33c57696bcccccedbde746641e21b54
+  # Tiers instances can take. milliCpu is the processor time of each server in thousandths of a
+  # core, ramBytes its memory, diskQuotaGb the largest data disk the tier takes. Both defaults
+  # take the values Google lists for its shared-core tiers.
+  tiers:
+    - name: db-f1-micro
+      milliCpu: 1000
+      ramBytes: 645922816
+      diskQuotaGb: 3070
+    - name: db-g1-small
+      milliCpu: 1000
+      ramBytes: 1745879040
+      diskQuotaGb: 3070
+  # Database flags callers may set: the allowlist. type is integer (min, max), boolean, string
+  # or enum (allowed); requiresRestart tells that the server restarts to apply the flag;
+  # versions, when given, limits the flag to those database versions.
+  flags:
+    - {name: max_connections, type: integer, min: 14, max: 262143, requiresRestart: true}
+    - {name: work_mem, type: integer, min: 64, max: 2147483647}
+    - {name: maintenance_work_mem, type: integer, min: 1024, max: 2147483647}
+    - {name: log_min_duration_statement, type: integer, min: -1, max: 2147483647}
+    - {name: log_connections, type: boolean}
+    - {name: log_disconnections, type: boolean}
+    - {name: statement_timeout, type: integer, min: 0, max: 2147483647}
+    - {name: idle_in_transaction_session_timeout, type: integer, min: 0, max: 2147483647}
+    - {name: timezone, type: string}
+
 networkBackend:
   # Backs VPC networks, subnetworks, firewall rules and Cloud NAT with Kube-OVN (in non-primary
   # mode) and Multus, which must be installed on the cluster first; see docs/install.md. When

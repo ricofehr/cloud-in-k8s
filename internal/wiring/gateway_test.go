@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ricofehr/cloud-in-k8s/internal/domain/compute"
+	sqldomain "github.com/ricofehr/cloud-in-k8s/internal/domain/sql"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/httpapi"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube"
 	"github.com/ricofehr/cloud-in-k8s/internal/infrastructure/kube/apis/v1alpha1"
@@ -70,11 +71,20 @@ func startPlatform(t *testing.T) *platform {
 // topology on a test API server.
 func startPlatformOn(t *testing.T, env *kubetest.Env, topology compute.Topology) *platform {
 	t.Helper()
+	return startPlatformWithSQL(t, env, topology, sqldomain.Config{})
+}
+
+// startPlatformWithSQL is startPlatformOn for an installation with the given Cloud SQL
+// configuration.
+func startPlatformWithSQL(t *testing.T, env *kubetest.Env, topology compute.Topology, sqlConfig sqldomain.Config) *platform {
+	t.Helper()
 	env.StartControllers(t, topology)
 	var handler http.Handler
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
 	t.Cleanup(server.Close)
-	p := &platform{t: t, env: env, url: server.URL, config: wiring.Config{ExternalURL: server.URL, Namespace: kubetest.PlatformNamespace, Topology: topology}}
+	p := &platform{t: t, env: env, url: server.URL, config: wiring.Config{
+		ExternalURL: server.URL, Namespace: kubetest.PlatformNamespace, Topology: topology, SQL: sqlConfig,
+	}}
 	var err error
 	if topology.InstancesServed() {
 		if p.config.Console, err = store.NewSerial(env.Config, env.Client); err != nil {

@@ -17,7 +17,7 @@ CHART_URL := https://cloud.example.test
 CRD_SCHEMAS := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
 KUBECONFORM := kubeconform -strict -summary -skip CustomResourceDefinition -schema-location default -schema-location '$(CRD_SCHEMAS)'
 
-.PHONY: tools fmt lint generate test build image chart-lint chart-package e2e e2e-local e2e-network e2e-storage e2e-instances
+.PHONY: tools fmt lint generate test build image chart-lint chart-package e2e e2e-local e2e-network e2e-storage e2e-instances e2e-sql
 
 tools: ## Install the code generators and the test API server binaries.
 	go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
@@ -35,7 +35,7 @@ generate: ## Regenerate deepcopy code and CRD manifests.
 	$(GOBIN)/controller-gen crd paths=$(CRD_PATHS) output:crd:dir=$(CRD_DIR)
 
 test: ## Run unit and integration tests against a local test API server.
-	KUBEBUILDER_ASSETS="$$($(GOBIN)/setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -race ./...
+	KUBEBUILDER_ASSETS="$$($(GOBIN)/setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -race -timeout 20m ./...
 
 build: ## Build the binary into bin/.
 	CGO_ENABLED=0 go build -trimpath -o bin/cloud-in-k8s ./cmd/cloud-in-k8s
@@ -55,6 +55,8 @@ chart-lint: ## Lint the chart, validate its rendered manifests in every mode and
 	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/compute-values.yaml | $(KUBECONFORM)
 	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/instances-values.yaml | $(KUBECONFORM)
 	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/federation-values.yaml | $(KUBECONFORM)
+	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/sql-values.yaml | $(KUBECONFORM)
+	helm template cloud-in-k8s $(CHART) --namespace cloud-in-k8s -f $(CHART)/ci/sql-backup-values.yaml | $(KUBECONFORM)
 	test/chart/validation.sh $(CHART)
 	$(KUBECONFORM) deploy/argocd/application.yaml
 
@@ -69,6 +71,9 @@ e2e-storage: ## Check images and disks with pods reading their volumes on a clus
 
 e2e-instances: ## Check instances from their serial console and a probe pod on a cluster running Kube-OVN, Multus, CDI and KubeVirt: make e2e-instances GATEWAY_URL=... ADMIN_KEY_FILE=...
 	test/e2e/instances/run.sh "$(GATEWAY_URL)" "$(ADMIN_KEY_FILE)"
+
+e2e-sql: ## Check Cloud SQL with a client pod on a cluster running Kube-OVN, Multus and CloudNativePG: make e2e-sql GATEWAY_URL=... ADMIN_KEY_FILE=...
+	test/e2e/sql/run.sh "$(GATEWAY_URL)" "$(ADMIN_KEY_FILE)"
 
 e2e-local: ## Run the same suite without a cluster, against an in-process gateway and a test API server.
 	KUBEBUILDER_ASSETS="$$($(GOBIN)/setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -tags e2e -count=1 -v ./test/e2e/...
